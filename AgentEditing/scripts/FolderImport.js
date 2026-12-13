@@ -1,0 +1,379 @@
+// Injected into the pinned editor module. Pc, sF, BM and LM are host functions.
+function agentFolderImport(host) {
+    if (document.querySelector('dialog[data-agent-folders]')) return;
+    const dialog = document.createElement('dialog');
+    dialog.dataset.agentFolders = '';
+    dialog.setAttribute('aria-label','导入本地素材');
+    dialog.style.cssText = 'width:min(820px,95vw);height:min(630px,93vh);padding:0;border:1px solid var(--cc-border,#363636);border-radius:6px;background:var(--cc-panel-alt,#212121);font-family:inherit;box-shadow:0 18px 50px rgba(var(--cc-shadow-rgb,0,0,0),.73);margin:auto;overflow:hidden';
+    const shell = document.createElement('div');
+    shell.style.height = '100%';
+    dialog.append(shell);
+    const root = shell.attachShadow({mode:'open'});
+    root.innerHTML = /* TEMPLATE */ null;
+    const el = id => root.getElementById(id);
+    const tree = el('tree');
+    const paths = /* ICONS */ null;
+    function icon(name,size=16) {
+        const ns='http://www.w3.org/2000/svg';
+        const svg=document.createElementNS(ns,'svg');
+        const path=document.createElementNS(ns,'path');
+        for (const [key,value] of Object.entries({width:size,height:size,viewBox:'0 0 24 24',
+            'aria-hidden':true,fill:'none',stroke:'currentColor','stroke-width':1.7,
+            'stroke-linecap':'round','stroke-linejoin':'round'})) svg.setAttribute(key,value);
+        path.setAttribute('d',paths[name]);
+        svg.append(path);
+        return svg;
+    }
+    for (const [id,name] of Object.entries({folder:'folderPlus',files:'plus',clear:'trash',close:'x',search:'search'}))
+        el(id).prepend(icon(name));
+    const make = (parent,tag,text) => {
+        const node = document.createElement(tag);
+        if (text !== undefined) node.textContent = text;
+        parent.append(node);
+        return node;
+    };
+    const kinds = new Map();
+    for (const [kind,title] of Object.entries({video:'视频',audio:'音频',image:'图片',gif:'GIF',svg:'SVG'})) {
+        const label = make(el('types'),'label');
+        const box = make(label,'input');
+        box.type = 'checkbox';
+        box.checked = true;
+        label.append(title);
+        kinds.set(kind,box);
+    }
+    const size = n => n < 1024 ? n+' B' : n < 1048576 ? (n/1024).toFixed(1)+' KB' :
+        n >= 1073741824 ? (n/1073741824).toFixed(2)+' GB' : (n/1048576).toFixed(2)+' MB';
+    const key = (name,bytes,time) => JSON.stringify([LM(name),bytes,time]);
+    const known = new Set(host.assets.map(a=>key(a.sourceFilename||a.name,a.sourceSize,a.sourceModifiedAt)));
+    const usedNames = new Set(host.assets.map(a=>LM(a.name)));
+    const rows = [], expanded = new Set(), problems = [];
+    let skipped=0, scanning=false, matched=[], running=false, paused=false, stopped=false, resume, generation=0;
+    const folderIds = new Map(), roots = new Set();
+    function distinctRoot(name) {
+        let candidate=name, suffix=2;
+        while (roots.has(LM(candidate))) candidate=name+' ('+(suffix++)+')';
+        roots.add(LM(candidate));
+        return candidate;
+    }
+    function add(file,path) {
+        const kind = Pc(file);
+        if (!kinds.has(kind) || !file.size || /[\\/\0]/.test(file.name) ||
+            (/\./.test(file.name) && !Pc({name:file.name,type:''})) ||
+            path.some(p=>!p || p==='.' || p==='..' || /[\\/\0]/.test(p))) { skipped++; return; }
+        rows.push({file,path,kind,selected:true,key:key(file.name,file.size,file.lastModified),
+            label:[...path,file.name].join('/')});
+    }
+    const yieldUI = () => new Promise(resolve=>setTimeout(resolve,0));
+    async function scan(files,entries=[]) {
+        if (scanning || running) return;
+        scanning=true;
+        const token=++generation;
+        render();
+        let count=0;
+        async function tick() {
+            if (++count%200===0) {
+                el('status').textContent='正在扫描 · 已检查 '+count+' 项';
+                await yieldUI();
+            }
+        }
+        async function visit(entry,path) {
+            if (token!==generation) return;
+            try {
+                await tick();
+                if (entry.isFile) {
+                    const file=await new Promise((ok,fail)=>entry.file(ok,fail));
+                    add(file,path);
+                } else if (entry.isDirectory) {
+                    const reader=entry.createReader();
+                    const childPath=[...path,path.length?entry.name:distinctRoot(entry.name)];
+                    while (token===generation) {
+                        const batch=await new Promise((ok,fail)=>reader.readEntries(ok,fail));
+                        if (!batch.length) break;
+                        for (const child of batch) {
+                            if (token!==generation) return;
+                            await visit(child,childPath);
+                        }
+                    }
+                }
+            } catch { problems.push([...path,entry.name].join('/')); }
+        }
+        try {
+            const picked=new Map();
+            for (const file of files) {
+                if (token!==generation) return;
+                const path=(file.webkitRelativePath||file.name).split('/').slice(0,-1);
+                if (path.length) {
+                    if (!picked.has(path[0])) picked.set(path[0],distinctRoot(path[0]));
+                    path[0]=picked.get(path[0]);
+                }
+                add(file,path);
+                await tick();
+            }
+            for (const entry of entries) await visit(entry,[]);
+        } finally {
+            scanning=false;
+            if (token===generation) render();
+        }
+    }
+    // Capture all entries synchronously before the browser clears the drag data store.
+    function collect(transfer) {
+        const entries=[], files=[];
+        for (const item of Array.from(transfer.items||[])) {
+            if (item.kind && item.kind!=='file') continue;
+            const entry=item.webkitGetAsEntry?.();
+            if (entry) entries.push(entry);
+            else {
+                const file=item.getAsFile?.();
+                if (file) files.push(file);
+            }
+        }
+        return scan(entries.length||files.length ? files : Array.from(transfer.files||[]),entries);
+    }
+
+    function mark(box,items) {
+        const n=items.reduce((s,r)=>s+Number(r.selected),0);
+        box.checked=!!n && n===items.length;
+        box.indeterminate=n>0 && n<items.length;
+        box.disabled=!items.length;
+    }
+    function select(items,value) {
+        for (const r of items) r.selected=value;
+        render();
+    }
+    function branch(parent,items,depth) {
+        const children=new Map(), leaves=[];
+        for (const r of items) {
+            const name=r.path[depth];
+            if (!name) { leaves.push(r); continue; }
+            if (!children.has(name)) children.set(name,[]);
+            children.get(name).push(r);
+        }
+        for (const [name,list] of children) {
+            const path=list[0].path.slice(0,depth+1).join('/');
+            const details=make(parent,'details'), summary=make(details,'summary');
+            summary.append(icon('chevronDown',14));
+            const box=make(summary,'input');
+            box.type='checkbox';
+            box.setAttribute('aria-label',name);
+            mark(box,list);
+            box.onclick=e=>e.stopPropagation();
+            box.onchange=()=>select(list,box.checked);
+            summary.append(icon('folder'));
+            make(summary,'span',name);
+            make(summary,'small',list.filter(r=>r.selected).length+' / '+list.length+'  ·  '+size(list.reduce((n,r)=>n+r.file.size,0)));
+            if (!depth) {
+                const remove=make(summary,'button');
+                remove.className='plain';
+                remove.title='移除 '+name;
+                remove.setAttribute('aria-label',remove.title);
+                remove.append(icon('x',14));
+                remove.onclick=e=>{
+                    e.preventDefault();
+                    const keep=rows.filter(r=>r.path[0]!==name);
+                    rows.length=0;
+                    for (const r of keep) rows.push(r);
+                    render();
+                };
+            }
+            const content=make(details,'div');
+            const open=()=>branch(content,list,depth+1);
+            details.open=expanded.has(path);
+            if (details.open) open();
+            details.ontoggle=()=>{
+                if (!details.isConnected) return;
+                if (details.open) {
+                    expanded.add(path);
+                    if (!content.childElementCount) open();
+                } else { expanded.delete(path); content.replaceChildren(); }
+            };
+        }
+        for (const r of leaves) {
+            const line=make(parent,'label');
+            line.className='row';
+            const box=make(line,'input');
+            box.type='checkbox';
+            box.checked=r.selected;
+            box.onchange=()=>select([r],box.checked);
+            line.append(icon(r.kind==='video'?'filePlay':r.kind==='audio'?'fileHeadphone':'image'));
+            make(line,'span',r.file.name);
+            make(line,'small',size(r.file.size));
+        }
+    }
+    function render() {
+        const query=el('query').value.trim().toLowerCase(), max=Number(el('max').value)*1048576;
+        const seen=new Set(known);
+        let duplicates=0;
+        matched=rows.filter(r=>{
+            if (!kinds.get(r.kind).checked || (max>0 && r.file.size>max) || !r.label.toLowerCase().includes(query)) return false;
+            if (el('dedup').checked && seen.has(r.key)) { duplicates++;return false; }
+            seen.add(r.key);
+            return true;
+        });
+        const selected=matched.filter(r=>r.selected);
+        mark(el('all'),matched);
+        const scroll=tree.scrollTop;
+        tree.replaceChildren();
+        branch(tree,matched,0);
+        if (!matched.length) {
+            const empty=make(tree,'div');
+            empty.id='empty';
+            empty.append(icon(rows.length?'search':'upload',32));
+            make(empty,'strong',scanning?'正在读取目录…':rows.length?'没有匹配的素材':'拖入文件或多个文件夹');
+            make(empty,'small',rows.length?'请调整搜索条件、类型或大小限制':'也可以用上方按钮分次添加，确认后再导入');
+        }
+        tree.scrollTop=scroll;
+        el('status').textContent=scanning?'正在扫描…':!rows.length&&!skipped&&!problems.length?'支持视频、音频和图片，自动跳过附带数据文件。':'匹配 '+matched.length+' / '+rows.length+' 项 · 已过滤 '+skipped+' 项'+(el('dedup').checked?' · 疑似重复 '+duplicates+' 项':'')+
+            (problems.length?' · 无法读取 '+problems.length+' 项（'+problems.slice(0,3).join('、')+'）':'');
+        el('info').textContent='将导入 '+selected.length+' 项 · '+size(selected.reduce((n,r)=>n+r.file.size,0));
+        for (const id of ['clear','folder','files']) el(id).disabled=scanning;
+        el('clear').disabled=scanning || !(rows.length || skipped || problems.length);
+        el('start').disabled=scanning || !selected.length;
+    }
+    function destination(row) {
+        let parent=host.parent;
+        if (el('keep').checked) for (const name of row.path) {
+            const id=JSON.stringify([parent??null,name]);
+            if (!folderIds.has(id)) folderIds.set(id,host.create(name,parent));
+            parent=folderIds.get(id);
+        }
+        return parent;
+    }
+    function uniqueFile(row) {
+        if (row.prepared) return row.prepared;
+        const file=row.file;
+        let name=file.name, i=2;
+        const dot=name.lastIndexOf('.')>0?name.lastIndexOf('.'):name.length;
+        while (usedNames.has(LM(name))) name=file.name.slice(0,dot)+' ('+(i++)+')'+file.name.slice(dot);
+        usedNames.add(LM(name));
+        row.prepared=name===file.name?file:new File([file],name,{type:file.type,lastModified:file.lastModified});
+        return row.prepared;
+    }
+    const batchSize=50;
+    let successes=0;
+    async function run(queue) {
+        if (running || !queue.length) return;
+        running=true;
+        paused=stopped=false;
+        host.busy(true);
+        host.report(null);
+        dialog.style.height='min(242px,93vh)';
+        for (const id of ['sources','filters','options','start','close','cancel']) el(id).hidden=true;
+        for (const id of ['progress','stop','pause']) el(id).hidden=false;
+        el('stage').textContent='正在导入';
+        el('pause').textContent='暂停';
+        el('stop').disabled=false;
+        tree.replaceChildren();
+        const failed=[];
+        let done=0;
+        const progress=value=>{
+            el('bar').value=value;
+            el('percent').textContent=Math.floor(value*100)+'%';
+        };
+        const update=()=>{
+            el('info').textContent='本轮 '+done+' / '+queue.length+' · 累计成功 '+successes+' · 失败 '+failed.length;
+            progress(done/queue.length);
+            host.progress(done/queue.length);
+        };
+        update();
+        try {
+            for (let offset=0;offset<queue.length && !stopped;offset+=batchSize) {
+                const batch=queue.slice(offset,offset+batchSize);
+                for (const row of batch) {
+                    if (paused && !stopped) {
+                        el('stage').textContent='已暂停';
+                        await new Promise(resolve=>{resume=resolve});
+                    }
+                    if (stopped) break;
+                    el('status').textContent='第 '+(offset/batchSize+1)+' / '+Math.ceil(queue.length/batchSize)+' 批 · '+row.label;
+                    try {
+                        const file=uniqueFile(row);
+                        let cancelled=false;
+                        // Each host call settles before the next starts, including placeholder updates.
+                        const errors=await sF({files:[file],targetFolderId:destination(row),
+                            onImport:async (...args)=>{
+                                try {return await host.upload(...args)}
+                                catch (e) {cancelled=BM(e);throw e}
+                            },onMoveAssets:host.move,onProgress:ratio=>{
+                                progress((done+ratio)/queue.length);
+                            }});
+                        if (cancelled) throw Error('已取消该文件');
+                        if (errors.length) throw errors[0];
+                        successes++;
+                    } catch (error) {
+                        failed.push(row);
+                        dialog.style.height='min(366px,93vh)';
+                        make(tree,'div',row.label+' · '+(error?.message||'导入失败'));
+                    }
+                    done++;
+                    update();
+                }
+                await yieldUI();
+            }
+        } finally {
+            running=false;
+            host.busy(false);
+            host.progress(null);
+            for (const id of ['pause','stop']) el(id).hidden=true;
+            el('close').hidden=false;
+            el('cancel').hidden=false;
+            el('cancel').textContent='关闭';
+        }
+        el('status').textContent=done<queue.length?'已停止，剩余 '+(queue.length-done)+' 项未开始':failed.length?'本轮已结束，可重试失败项':'导入完成';
+        el('stage').textContent=done<queue.length?'已停止':failed.length?'部分文件导入失败':'已成功导入 '+successes+' 项';
+        const pending=failed.concat(queue.slice(done));
+        if (pending.length) {
+            el('start').hidden=false;
+            el('start').textContent=done<queue.length?'继续导入未完成项':'重试失败项';
+            el('start').onclick=()=>run(pending);
+        }
+    }
+    el('pause').onclick=()=>{
+        paused=!paused;
+        el('stage').textContent=paused?'完成当前文件后暂停':'正在导入';
+        el('pause').textContent=paused?'继续':'暂停';
+        if (!paused) resume?.();
+    };
+    el('stop').onclick=()=>{
+        stopped=true;
+        el('stop').disabled=true;
+        el('status').textContent='正在等待当前文件完成…';
+        resume?.();
+    };
+    el('start').onclick=()=>run(matched.filter(r=>r.selected));
+    el('filters').oninput=render;
+    el('dedup').onchange=render;
+    el('all').onchange=()=>select(matched,el('all').checked);
+    el('clear').onclick=()=>{
+        rows.length=problems.length=skipped=0;
+        expanded.clear();
+        roots.clear();
+        render();
+    };
+    for (const [button,input] of [['folder','dirs'],['files','loose']]) {
+        el(button).onclick=()=>el(input).click();
+        el(input).onchange=()=>{
+            const files=Array.from(el(input).files);
+            el(input).value='';
+            if (input==='loose' && !rows.length && files.length===1 && /\.(srt|vtt|txt|pdf|docx)$/i.test(files[0].name)) {
+                dialog.close();
+                return host.importDocument(files);
+            }
+            scan(files);
+        };
+    }
+    dialog.ondragover=e=>{e.preventDefault();e.stopPropagation();tree.classList.add('drag')};
+    dialog.ondragleave=()=>tree.classList.remove('drag');
+    dialog.ondrop=e=>{
+        e.preventDefault();e.stopPropagation();tree.classList.remove('drag');
+        if (!el('sources').hidden) collect(e.dataTransfer);
+    };
+    dialog.onkeydown=e=>e.stopPropagation();
+    dialog.oncancel=e=>{if(running)e.preventDefault()};
+    dialog.onclose=()=>{generation++;dialog.remove()};
+    el('close').onclick=()=>dialog.close();
+    el('cancel').onclick=()=>dialog.close();
+    document.body.append(dialog);
+    dialog.showModal();
+    render();
+    if (host.transfer) return collect(host.transfer);
+}
