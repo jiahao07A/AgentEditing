@@ -14,7 +14,8 @@ header,footer{padding:12px 18px;flex:none}
 header{border-bottom:1px solid var(--line)}
 h2{font-size:15px;font-weight:600;margin:0 auto 0 0}
 svg{flex:none;pointer-events:none}
-button,input{font:inherit;color:inherit}
+button,input,select{font:inherit;color:inherit}
+select{background:var(--field);border:1px solid var(--line);border-radius:4px;padding:3px}
 button,summary,label{cursor:pointer}
 button,.field{border:1px solid var(--line);border-radius:5px;min-height:32px;padding:5px 11px}
 button{background:var(--hover);justify-content:center;white-space:nowrap;gap:6px}
@@ -100,6 +101,14 @@ footer{border-top:1px solid var(--line);justify-content:space-between;flex-wrap:
   <section id="options">
     <label><input id="all" type="checkbox">全选匹配项</label>
     <label><input id="keep" type="checkbox" checked>保留目录结构</label>
+    <label title="保留封面，查看视频画面时再抽帧。取消勾选可恢复导入时自动抽帧。"><input id="onDemand" type="checkbox" checked>按需抽帧</label>
+    <label id="storageChoice" hidden>新增素材
+      <select id="storage" aria-label="新增素材存储方式">
+        <option value="auto">优先引用原片</option>
+        <option value="reference">仅引用原片</option>
+        <option value="copy">复制到工程</option>
+      </select>
+    </label>
     <label title="按文件名、大小和修改时间判断"><input id="dedup" type="checkbox" checked>跳过疑似重复</label>
   </section>
   <div id="progress" hidden>

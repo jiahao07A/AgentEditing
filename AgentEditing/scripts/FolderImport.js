@@ -1,4 +1,5 @@
 // Injected into the pinned editor module. Pc, sF, BM and LM are host functions.
+const agentImportSources=new WeakMap();
 function agentFolderImport(host) {
     if (document.querySelector('dialog[data-agent-folders]')) return;
     const dialog = document.createElement('dialog');
@@ -11,6 +12,26 @@ function agentFolderImport(host) {
     const root = shell.attachShadow({mode:'open'});
     root.innerHTML = /* TEMPLATE */ null;
     const el = id => root.getElementById(id);
+    const desktop=globalThis.openChatCutDesktop;
+    const canReference=agentImportDesktop();
+    const {total:maxActive,videos:maxVideos,storage}=agentReadImportOptions();
+    const requiresBridge=storage==='reference' && !canReference;
+    if (canReference || requiresBridge) el('storage').value=storage;
+    el('storageChoice').hidden=!canReference && !requiresBridge;
+    const blocked=()=>!canReference && el('storage').value==='reference';
+    if (canReference) el('dedup').parentElement.title='按原片路径、大小和修改时间判断';
+    function copyMode() {
+        return canReference && el('storage').value==='copy';
+    }
+    function storageHint() {
+        if (blocked()) return '仅引用原片需要桌面接口。请重启桌面版或手动选择复制。';
+        if (!canReference) return '浏览器会上传副本。可在桌面版引用原片。';
+        if (copyMode()) return '新增素材会复制到工程。合并时沿用已有素材。';
+        return el('storage').value==='reference'
+            ? '原片只引用，无法引用时报错。请勿移动原片。转码和云备份设置仍适用于衍生文件。'
+            : '请保留原片位置。无法读取路径时会复制。';
+    }
+    el('storage').onchange=render;
     const tree = el('tree');
     const paths = /* ICONS */ null;
     function icon(name,size=16) {
@@ -43,8 +64,21 @@ function agentFolderImport(host) {
     }
     const size = n => n < 1024 ? n+' B' : n < 1048576 ? (n/1024).toFixed(1)+' KB' :
         n >= 1073741824 ? (n/1073741824).toFixed(2)+' GB' : (n/1048576).toFixed(2)+' MB';
-    const key = (name,bytes,time) => JSON.stringify([LM(name),bytes,time]);
-    const known = new Set(host.assets.map(a=>key(a.sourceFilename||a.name,a.sourceSize,a.sourceModifiedAt)));
+    // Keep paths in memory only. Metadata alone cannot distinguish two local directories.
+    function sourceKey(name,bytes,time,path) {
+        if (path) return JSON.stringify(['path',path.replaceAll('\\','/'),bytes,time]);
+        return JSON.stringify(['file',LM(name),bytes,time]);
+    }
+    function fileKey(file) {
+        let path;
+        if (canReference) {
+            try { path=desktop.getPathForFile(file); } catch {}
+            // Unknown desktop paths must reach the selected storage policy.
+            if (!path) return Symbol();
+        }
+        return sourceKey(file.name,file.size,file.lastModified,path);
+    }
+    const known=new Set(host.assets.map(a=>sourceKey(a.sourceFilename||a.name,a.sourceSize,a.sourceModifiedAt,a.originalFilePath)));
     const usedNames = new Set(host.assets.map(a=>LM(a.name)));
     const nextSuffix = new Map();
     const rows = [], expanded = new Set(), problems = [];
@@ -61,12 +95,15 @@ function agentFolderImport(host) {
         if (!kinds.has(kind) || !file.size || /[\\/\0]/.test(file.name) ||
             (/\./.test(file.name) && !Pc({name:file.name,type:''})) ||
             path.some(p=>!p || p==='.' || p==='..' || /[\\/\0]/.test(p))) { skipped++; return; }
-        rows.push({file,path,kind,selected:true,key:key(file.name,file.size,file.lastModified),
+        rows.push({file,path,kind,selected:true,key:fileKey(file),
             label:[...path,file.name].join('/')});
     }
     const yieldUI = () => new Promise(resolve=>setTimeout(resolve,0));
+    const batches=[];
     async function scan(files,entries=[]) {
-        if (scanning || running) return;
+        if (running || !dialog.open) return;
+        batches.push({files,entries});
+        if (scanning) return;
         scanning=true;
         const token=++generation;
         render();
@@ -99,18 +136,20 @@ function agentFolderImport(host) {
             } catch { problems.push([...path,entry.name].join('/')); }
         }
         try {
-            const picked=new Map();
-            for (const file of files) {
-                if (token!==generation) return;
-                const path=(file.webkitRelativePath||file.name).split('/').slice(0,-1);
-                if (path.length) {
-                    if (!picked.has(path[0])) picked.set(path[0],distinctRoot(path[0]));
-                    path[0]=picked.get(path[0]);
+            while (batches.length && token===generation) {
+                const batch=batches.shift(), picked=new Map();
+                for (const file of batch.files) {
+                    if (token!==generation) return;
+                    const path=(file.webkitRelativePath||file.name).split('/').slice(0,-1);
+                    if (path.length) {
+                        if (!picked.has(path[0])) picked.set(path[0],distinctRoot(path[0]));
+                        path[0]=picked.get(path[0]);
+                    }
+                    add(file,path);
+                    await tick();
                 }
-                add(file,path);
-                await tick();
+                for (const entry of batch.entries) await visit(entry,[]);
             }
-            for (const entry of entries) await visit(entry,[]);
         } finally {
             scanning=false;
             if (token===generation) render();
@@ -118,17 +157,20 @@ function agentFolderImport(host) {
     }
     // Capture all entries synchronously before the browser clears the drag data store.
     function collect(transfer) {
-        const entries=[], files=[];
-        for (const item of Array.from(transfer.items||[])) {
-            if (item.kind && item.kind!=='file') continue;
-            const entry=item.webkitGetAsEntry?.();
-            if (entry) entries.push(entry);
-            else {
-                const file=item.getAsFile?.();
-                if (file) files.push(file);
-            }
+        const entries=[], files=[], fallback=Array.from(transfer.files||[]);
+        const items=Array.from(transfer.items||[]).filter(item=>!item.kind || item.kind==='file');
+        if (!items.length) return scan(fallback);
+        for (const [index,item] of items.entries()) {
+            let entry,file;
+            try { entry=item.webkitGetAsEntry?.(); } catch {}
+            if (entry) { entries.push(entry); continue; }
+            try { file=item.getAsFile?.(); } catch {}
+            // Only use positional fallback if every item has a corresponding File.
+            if (!file && fallback.length===items.length) file=fallback[index];
+            if (file) files.push(file);
+            else problems.push('拖放项 '+(index+1));
         }
-        return scan(entries.length||files.length ? files : Array.from(transfer.files||[]),entries);
+        return scan(files,entries);
     }
 
     function mark(box,items) {
@@ -141,6 +183,7 @@ function agentFolderImport(host) {
         for (const r of items) r.selected=value;
         render();
     }
+    const visibleCounts=new Map();
     function branch(parent,items,depth) {
         const children=new Map(), leaves=[];
         for (const r of items) {
@@ -165,11 +208,15 @@ function agentFolderImport(host) {
             if (!depth) {
                 const remove=make(summary,'button');
                 remove.className='plain';
+                remove.disabled=scanning;
                 remove.title='移除 '+name;
                 remove.setAttribute('aria-label',remove.title);
                 remove.append(icon('x',14));
                 remove.onclick=e=>{
                     e.preventDefault();
+                    roots.delete(LM(name));
+                    for (const key of visibleCounts.keys()) if (key===name || key.startsWith(name+'/')) visibleCounts.delete(key);
+                    for (const key of expanded) if (key===name || key.startsWith(name+'/')) expanded.delete(key);
                     const keep=rows.filter(r=>r.path[0]!==name);
                     rows.length=0;
                     for (const r of keep) rows.push(r);
@@ -188,26 +235,45 @@ function agentFolderImport(host) {
                 } else { expanded.delete(path); content.replaceChildren(); }
             };
         }
-        for (const r of leaves) {
-            const line=make(parent,'label');
-            line.className='row';
-            const box=make(line,'input');
-            box.type='checkbox';
-            box.checked=r.selected;
-            box.onchange=()=>select([r],box.checked);
-            line.append(icon(r.kind==='video'?'filePlay':r.kind==='audio'?'fileHeadphone':'image'));
-            make(line,'span',r.file.name);
-            make(line,'small',size(r.file.size));
+        if (!leaves.length) return;
+        const key=leaves[0].path.join('/');
+        const pageSize=200;
+        let shown=0;
+        function append(limit) {
+            for (;shown<Math.min(limit,leaves.length);shown++) addLeaf(parent,leaves[shown]);
+            if (shown>=leaves.length) return;
+            const more=make(parent,'button','再显示 '+Math.min(pageSize,leaves.length-shown)+' 项（剩余 '+(leaves.length-shown)+' 项）');
+            more.type='button';
+            more.onclick=()=>{
+                more.remove();
+                visibleCounts.set(key,shown+pageSize);
+                append(shown+pageSize);
+            };
         }
+        append(visibleCounts.get(key)??pageSize);
+    }
+    function addLeaf(parent,r) {
+        const line=make(parent,'label');
+        line.className='row';
+        const box=make(line,'input');
+        box.type='checkbox';
+        box.checked=r.selected;
+        box.onchange=()=>select([r],box.checked);
+        line.append(icon(r.kind==='video'?'filePlay':r.kind==='audio'?'fileHeadphone':'image'));
+        make(line,'span',r.file.name);
+        make(line,'small',size(r.file.size));
     }
     function render() {
         const query=el('query').value.trim().toLowerCase(), max=Number(el('max').value)*1048576;
-        const seen=new Set(known);
+        const seen=new Set();
         let duplicates=0;
         matched=rows.filter(r=>{
             if (!kinds.get(r.kind).checked || (max>0 && r.file.size>max) || !r.label.toLowerCase().includes(query)) return false;
-            if (el('dedup').checked && seen.has(r.key)) { duplicates++;return false; }
-            seen.add(r.key);
+            // Browser metadata cannot distinguish different loose files. Let the host
+            // compare their content, even if names, sizes and timestamps coincide.
+            const batchKey=canReference ? r.key : r.file;
+            if (el('dedup').checked && (known.has(r.key) || seen.has(batchKey))) { duplicates++;return false; }
+            seen.add(batchKey);
             return true;
         });
         const selected=matched.filter(r=>r.selected);
@@ -225,10 +291,11 @@ function agentFolderImport(host) {
         tree.scrollTop=scroll;
         el('status').textContent=scanning?'正在扫描…':!rows.length&&!skipped&&!problems.length?'支持视频、音频和图片，自动跳过附带数据文件。':'匹配 '+matched.length+' / '+rows.length+' 项 · 已过滤 '+skipped+' 项'+(el('dedup').checked?' · 疑似重复 '+duplicates+' 项':'')+
             (problems.length?' · 无法读取 '+problems.length+' 项（'+problems.slice(0,3).join('、')+'）':'');
+        if (!scanning && selected.length) el('status').textContent+=' · 并发 '+maxActive+'（视频 '+maxVideos+'） · '+storageHint();
         el('info').textContent='将导入 '+selected.length+' 项 · '+size(selected.reduce((n,r)=>n+r.file.size,0));
         for (const id of ['clear','folder','files']) el(id).disabled=scanning;
         el('clear').disabled=scanning || !(rows.length || skipped || problems.length);
-        el('start').disabled=scanning || !selected.length;
+        el('start').disabled=scanning || !selected.length || blocked();
     }
     function destination(row) {
         let parent=host.parent;
@@ -259,7 +326,7 @@ function agentFolderImport(host) {
     }
     function uniqueFile(row) {
         const {file,reservedName:name}=row;
-        if (!row.prepared) row.prepared=name===file.name?file:new File([file],name,{type:file.type,lastModified:file.lastModified});
+        if (!row.prepared) row.prepared=!copyMode() && name===file.name?file:new File([file],name,{type:file.type,lastModified:file.lastModified});
         return row.prepared;
     }
     // Host deduplication can see a hash before video normalization succeeds.
@@ -291,11 +358,11 @@ function agentFolderImport(host) {
             }
         };
     }
-    const batchSize=50, maxActive=4, maxVideos=2;
+    const batchSize=50;
     const registered=new Set(host.assets.map(asset=>asset.id).filter(Boolean));
     let successes=0, merged=0;
     async function run(queue) {
-        if (running || !queue.length) return;
+        if (running || scanning || blocked() || !queue.length) return;
         running=true;
         paused=stopped=false;
         host.busy(true);
@@ -309,7 +376,7 @@ function agentFolderImport(host) {
         tree.replaceChildren();
         const failed=[];
         const active=new Map(), remaining=new Set(queue);
-        let done=0, videos=0, dispatcher;
+        let done=0, videos=0, dispatcher, wake;
         function update() {
             let total=done;
             for (const job of active.values()) total+=job.ratio;
@@ -321,12 +388,19 @@ function agentFolderImport(host) {
         }
         async function importOne(row,job) {
             try {
+                const strict=el('storage').value==='reference';
+                if (strict && !desktop.getPathForFile(row.file)) throw Error('无法获取原片路径，请从桌面版重新选择文件夹');
                 const file=uniqueFile(row);
+                // Keep the File with its native path separate from the editor display name.
+                if (el('storage').value==='copy') agentImportSources.set(file,{copy:true});
+                else if (canReference) agentImportSources.set(file,{original:row.file,strict});
                 let cancelled=false, asset;
                 const errors=await sF({files:[file],targetFolderId:destination(row),
-                    onImport:async (...args)=>{
+                    onImport:async (input,progress,lifecycle)=>{
                         try {
-                            asset=await host.upload(...args);
+                            asset=await host.upload(input,progress,{
+                                ...lifecycle,agentPool:true,agentDeferFrames:el('onDemand').checked
+                            });
                             return asset;
                         }
                         catch (e) {cancelled=BM(e);throw e}
@@ -350,8 +424,12 @@ function agentFolderImport(host) {
                 dialog.style.height='min(366px,93vh)';
                 make(tree,'div',row.label+' · '+(error?.message||'导入失败'));
             } finally {
+                agentImportSources.delete(row.prepared);
                 active.delete(row);
                 dispatcher.release(row);
+                // Only one dispatcher waits, regardless of how long other jobs run.
+                wake?.();
+                wake=null;
                 if (row.kind==='video') videos--;
                 done++;
                 update();
@@ -371,7 +449,7 @@ function agentFolderImport(host) {
                 }
                 const row=active.size<maxActive && dispatcher.take(videos<maxVideos);
                 if (!row) {
-                    await Promise.race([...active.values()].map(job=>job.task));
+                    await new Promise(resolve=>{wake=resolve});
                     continue;
                 }
                 el('status').textContent='第 '+(Math.floor(index/batchSize)+1)+' / '+Math.ceil(queue.length/batchSize)+' 批 · '+row.label;
@@ -422,6 +500,7 @@ function agentFolderImport(host) {
         rows.length=problems.length=skipped=0;
         expanded.clear();
         roots.clear();
+        visibleCounts.clear();
         render();
     };
     for (const [button,input] of [['folder','dirs'],['files','loose']]) {
@@ -444,7 +523,7 @@ function agentFolderImport(host) {
     };
     dialog.onkeydown=e=>e.stopPropagation();
     dialog.oncancel=e=>{if(running)e.preventDefault()};
-    dialog.onclose=()=>{generation++;dialog.remove()};
+    dialog.onclose=()=>{generation++;batches.length=0;dialog.remove()};
     el('close').onclick=()=>dialog.close();
     el('cancel').onclick=()=>dialog.close();
     document.body.append(dialog);

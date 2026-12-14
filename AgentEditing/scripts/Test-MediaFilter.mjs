@@ -15,17 +15,24 @@ const hooks={useState:()=>[false,noop],useRef:()=>({current:null}),useCallback:f
 const imported=[], moves=[], notices=[];
 const onImport=async file=>{imported.push(file.name);return {id:file.name}};
 const win={};
-const api=Function('Y','window','r','I','ne','VM',code+';const '+preview+';return {fF,G,ZP,$P}')(hooks,win,onImport,noop,false,e=>{throw e});
+// Browser tests exercise the dialog itself. This test checks routing without a DOM.
+const dialogs=[];
+const api=Function('Y','window','r','I','ne','VM','route',
+    code+';agentFolderImport=route;const '+preview+';return {fF,G,ZP,$P}')(
+    hooks,win,onImport,noop,false,e=>{throw e},host=>dialogs.push(host));
 const pool=api.fF({onImport,onMoveAssets:([id],folder)=>moves.push([id,folder]),
     onCreateFolder:name=>name,setError:e=>notices.push(e),t:(_,args)=>args.n});
 const file=name=>({name,type:''});
 const mixed=['a.xmp','b.MP4','c.json','d.wav','e.png','f.gif','g.svg','h.xml','i.srt','j.txt'].map(file);
 const expected=['b.MP4','d.wav','e.png','f.gif','g.svg'];
-await pool.pickFiles(mixed);
-assert.deepEqual(imported.splice(0),expected);
-assert.equal(Number(notices.at(-1)),5);
-await pool.handleDrop({files:mixed});
-assert.deepEqual(imported.splice(0),expected);
+await pool.pickFiles(mixed,'folder');
+await pool.handleDrop({files:mixed},'folder');
+assert.equal(dialogs.length,2);
+for(const dialog of dialogs){
+    assert.equal(dialog.parent,'folder');
+    assert.deepEqual(dialog.transfer.files,mixed);
+}
+assert.deepEqual(imported,[]);
 await api.G(mixed);
 assert.deepEqual(imported.splice(0),expected);
 await pool.pickFiles([file('only.xmp')]);

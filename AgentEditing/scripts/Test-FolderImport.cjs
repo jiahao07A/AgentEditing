@@ -58,6 +58,8 @@ const code=part('var Oc=5,kc=5,Ac=','function Fc(')+part('function LM(e){return 
    assert.equal(await page.locator('dialog main').evaluate(node=>node.scrollWidth<=node.clientWidth),true);
  }
  assert.match(await info(),/4 项/);
+ assert.equal(await ui('storageChoice').isVisible(),false);
+ assert.equal(await ui('onDemand').isChecked(),true);
  assert.equal(await page.evaluate(()=>folders.length),0);
  await page.getByText('A',{exact:true}).click();
  await page.getByText('B',{exact:true}).click();
@@ -79,6 +81,29 @@ const code=part('var Oc=5,kc=5,Ac=','function Fc(')+part('function LM(e){return 
  await page.waitForSelector('dialog',{state:'detached'});
  await page.evaluate(()=>pool.pickDirectory());
  await preview('folder-empty');
+ // Both drag events must be captured before the first directory reader completes.
+ await page.evaluate(()=>{
+    const drop=dataTransfer=>document.querySelector('dialog').ondrop({preventDefault(){},stopPropagation(){},dataTransfer});
+    let read=false;
+    drop({items:[{webkitGetAsEntry:()=>({name:'Slow',isDirectory:true,createReader:()=>({
+      readEntries:cb=>{if(read)return cb([]);read=true;window.finishRead=()=>cb([{isFile:true,name:'slow.mov',file:ok=>ok(file('slow.mov'))}])}
+    })})}]});
+    drop({files:[file('later.wav')]});
+ });
+ await page.waitForFunction(()=>!!window.finishRead);
+ await page.evaluate(()=>finishRead());
+ await page.waitForFunction(()=>!document.querySelector('dialog div').shadowRoot.getElementById('start').disabled);
+ assert.match(await info(),/2 项/);
+ await page.getByRole('button',{name:'移除 Slow'}).click();
+ await page.evaluate(()=>{
+   const drop=dataTransfer=>document.querySelector('dialog').ondrop({preventDefault(){},stopPropagation(){},dataTransfer});
+   const a=file('a.mov'),b=file('b.mov');
+   drop({items:[{getAsFile:()=>a},{webkitGetAsEntry(){throw Error('unavailable')},getAsFile:()=>null}],files:[a,b]});
+   drop({items:[item('Slow',[file('again.mov')])]});
+ });
+ await page.getByText('Slow',{exact:true}).waitFor();
+ assert.match(await info(),/4 项/);
+ await click('clear');
  await page.evaluate(()=>{
     const movie=(name,mb)=>({name,size:mb*1048576,type:'',lastModified:1});
     const entries=[item('城市风光',[item('夜景',[movie('江边步道 · 延时摄影.mp4',342),movie('天桥车流.mov',168)]),movie('城市全景.mp4',489)]),
@@ -132,6 +157,11 @@ const code=part('var Oc=5,kc=5,Ac=','function Fc(')+part('function LM(e){return 
  await page.waitForSelector('dialog',{state:'detached'});
  await page.evaluate(()=>pool.pickFiles(Array.from({length:401},(_,i)=>file(i+'.mp4'))));
  assert.match(await info(),/401 项/);
+ assert.equal(await page.locator('dialog .row').count(),200);
+ await page.getByText(/再显示 200 项/).click();
+ assert.equal(await page.locator('dialog .row').count(),400);
+ await page.getByText(/再显示 1 项/).click();
+ assert.equal(await page.locator('dialog .row').count(),401);
  await click('close');
  assert.equal(await page.evaluate(()=>log.length),500);
  await page.waitForSelector('dialog',{state:'detached'});
@@ -145,11 +175,18 @@ const code=part('var Oc=5,kc=5,Ac=','function Fc(')+part('function LM(e){return 
    ${part('function Nq(e){return{resolveCanonicalAsset','var Pq=')}
    ${part('async function kC(e,t)','async function AC(')}
    ${part('async function MC(e,t,n)','function NC(')}
-   ${part('function Xq(e,t){return{onProgress','function Qq(')}
+   ${part('function Xq(e,t){return{agentPool','function Qq(')}
    const T=x=>x,On=We,_C=n=>n,RM=()=>null,xC=()=>({uploaded:()=>null,ready:()=>null}),$K=e=>e;
    const DC=async file=>({file,id:file.name,kind:'video',meta:{}}),OC=i=>({id:i.id});
-   const gC=null,yC=async()=>({sourceContentHash:'a'.repeat(64)}),qe=()=>1,xr=async()=>null,vr=xr;
-   const state=window.testState={assets:[],attempts:[],merged:[],moves:[]};
+   const gC=null,yC=async()=>({desktopImport:true,sourceContentHash:'a'.repeat(64)}),qe=()=>1;
+   const br=()=>!!window.autoAsr,xr=async()=>{state.client++;return 'client'},vr=async()=>{state.server++;return 'server'};
+   const state=window.testState={assets:[],attempts:[],merged:[],moves:[],frames:[],client:0,server:0};
+   window.checkAudio=async()=>{
+     window.autoAsr=true;
+     const result=await kC({file:{},id:'job',kind:'audio',meta:{}},{agentPool:true});
+     window.autoAsr=false;
+     return result.asrPath;
+   };
    const remove=id=>{state.assets=state.assets.filter(x=>x.id!==id)};
    const commands={addAsset:a=>state.assets.push(a),removeMediaAsset:remove,
      relinkMediaAsset:(id,data)=>Object.assign(state.assets.find(x=>x.id===id),data),
@@ -162,13 +199,17 @@ const code=part('var Oc=5,kc=5,Ac=','function Fc(')+part('function LM(e){return 
      }
      return {src:'ready'};
    };
-   const jC=i=>({id:i.id,kind:'video'}),V=x=>x,QK=x=>x,xo=()=>{};
+   const jC=i=>({id:i.id,kind:'video'}),V=x=>x,QK=x=>x,xo=a=>state.frames.push(a.id);
    window.duplicates=fF({assets:[],onCreateFolder:n=>n,onMoveAssets:([id],parent)=>state.moves.push([id,parent]),setError:()=>{},t:s=>s,
      onImport:(file,progress,life)=>Zq(file,progress,life,{commands,stateRef:{current:state}})});
  }`});
  await page.evaluate(()=>duplicates.handleDrop({items:[item('Left',[file('first.mp4')]),item('Right',[file('second.mp4')])]}));
  await click('start');
  await page.getByText('重试失败项',{exact:true}).waitFor();
+ assert.deepEqual(await page.evaluate(()=>testState.frames),[]);
+ assert.deepEqual(await page.evaluate(()=>[testState.client,testState.server]),[0,0]);
+ assert.equal(await page.evaluate(()=>checkAudio()),'server');
+ assert.deepEqual(await page.evaluate(()=>[testState.client,testState.server]),[0,1]);
  assert.deepEqual(await page.evaluate(()=>testState.assets.map(a=>a.id)),['second.mp4']);
  assert.match(await info(),/累计成功 1 · 失败 1/);
  await click('start');
@@ -176,6 +217,176 @@ const code=part('var Oc=5,kc=5,Ac=','function Fc(')+part('function LM(e){return 
  assert.match(await ui('stage').innerText(),/新增 1 项 · 合并 1 项/);
  assert.deepEqual(await page.evaluate(()=>testState.moves.filter(([id])=>id==='second.mp4').map(m=>m[1])),['Right','Right']);
  assert.deepEqual(await page.evaluate(()=>testState.merged),[['first.mp4','second.mp4']]);
+ await click('close');
+ await page.waitForSelector('dialog',{state:'detached'});
+ await page.evaluate(()=>{
+   testState.assets=[];
+   return duplicates.handleDrop({items:[item('Original',[file('original.mp4')])]});
+ });
+ await ui('onDemand').uncheck();
+ await click('start');
+ await page.getByText('导入完成',{exact:true}).waitFor();
+ assert.deepEqual(await page.evaluate(()=>testState.frames),['original.mp4']);
+ await click('close');
+ await page.waitForSelector('dialog',{state:'detached'});
+ // Desktop reference needs the original File. A copy must have no native path.
+ await page.evaluate(()=>{
+   window.openChatCutDesktop={getPathForFile:()=>'',importLocalMedia:()=>{}};
+   window.paths=[];
+   window.localFile=file('local.mp4');
+   window.storagePool=fF({assets:[],onCreateFolder:n=>n,onMoveAssets:()=>{},setError:()=>{},t:s=>s,
+     onImport:async f=>{paths.push([f===localFile,f.name,f.size,f.lastModified,!!agentImportSources.get(f)?.copy]);return {id:f.name}}});
+ });
+ for(const mode of ['auto','copy']){
+   await page.evaluate(()=>storagePool.handleDrop({items:[item('Folder',[localFile])]}));
+   assert.equal(await ui('storage').inputValue(),'auto');
+   await ui('storage').selectOption(mode);
+   await click('start');
+   await page.getByText('导入完成',{exact:true}).waitFor();
+   await click('close');
+   await page.waitForSelector('dialog',{state:'detached'});
+ }
+ assert.deepEqual(await page.evaluate(()=>paths),[[true,'local.mp4',1,2,false],[false,'local.mp4',1,2,true]]);
+ await page.evaluate(()=>{delete window.openChatCutDesktop});
+ // Reuse native registration with the source File, including renamed duplicates.
+ // A missing native result must never fall through to upload in strict mode.
+ await page.addScriptTag({content:`{
+   ${part('async function vC(e,t)','function bC(e,t)')}
+   const Ge=x=>x,XS=x=>x;
+   window.checkReference=async()=>{
+     const original=file('same.mp4'),display=new File([original],'same (2).mp4');
+     agentImportSources.set(display,{original,strict:true});
+     let uploads=0,correct=false;
+     const upload=async()=>{uploads++;return {src:'copy'}};
+     const ref=await yC(display,{importLocalMedia:async f=>{
+       correct=f===original;
+       return {src:'reference',storedName:'video.mp4'};
+     }},upload);
+     let error='';
+     try {await yC(display,{importLocalMedia:async()=>null},upload)} catch(e){error=e.message}
+     agentImportSources.set(display,{copy:true});
+     let registrations=0;
+     const copy=await yC(display,{importLocalMedia:async()=>{registrations++;return {src:'reference'}}},upload);
+     return [correct,ref.src,uploads,error,copy.src,registrations];
+   };
+ }`});
+ assert.deepEqual(await page.evaluate(()=>checkReference()),[true,'reference',1,'无法建立原片引用，未上传副本','copy',0]);
+ // The isolated about:blank document has no persistent storage.
+ await page.evaluate(()=>{
+   Object.defineProperty(window,'localStorage',{configurable:true,value:{
+     getItem:key=>key==='agentediting.import.v1'?window.preference:null
+   }});
+   window.preference=JSON.stringify({total:3,videos:1,storage:'reference'});
+   window.openChatCutDesktop={getPathForFile:()=>'',importLocalMedia:()=>{}};
+   return storagePool.handleDrop({items:[item('NoPath',[localFile])]});
+ });
+ assert.equal(await ui('storage').inputValue(),'reference');
+ await click('start');
+ await page.getByText('重试失败项',{exact:true}).waitFor();
+ assert.match(await ui('tree').innerText(),/无法获取原片路径/);
+ assert.equal(await page.evaluate(()=>paths.length),2);
+ await click('close');
+ await page.waitForSelector('dialog',{state:'detached'});
+ await page.evaluate(()=>{
+   window.openChatCutDesktop={getPathForFile:()=>''};
+   return storagePool.pickFiles([localFile]);
+ });
+ assert.equal(await ui('storage').inputValue(),'reference');
+ assert.equal(await ui('start').isDisabled(),true);
+ assert.match(await ui('status').innerText(),/需要桌面接口/);
+ await ui('storage').selectOption('copy');
+ assert.equal(await ui('start').isDisabled(),false);
+ await click('close');
+ await page.waitForSelector('dialog',{state:'detached'});
+ await page.evaluate(()=>{
+   delete window.openChatCutDesktop;
+   window.preference=JSON.stringify({total:3,videos:1,storage:'auto'});
+   window.hold=true;
+   return pool.handleDrop({items:[item('Custom',['1.mp4','2.mp4','3.wav','4.wav','5.wav'].map((n,i)=>new File(['x'.repeat(i+1)],n)))]});
+ });
+ assert.match(await ui('status').innerText(),/并发 3（视频 1）/);
+ await click('start');
+ await click('pause');
+ assert.equal(await page.evaluate(()=>waiting.length),3);
+ await page.evaluate(()=>{window.hold=false;waiting.splice(0).forEach(ok=>ok())});
+ await page.getByText('已暂停',{exact:true}).waitFor();
+ assert.deepEqual(await page.evaluate(()=>log.slice(500).sort()),['1.mp4','3.wav','4.wav']);
+ await click('pause');
+ await page.getByText('导入完成',{exact:true}).waitFor();
+ assert.equal(await page.evaluate(()=>log.splice(500).length),5);
+ await click('close');
+ await page.waitForSelector('dialog',{state:'detached'});
+ assert.deepEqual(await page.evaluate(()=>{
+   window.preference='{"total":1,"videos":4,"storage":"bad"}';
+   const clamped=agentReadImportOptions();
+   window.preference='{bad';
+   return [clamped,agentReadImportOptions()];
+ }),[{total:1,videos:1,storage:'auto'},{total:4,videos:2,storage:'auto'}]);
+ // Small file selections and loose drops must not bypass the shared dialog.
+ await page.evaluate(()=>{
+   window.preference=JSON.stringify({total:1,videos:1,storage:'reference'});
+   window.openChatCutDesktop={getPathForFile:f=>f.pathForTest,importLocalMedia:()=>null};
+   window.source=(dir,content='x',time=1)=>{
+     const f=new File([content],'same.mp4',{lastModified:time});
+     f.pathForTest='D:/'+dir+'/same.mp4';
+     return f;
+   };
+   window.direct=[];
+   window.directPool=fF({assets:[{name:'same.mp4',originalFilePath:'D:\\known\\same.mp4',sourceSize:1,sourceModifiedAt:1}],
+     onCreateFolder:n=>n,onMoveAssets:()=>{},setError:()=>{},t:s=>s,
+     onImport:async(f,progress,life)=>{
+       direct.push(f.name);
+       life.onPlaceholder({id:f.name});
+       if(window.hold)await new Promise(ok=>waiting.push(ok));
+       return {id:f.name};
+     }});
+   return directPool.handleDrop({files:[file('missing.mp4')],items:[]});
+ });
+ assert.deepEqual(await page.evaluate(()=>direct),[]);
+ assert.equal(await ui('storage').inputValue(),'reference');
+ await click('start');
+ await page.getByText('重试失败项',{exact:true}).waitFor();
+ assert.deepEqual(await page.evaluate(()=>direct),[]);
+ await click('close');
+ await page.waitForSelector('dialog',{state:'detached'});
+ await page.evaluate(()=>directPool.handleDrop({items:[
+    item('A',[source('A')]),item('B',[source('B','y')]),item('again',[source('A')]),
+    item('known',[source('known')]),item('changed',[source('known','z',2)])
+ ]}));
+ assert.match(await ui('status').innerText(),/匹配 3 \/ 5 项.*疑似重复 2 项/);
+ await click('close');
+ await page.waitForSelector('dialog',{state:'detached'});
+ for(const route of ['pickFiles','handleDrop']){
+   await page.evaluate(route=>{
+     window.hold=true;
+     direct.length=0;
+     const files=[source('A'),source('B','yy'),source('C','zzz'),file('extra.xmp')];
+     return directPool[route](route==='pickFiles'?files:{items:[],files});
+   },route);
+   assert.match(await ui('status').innerText(),/匹配 3 \/ 3 项 · 已过滤 1 项/);
+   await click('start');
+   assert.equal(await page.evaluate(()=>waiting.length),1);
+   await page.evaluate(()=>{window.hold=false;waiting.shift()()});
+   await page.getByText('导入完成',{exact:true}).waitFor();
+   assert.equal(await page.evaluate(()=>direct.length),3);
+   await click('close');
+   await page.waitForSelector('dialog',{state:'detached'});
+ }
+ await page.evaluate(()=>{delete window.openChatCutDesktop;window.preference=null});
+ await page.evaluate(()=>directPool.handleDrop({items:[item('A',[source('A')]),item('B',[source('B','y')])]}));
+ assert.match(await ui('status').innerText(),/匹配 2 \/ 2 项.*疑似重复 0 项/);
+ await click('close');
+ await page.waitForSelector('dialog',{state:'detached'});
+ // Separate browser picks can share every metadata field but have different content.
+ await page.evaluate(async()=>{
+   await directPool.pickDirectory();
+   const dialog=document.querySelector('dialog');
+   for(const f of [source('A'),source('B','y')]){
+     dialog.ondrop({preventDefault(){},stopPropagation(){},dataTransfer:{files:[f]}});
+     await new Promise(resolve=>setTimeout(resolve,0));
+   }
+ });
+ assert.match(await ui('status').innerText(),/匹配 2 \/ 2 项.*疑似重复 0 项/);
  await click('close');
  await page.waitForSelector('dialog',{state:'detached'});
  // Saturate both limits, finish out of order and resume without retrying successes.
@@ -243,6 +454,6 @@ const code=part('var Oc=5,kc=5,Ac=','function Fc(')+part('function LM(e){return 
  await page.waitForSelector('dialog',{state:'detached'});
  assert.equal(await page.evaluate(()=>log.at(-1)),'caption.srt');
  assert.deepEqual(errors,[]);
- console.log('通过：Chromium 目录筛选、附件过滤、同名保护、失败重试、暂停取消及续导、500 项多目录导入、宿主重复合并与转码失败、混合队列补位。');
+ console.log('通过：Chromium 目录筛选、附件过滤、同名保护、失败重试、暂停取消及续导、500 项多目录导入、宿主重复合并与转码失败、混合队列补位、按需抽帧开关、引用与复制、自定义并发和无路径拦截。');
  }finally{await browser.close()}
 })().catch(error=>{console.error(error);process.exitCode=1});
