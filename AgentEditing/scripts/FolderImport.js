@@ -46,6 +46,7 @@ function agentFolderImport(host) {
     const key = (name,bytes,time) => JSON.stringify([LM(name),bytes,time]);
     const known = new Set(host.assets.map(a=>key(a.sourceFilename||a.name,a.sourceSize,a.sourceModifiedAt)));
     const usedNames = new Set(host.assets.map(a=>LM(a.name)));
+    const nextSuffix = new Map();
     const rows = [], expanded = new Set(), problems = [];
     let skipped=0, scanning=false, matched=[], running=false, paused=false, stopped=false, resume, generation=0;
     const folderIds = new Map(), roots = new Set();
@@ -238,18 +239,61 @@ function agentFolderImport(host) {
         }
         return parent;
     }
+    function reserveName(row) {
+        if (row.reservedName) return;
+        let name=row.file.name, normalized=LM(name);
+        if (usedNames.has(normalized)) {
+            const dot=name.lastIndexOf('.');
+            const stem=dot>0?name.slice(0,dot):name, ext=dot>0?name.slice(dot):'';
+            // Use the numbered form as the key: NFKC can turn a fullwidth dot into a period.
+            const series=LM(stem+' (2)'+ext);
+            let i=nextSuffix.get(series)??2;
+            do {
+                name=stem+' ('+(i++)+')'+ext;
+                normalized=LM(name);
+            } while (usedNames.has(normalized));
+            nextSuffix.set(series,i);
+        }
+        usedNames.add(normalized);
+        row.reservedName=name;
+    }
     function uniqueFile(row) {
-        if (row.prepared) return row.prepared;
-        const file=row.file;
-        let name=file.name, i=2;
-        const dot=name.lastIndexOf('.')>0?name.lastIndexOf('.'):name.length;
-        while (usedNames.has(LM(name))) name=file.name.slice(0,dot)+' ('+(i++)+')'+file.name.slice(dot);
-        usedNames.add(LM(name));
-        row.prepared=name===file.name?file:new File([file],name,{type:file.type,lastModified:file.lastModified});
+        const {file,reservedName:name}=row;
+        if (!row.prepared) row.prepared=name===file.name?file:new File([file],name,{type:file.type,lastModified:file.lastModified});
         return row.prepared;
     }
-    const batchSize=50;
-    let successes=0;
+    // Host deduplication can see a hash before video normalization succeeds.
+    // Equal bytes imply equal sizes. Release the next same-size file only on settlement.
+    function schedule(queue) {
+        const sizes=new Map(), video=[], other=[];
+        let v=0, o=0;
+        function ready(index) {
+            (queue[index].kind==='video'?video:other).push(index);
+        }
+        queue.forEach((row,index)=>{
+            reserveName(row);
+            let group=sizes.get(row.file.size);
+            if (!group) {
+                group={indices:[],cursor:0};
+                sizes.set(row.file.size,group);
+                ready(index);
+            }
+            group.indices.push(index);
+        });
+        return {
+            take(canVideo) {
+                if (canVideo && v<video.length && (o===other.length || video[v]<other[o])) return queue[video[v++]];
+                if (o<other.length) return queue[other[o++]];
+            },
+            release(row) {
+                const group=sizes.get(row.file.size);
+                if (++group.cursor<group.indices.length) ready(group.indices[group.cursor]);
+            }
+        };
+    }
+    const batchSize=50, maxActive=4, maxVideos=2;
+    const registered=new Set(host.assets.map(asset=>asset.id).filter(Boolean));
+    let successes=0, merged=0;
     async function run(queue) {
         if (running || !queue.length) return;
         running=true;
@@ -261,54 +305,84 @@ function agentFolderImport(host) {
         for (const id of ['progress','stop','pause']) el(id).hidden=false;
         el('stage').textContent='正在导入';
         el('pause').textContent='暂停';
-        el('stop').disabled=false;
+        el('stop').disabled=el('pause').disabled=false;
         tree.replaceChildren();
         const failed=[];
-        let done=0;
-        const progress=value=>{
+        const active=new Map(), remaining=new Set(queue);
+        let done=0, videos=0, dispatcher;
+        function update() {
+            let total=done;
+            for (const job of active.values()) total+=job.ratio;
+            const value=total/queue.length;
             el('bar').value=value;
             el('percent').textContent=Math.floor(value*100)+'%';
-        };
-        const update=()=>{
-            el('info').textContent='本轮 '+done+' / '+queue.length+' · 累计成功 '+successes+' · 失败 '+failed.length;
-            progress(done/queue.length);
-            host.progress(done/queue.length);
-        };
+            el('info').textContent='本轮 '+done+' / '+queue.length+' · 处理中 '+active.size+' · 累计成功 '+successes+' · 失败 '+failed.length;
+            host.progress(value);
+        }
+        async function importOne(row,job) {
+            try {
+                const file=uniqueFile(row);
+                let cancelled=false, asset;
+                const errors=await sF({files:[file],targetFolderId:destination(row),
+                    onImport:async (...args)=>{
+                        try {
+                            asset=await host.upload(...args);
+                            return asset;
+                        }
+                        catch (e) {cancelled=BM(e);throw e}
+                    },onMoveAssets:(ids,parent)=>{
+                        // A canonical match must stay in its original folder.
+                        if (!registered.has(ids[0])) host.move(ids,parent);
+                    },onProgress:ratio=>{
+                        if (!active.has(row) || !Number.isFinite(ratio)) return;
+                        job.ratio=Math.max(job.ratio,Math.min(0.99,ratio));
+                        update();
+                    }});
+                if (cancelled) throw Error('已取消该文件');
+                if (errors.length) throw errors[0];
+                if (!asset?.id) throw Error('未收到素材编号');
+                if (registered.has(asset.id)) merged++;
+                registered.add(asset.id);
+                remaining.delete(row);
+                successes++;
+            } catch (error) {
+                failed.push(row);
+                dialog.style.height='min(366px,93vh)';
+                make(tree,'div',row.label+' · '+(error?.message||'导入失败'));
+            } finally {
+                active.delete(row);
+                dispatcher.release(row);
+                if (row.kind==='video') videos--;
+                done++;
+                update();
+            }
+        }
         update();
         try {
-            for (let offset=0;offset<queue.length && !stopped;offset+=batchSize) {
-                const batch=queue.slice(offset,offset+batchSize);
-                for (const row of batch) {
-                    if (paused && !stopped) {
-                        el('stage').textContent='已暂停';
-                        await new Promise(resolve=>{resume=resolve});
-                    }
-                    if (stopped) break;
-                    el('status').textContent='第 '+(offset/batchSize+1)+' / '+Math.ceil(queue.length/batchSize)+' 批 · '+row.label;
-                    try {
-                        const file=uniqueFile(row);
-                        let cancelled=false;
-                        // Each host call settles before the next starts, including placeholder updates.
-                        const errors=await sF({files:[file],targetFolderId:destination(row),
-                            onImport:async (...args)=>{
-                                try {return await host.upload(...args)}
-                                catch (e) {cancelled=BM(e);throw e}
-                            },onMoveAssets:host.move,onProgress:ratio=>{
-                                progress((done+ratio)/queue.length);
-                            }});
-                        if (cancelled) throw Error('已取消该文件');
-                        if (errors.length) throw errors[0];
-                        successes++;
-                    } catch (error) {
-                        failed.push(row);
-                        dialog.style.height='min(366px,93vh)';
-                        make(tree,'div',row.label+' · '+(error?.message||'导入失败'));
-                    }
-                    done++;
-                    update();
+            dispatcher=schedule(queue);
+            for (let index=0;index<queue.length && !stopped;) {
+                if (paused) {
+                    await Promise.all([...active.values()].map(job=>job.task));
+                    if (!paused || stopped) continue;
+                    el('stage').textContent='已暂停';
+                    await new Promise(resolve=>{resume=resolve});
+                    resume=null;
+                    continue;
                 }
-                await yieldUI();
+                const row=active.size<maxActive && dispatcher.take(videos<maxVideos);
+                if (!row) {
+                    await Promise.race([...active.values()].map(job=>job.task));
+                    continue;
+                }
+                el('status').textContent='第 '+(Math.floor(index/batchSize)+1)+' / '+Math.ceil(queue.length/batchSize)+' 批 · '+row.label;
+                const job={ratio:0};
+                active.set(row,job);
+                if (row.kind==='video') videos++;
+                job.task=importOne(row,job);
+                update();
+                if (++index%batchSize===0) await yieldUI();
             }
+            await Promise.all([...active.values()].map(job=>job.task));
         } finally {
             running=false;
             host.busy(false);
@@ -319,8 +393,8 @@ function agentFolderImport(host) {
             el('cancel').textContent='关闭';
         }
         el('status').textContent=done<queue.length?'已停止，剩余 '+(queue.length-done)+' 项未开始':failed.length?'本轮已结束，可重试失败项':'导入完成';
-        el('stage').textContent=done<queue.length?'已停止':failed.length?'部分文件导入失败':'已成功导入 '+successes+' 项';
-        const pending=failed.concat(queue.slice(done));
+        el('stage').textContent=done<queue.length?'已停止':failed.length?'部分文件导入失败':'成功处理 '+successes+' 项 · 新增 '+(successes-merged)+' 项 · 合并 '+merged+' 项';
+        const pending=[...remaining];
         if (pending.length) {
             el('start').hidden=false;
             el('start').textContent=done<queue.length?'继续导入未完成项':'重试失败项';
@@ -329,14 +403,15 @@ function agentFolderImport(host) {
     }
     el('pause').onclick=()=>{
         paused=!paused;
-        el('stage').textContent=paused?'完成当前文件后暂停':'正在导入';
+        el('stage').textContent=paused?'当前任务完成后暂停':'正在导入';
         el('pause').textContent=paused?'继续':'暂停';
         if (!paused) resume?.();
     };
     el('stop').onclick=()=>{
         stopped=true;
+        el('pause').disabled=true;
         el('stop').disabled=true;
-        el('status').textContent='正在等待当前文件完成…';
+        el('status').textContent='正在等待已开始的任务完成…';
         resume?.();
     };
     el('start').onclick=()=>run(matched.filter(r=>r.selected));
