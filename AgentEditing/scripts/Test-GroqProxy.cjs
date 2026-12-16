@@ -5,7 +5,7 @@ const path = require('node:path');
 const root = path.resolve(__dirname, '../.local/OpenChatCut/resources/app.asar');
 const source = fs.readFileSync(path.join(root, 'desktop-dist/app-main.mjs'), 'utf8');
 assert.equal(require('node:crypto').createHash('sha256').update(source).digest('hex'),
-  '6a16055fa2bd40fa0e94f1cfaeabbe4e6e0e1181f4f367fceea48298d9885e44');
+  'b681eae7c4616496182107a5e5583eb19f132950a5e9f605c90f2979cc6b0ee2');
 const sdk = name => require(path.join(root, 'node_modules', name));
 function section(start, end) {
   const i = source.indexOf(start);
@@ -17,7 +17,7 @@ const fn = name => section('function ' + name + '(', '\n}');
 const code = [
   'let cachedDispatcherUrl="", cachedDispatcher=null;',
   fn('outboundProxyUrl'), fn('proxyDispatcher'), fn('probeUrlError'),
-  section('var fetchWithProxy15 =', '\n};'),
+  section('var fetchWithProxy17 =', '\n};'),
   section('var PROBE_TIMEOUT_MS4 =', ';'),
   section('var t = () => AbortSignal.timeout(PROBE_TIMEOUT_MS4)', 'var bearer = (key) => ({ Authorization: `Bearer ${key}` });'),
   section('var groqProbe =', '\n};'), fn('requireProviderKey'), 'async ' + fn('runProvider'),

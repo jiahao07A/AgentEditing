@@ -9,8 +9,8 @@ $assets=Join-Path $test '.local/OpenChatCut/resources/dist/assets'
 foreach($file in 'MediaFilter.ps1','NormalizeVideo.ps1','VoiceTiming.js','VoiceEdits.js','ImportOptions.js','ImportSettings.js','MediaChecks.js','FolderImport.html','FolderImport.js'){
     [IO.File]::Copy("$PSScriptRoot/$file","$test/scripts/$file")
 }
-[IO.File]::Copy("$root/.local/OpenChatCut/resources/dist/assets/icons-D-Ob29Mo.js","$assets/icons-D-Ob29Mo.js")
-$names='Editor-BtOEBOtc','SettingsDialog-cB-dblNv','TimelineComposition-DF4RAuip','fcpxml-C5UOLc4E'
+[IO.File]::Copy("$root/.local/OpenChatCut/resources/dist/assets/icons-CDGNrSqY.js","$assets/icons-CDGNrSqY.js")
+$names='Editor-CAoKkbHi','SettingsDialog-C3orSzIy','TimelineComposition-CC3Eym9b','fcpxml-DOdTcSZw'
 $paths=foreach($name in $names){
     [IO.File]::Copy("$root/.local/$name.original.js","$assets/$name.js")
     "$assets/$name.js"
@@ -20,13 +20,13 @@ $desktop=Join-Path $test 'desktop'
 $renderDir=Join-Path $test '.local/OpenChatCut/resources/remotion-bundle'
 $paths+="$renderDir/bundle.js"
 $paths+="$test/.local/RemotionVoice.applied.sha256"
-$paths+="$desktop/remotion-bundle-0.2.17/bundle.js"
-$paths+="$test/.local/profile/remotion-bundle-0.2.17/bundle.js"
+$paths+="$desktop/remotion-bundle-0.2.18/bundle.js"
+$paths+="$test/.local/profile/remotion-bundle-0.2.18/bundle.js"
 foreach ($index in 8,10,11) {
     [IO.Directory]::CreateDirectory((Split-Path $paths[$index])) | Out-Null
     [IO.File]::Copy("$root/.local/RemotionVoice.original.js",$paths[$index])
 }
-foreach ($name in 'edit-f68Uu-Tq','reduce-Cy8sRYib') {
+foreach ($name in 'edit-CgaT6I0C','reduce-A4iXtS7-') {
     [IO.File]::Copy("$root/.local/$name.original.js","$assets/$name.js")
     $paths+="$assets/$name.js"
     $paths+="$test/.local/$name.applied.sha256"
@@ -93,7 +93,7 @@ if($without[4] -eq $installed[4] -or $without[4] -eq $baseline[4] -or $without[0
 $voiceOff=Get-ImportSnapshot
 if($voiceOff[0] -eq $installed[0] -or $voiceOff[4] -eq $baseline[4] -or $voiceOff[4] -eq $installed[4]){throw '单独撤销口播修复影响预览'}
 $editor=[IO.File]::ReadAllText($paths[0])
-if(!$editor.Contains('function usePreviewVoice(') -or !$editor.Contains('e.current?.seekTo(Nn(n,r,t)??n.startFrame)')){throw '未保留预览或未恢复原版跳转'}
+if(!$editor.Contains('function usePreviewVoice(') -or !$editor.Contains('e.current?.seekTo(Bn(n,r,t)??n.startFrame)')){throw '未保留预览或未恢复原版跳转'}
 foreach ($i in 6,8,10,11,12,14) {
     if ($voiceOff[$i] -ne $baseline[$i] -or $installed[$i] -eq $baseline[$i]) {throw '渲染或 XML 回退失败'}
 }

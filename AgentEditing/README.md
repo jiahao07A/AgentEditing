@@ -1,6 +1,28 @@
 # AgentEditing
 
-为已剪好的中文口播配画面。复用 [OpenChatCut v0.2.17](https://github.com/0xsline/OpenChatCut/releases/tag/v0.2.17)、外部 Codex 和编辑器内置的 Remotion。未修改上游源码。
+为已剪好的中文口播配画面。此 fork 使用 [OpenChatCut v0.2.18](https://github.com/0xsline/OpenChatCut/releases/tag/v0.2.18) 的 Windows x64 官方发布包、外部 Codex 和编辑器内置的 Remotion。修改日期为 2026-12-16，沿用仓库根目录的 [AGPL 许可](../LICENSE)。下文标注 v0.2.17 的故障和实测数据属于旧版记录。
+
+## 首次安装
+
+在 Windows x64 上准备 Git、PowerShell 7、RTK 和 7-Zip，确保 `7z`、`curl.exe` 和 `tar` 可用。完整克隆此 fork 后，从仓库根目录运行以下命令。安装会下载并校验官方安装包，在本目录的 `.local` 中解压和应用补丁，并检查已存在的同版本桌面渲染缓存。请先保存工程并关闭编辑器。请勿将旧版的 `.local` 复制过来。
+
+```powershell
+Set-Location AgentEditing
+rtk pwsh.exe -NoProfile -File ./scripts/Setup.ps1
+```
+
+此目录保留独立的项目和素材存储。使用 Codex 时需要单独安装 Codex。原始提交按顺序迁入子目录，排除了本机协作说明，保留上游根目录文件。
+
+| 本地提交 | Fork 中的对应提交 |
+|---|---|
+| `c40665a` | [fde98423](https://github.com/jiahao07A/OpenChatCut/commit/fde98423) |
+| `67e3f2b` | [bcd81512](https://github.com/jiahao07A/OpenChatCut/commit/bcd81512) |
+| `116d502` | [76baa4b1](https://github.com/jiahao07A/OpenChatCut/commit/76baa4b1) |
+| `cdf055d` | [c636005f](https://github.com/jiahao07A/OpenChatCut/commit/c636005f) |
+
+## v0.2.18 适配验证
+
+2026-12-16 在隔离的 Windows x64 发布包上核对安装包与内部归档 SHA-256，验证了重复安装、单项回退和写入失败回滚。测试覆盖 500 项模拟导入、1,000 项存量加 100 项新增检查、口播分段、字幕、两种 XML、浏览器预览副本 404 回退、Groq 离线代理及 QSV 编码和软件回退。口播回归另覆盖新版停顿压缩保留起音、视频按源帧拆分、重排后按播放顺序拆分。未用私人素材联网转写，未在新版验收真实工程整片渲染和达芬奇导入。
 
 ## 打开
 
@@ -83,7 +105,7 @@ rtk pwsh.exe -NoProfile -File ./scripts/Check.ps1
 
 v0.2.17 会按相邻词的重叠时间戳拆分原声，即使没有删除任何词。补丁让仅有转写的音频走原生连续播放和导出路径，保留源入点、时长、速度。删词、改变词序、压缩静音或设置单个停顿上限时仍按宿主文字剪辑逻辑处理。动态字幕和桌面渲染共用 VoiceTiming.js，在副本上对齐重叠词边界。原始转写、已导出的字幕、已有视频落点和过去误切后保存的工程不会被改写。
 
-- 安装时同步检查桌面默认配置与 `.local/profile` 下已有的 `remotion-bundle-0.2.17/bundle.js`。只更新校验通过的文件，缺失缓存由宿主首次运行时生成。请先保存工程，重开 OpenChatCut 后重新导出。已导出的旧文件不会自动更新。
+- 安装时同步检查桌面默认配置与 `.local/profile` 下已有的 `remotion-bundle-0.2.18/bundle.js`。只更新校验通过的文件，缺失缓存由宿主首次运行时生成。请先保存工程，重开 OpenChatCut 后重新导出。已导出的旧文件不会自动更新。
 - 单独撤销用 `rtk pwsh.exe -NoProfile -File scripts/MediaFilter.ps1 -WithoutVoiceFix`。如需同时撤销预览修复，另加 `-WithoutPreviewFix`。不带参数会重新应用两项修复。
 - 运行 `rtk node scripts/Test-VoiceContinuity.mjs` 检验宿主连续拆分与撤销、局部删词、字幕映射、渲染分段和两种 XML。浏览器测试见下节。
 
@@ -125,7 +147,7 @@ v0.2.17 桌面端曾在第 10 秒附近只显示字幕，两个视频副本返�
 
 ## Groq 转写与网络代理
 
-本机 v0.2.17 的 [服务端补丁](scripts/NormalizeVideo.ps1) 同时修复转码和 Groq 请求。原版代理测试只检查外网可达性，Groq 测试和转写没有使用设置页代理。补丁让这两处复用宿主的 fetchWithProxy15 和 proxyDispatcher，其他厂商及系统网络设置不变。保存代理后下一次请求重新读取，清空后按宿主环境变量回退。代理也会用于自定义 Groq 地址。
+本机 v0.2.18 的 [服务端补丁](scripts/NormalizeVideo.ps1) 同时修复转码和 Groq 请求。原版代理测试只检查外网可达性，Groq 测试和转写没有使用设置页代理。补丁让这两处复用宿主的 fetchWithProxy17 和 proxyDispatcher，其他厂商及系统网络设置不变。保存代理后下一次请求重新读取，清空后按宿主环境变量回退。代理也会用于自定义 Groq 地址。
 
 直接运行桌面程序和 Start.ps1 使用不同的配置目录。请在实际使用的实例中保存代理与密钥。要让 Agent 默认使用 Groq，在“转写 / 口播剪辑”里选择默认厂商并保存。云端转写会发送音频，请确认素材适合上传。
 
@@ -135,13 +157,13 @@ v0.2.17 桌面端曾在第 10 秒附近只显示字幕，两个视频副本返�
 
 ## 导入视频兼容性处理
 
-本地 v0.2.17 安装时自动应用 [转码补丁](scripts/NormalizeVideo.ps1)。兼容性转码用 CPU 解码，保留原有硬件编码器选择及 libx264 回退。仅修改本地安装的服务端程序包，原始安装包、其他预览与导出路径不变。CPU 负载可能增加。
+本地 v0.2.18 安装时自动应用 [转码补丁](scripts/NormalizeVideo.ps1)。通过 encodeTranscodedVideo 的默认 resolveDecodeArgs 使用 CPU 解码，沿用新版长 GOP 处理和 -reinit_filter 0，保留原有硬件编码器选择及 libx264 回退。仅修改本地安装的服务端程序包，原始安装包、其他预览与导出路径不变。CPU 负载可能增加。
 
 先保存工程、等待后台任务结束并退出 OpenChatCut，再选择下列操作。完成后按原启动方式重新打开。
 
 - 同时应用转码和 Groq 补丁用 `rtk pwsh.exe -NoProfile -File scripts/NormalizeVideo.ps1`。
 - 仅保留转码补丁用 `rtk pwsh.exe -NoProfile -File scripts/NormalizeVideo.ps1 -VideoOnly`。
-- 恢复原版用 `rtk pwsh.exe -NoProfile -File scripts/NormalizeVideo.ps1 -Restore`。保留备份 `.local/OpenChatCut-0.2.17.original.asar`。脚本核验完整包 SHA-256，换版本须重新核对 ASAR 条目及完整性摘要。
+- 恢复原版用 `rtk pwsh.exe -NoProfile -File scripts/NormalizeVideo.ps1 -Restore`。保留备份 `.local/OpenChatCut-0.2.18.original.asar`。脚本核验完整包 SHA-256，换版本须重新核对 ASAR 条目及完整性摘要。
 - 本机回归测试用 `rtk node scripts/Test-NormalizeVideo.cjs "<含 AAC 音轨的测试视频路径>"`。需要 Node.js、@electron/asar、ffprobe 和 Intel QSV。直接执行发布包的转码函数，在 `.local/normalize-test-*` 保存测试输出，不改工程。测试固定输出为 1080p 30 fps，分别验证实际 QSV 编码和模拟硬编失败后实际软件编码，比较源文件前后 SHA-256 和两条输出的 AAC 载荷哈希。
 
 ## 文件与恢复

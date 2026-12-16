@@ -3,31 +3,31 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const code = fs.readFileSync(path.join(__dirname,
-  '../.local/OpenChatCut/resources/dist/assets/Editor-BtOEBOtc.js'), 'utf8');
+  '../.local/OpenChatCut/resources/dist/assets/Editor-CAoKkbHi.js'), 'utf8');
 function part(start, end) {
   const i = code.indexOf(start), j = code.indexOf(end,i);
   assert.ok(i >= 0 && j > i, start);
   return code.slice(i,j);
 }
 const handler = part('onErrorCapture:e=>{if(!(e.target instanceof HTMLVideoElement))return;let t=e.target.currentSrc',
-  ',children:[(0,X.jsx)(Ar,').slice('onErrorCapture:'.length);
+  ',children:[(0,X.jsx)(zr,').slice('onErrorCapture:'.length);
 class Video {}
 const origin = 'http://127.0.0.1:5199/';
-const api = Function('window','HTMLVideoElement','GN','Ja',
-  part('var tP=new Map;function nP(', 'function fP()') +
-  part('function mP(e,t){return Ja()', 'function hP(') +
-  'return {nP,dP,mP,cP,make:k=>('+handler+')}')(
+const api = Function('window','HTMLVideoElement','aF','fo',
+  part('var hF=new Map;function gF(', 'function EF()') +
+  part('function OF(e,t){return fo()', 'function kF(') +
+  'return {gF,TF,OF,SF,make:k=>('+handler+')}')(
     {location:{href:origin}},Video,s=>s.startsWith('/media/uploads/'),()=>false);
 const sources = ['/media/uploads/one.mp4','/media/uploads/two.mp4'];
 const proxies = sources.map(src=>{
   const proxy = {status:'ready', previewSrc:'/api/preview-proxy-file?src='+encodeURIComponent(src)};
-  api.nP(src).response={proxy};
+  api.gF(src).response={proxy};
   return {src,proxy};
 });
 let updates=0, stopped=0;
-const off=api.dP(sources,()=>updates++);
-const capture=api.make({proxies,requestFallback:src=>api.cP(src)});
-const play=i=>api.mP(sources[i],api.nP(sources[i]).response.proxy);
+const off=api.TF(sources,()=>updates++);
+const capture=api.make({proxies,requestFallback:src=>api.SF(src)});
+const play=i=>api.OF(sources[i],api.gF(sources[i]).response.proxy);
 function fail(url,video=true) {
   capture({target:Object.assign(video?new Video():{}, {currentSrc:new URL(url,origin).href}),
     stopPropagation(){stopped++}});
@@ -53,7 +53,7 @@ console.log('Preview fallback passed');
 // Optional integration test. Only synthetic media and local release assets are served.
 async function testQueue(){
   let busy=0, peak=0, count=0;
-  const queue=Function('fetch',part('const previewLanes=', 'var tP=new Map;function nP(')+';return queuePreviewProxy')(async url=>{
+  const queue=Function('fetch',part('const previewLanes=', 'var hF=new Map;function gF(')+';return queuePreviewProxy')(async url=>{
     count++;
     peak=Math.max(peak,++busy);
     await new Promise(resolve=>setImmediate(resolve));
@@ -75,7 +75,7 @@ async function testVoice(){
   let cleanup, saved, requested, released, size=128*1024*1024;
   const react={useMemo:f=>f(),useState:()=>[null,value=>{saved=value}],useEffect:f=>{cleanup=f()}};
   const urls={createObjectURL:()=> 'blob:test',revokeObjectURL:url=>{released=url}};
-  const useVoice=Function('GN','Y','URL','fetch',
+  const useVoice=Function('aF','Y','URL','fetch',
     part('function usePreviewVoice(', 'const previewLanes=')+';return usePreviewVoice')(
     src=>src?.startsWith('/media/uploads/'),react,urls,async (src,options)=>{
       requested={src,signal:options.signal};
@@ -153,26 +153,26 @@ async function testPlayer(){
     });
     await page.goto('http://localhost/');
     await page.evaluate(async ({handler,src,previewSrc,cache})=>{
-      const react=await import('/assets/react-DUVq_3mI.js');
+      const react=await import('/assets/react-DgawKyfb.js');
       const {createElement:h,useState}=react.i();
-      const {r:Player}=await import('/assets/remotion-DoWgrJAH.js');
-      const {t:Composition}=await import('/assets/TimelineComposition-DF4RAuip.js');
-      const {t:history}=await import('/assets/reduce-Cy8sRYib.js');
+      const {r:Player}=await import('/assets/remotion-6vpy9qNA.js');
+      const {t:Composition}=await import('/assets/TimelineComposition-CC3Eym9b.js');
+      const {t:history}=await import('/assets/reduce-A4iXtS7-.js');
       const single={id:'blank',track:'blank',kind:'audio',src:'/deleted.wav',startFrame:90,
         durationInFrames:30,transcript:[{text:'test',start:0,end:1000}]};
       const timeline={id:'t',fps:30,tracks:{blank:{kind:'audio'}},trackOrder:['blank'],items:[single]};
       const initial={past:[],future:[],present:{timelines:[timeline],activeTimelineId:'t',assets:[]}};
       const [blank]=history(initial,{type:'deleteWords',id:'blank',idxs:[0]}).present.timelines[0].items;
       if(blank.durationInFrames!==1||blank.deletedWordIdx?.[0]!==0)throw Error('删除唯一词失败');
-      const api=Function('GN','Ja',cache+';return {nP,dP,mP,cP}')(s=>s.startsWith('/media/uploads/'),()=>false);
-      const entry=api.nP(src);
+      const api=Function('aF','fo',cache+';return {gF,TF,OF,SF}')(s=>s.startsWith('/media/uploads/'),()=>false);
+      const entry=api.gF(src);
       entry.response={proxy:{status:'ready',previewSrc}};
       function Test(){
         const [,set]=useState(0);
-        react.i().useLayoutEffect(()=>api.dP([src],()=>set(x=>x+1)),[]);
+        react.i().useLayoutEffect(()=>api.TF([src],()=>set(x=>x+1)),[]);
         const proxy=entry.response.proxy;
-        const url=api.mP(src,proxy);
-        const k={proxies:[{src,proxy}],requestFallback:api.cP};
+        const url=api.OF(src,proxy);
+        const k={proxies:[{src,proxy}],requestFallback:api.SF};
         const state={id:'test',width:320,height:180,fps:30,fit:'contain',assets:[],tracks:{
           v:{kind:'video'},a:{kind:'audio'},blank:{kind:'audio'}},items:[blank,
           {id:'1',track:'v',kind:'video',src:url,startFrame:0,durationInFrames:90,volume:0},
@@ -186,7 +186,7 @@ async function testPlayer(){
       }
       react.n().createRoot(document.getElementById('root')).render(h(Test));
     },{handler,src:sources[0],previewSrc:proxies[0].proxy.previewSrc,
-       cache:part('var tP=new Map;function nP(', 'function fP()')+part('function mP(e,t){return Ja()', 'function hP(')});
+       cache:part('var hF=new Map;function gF(', 'function EF()')+part('function OF(e,t){return fo()', 'function kF(')});
     await page.waitForFunction(()=>window.player?.isPlaying());
     await new Promise(resolve=>setTimeout(resolve,900));
     const silentFrames=await page.evaluate(()=>window.player.getCurrentFrame());

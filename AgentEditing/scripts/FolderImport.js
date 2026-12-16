@@ -1,4 +1,4 @@
-// Injected into the pinned editor module. Pc, sF, BM and LM are host functions.
+// Injected into the pinned editor module. $c, DI, YN and KN are host functions.
 const agentImportSources=new WeakMap();
 function agentFolderImport(host) {
     if (document.querySelector('dialog[data-agent-folders]')) return;
@@ -67,7 +67,7 @@ function agentFolderImport(host) {
     // Keep paths in memory only. Metadata alone cannot distinguish two local directories.
     function sourceKey(name,bytes,time,path) {
         if (path) return JSON.stringify(['path',path.replaceAll('\\','/'),bytes,time]);
-        return JSON.stringify(['file',LM(name),bytes,time]);
+        return JSON.stringify(['file',KN(name),bytes,time]);
     }
     function fileKey(file) {
         let path;
@@ -79,21 +79,21 @@ function agentFolderImport(host) {
         return sourceKey(file.name,file.size,file.lastModified,path);
     }
     const known=new Set(host.assets.map(a=>sourceKey(a.sourceFilename||a.name,a.sourceSize,a.sourceModifiedAt,a.originalFilePath)));
-    const usedNames = new Set(host.assets.map(a=>LM(a.name)));
+    const usedNames = new Set(host.assets.map(a=>KN(a.name)));
     const nextSuffix = new Map();
     const rows = [], expanded = new Set(), problems = [];
     let skipped=0, scanning=false, matched=[], running=false, paused=false, stopped=false, resume, generation=0;
     const folderIds = new Map(), roots = new Set();
     function distinctRoot(name) {
         let candidate=name, suffix=2;
-        while (roots.has(LM(candidate))) candidate=name+' ('+(suffix++)+')';
-        roots.add(LM(candidate));
+        while (roots.has(KN(candidate))) candidate=name+' ('+(suffix++)+')';
+        roots.add(KN(candidate));
         return candidate;
     }
     function add(file,path) {
-        const kind = Pc(file);
+        const kind = $c(file);
         if (!kinds.has(kind) || !file.size || /[\\/\0]/.test(file.name) ||
-            (/\./.test(file.name) && !Pc({name:file.name,type:''})) ||
+            (/\./.test(file.name) && !$c({name:file.name,type:''})) ||
             path.some(p=>!p || p==='.' || p==='..' || /[\\/\0]/.test(p))) { skipped++; return; }
         rows.push({file,path,kind,selected:true,key:fileKey(file),
             label:[...path,file.name].join('/')});
@@ -214,7 +214,7 @@ function agentFolderImport(host) {
                 remove.append(icon('x',14));
                 remove.onclick=e=>{
                     e.preventDefault();
-                    roots.delete(LM(name));
+                    roots.delete(KN(name));
                     for (const key of visibleCounts.keys()) if (key===name || key.startsWith(name+'/')) visibleCounts.delete(key);
                     for (const key of expanded) if (key===name || key.startsWith(name+'/')) expanded.delete(key);
                     const keep=rows.filter(r=>r.path[0]!==name);
@@ -308,16 +308,16 @@ function agentFolderImport(host) {
     }
     function reserveName(row) {
         if (row.reservedName) return;
-        let name=row.file.name, normalized=LM(name);
+        let name=row.file.name, normalized=KN(name);
         if (usedNames.has(normalized)) {
             const dot=name.lastIndexOf('.');
             const stem=dot>0?name.slice(0,dot):name, ext=dot>0?name.slice(dot):'';
             // Use the numbered form as the key: NFKC can turn a fullwidth dot into a period.
-            const series=LM(stem+' (2)'+ext);
+            const series=KN(stem+' (2)'+ext);
             let i=nextSuffix.get(series)??2;
             do {
                 name=stem+' ('+(i++)+')'+ext;
-                normalized=LM(name);
+                normalized=KN(name);
             } while (usedNames.has(normalized));
             nextSuffix.set(series,i);
         }
@@ -395,7 +395,7 @@ function agentFolderImport(host) {
                 if (el('storage').value==='copy') agentImportSources.set(file,{copy:true});
                 else if (canReference) agentImportSources.set(file,{original:row.file,strict});
                 let cancelled=false, asset;
-                const errors=await sF({files:[file],targetFolderId:destination(row),
+                const errors=await DI({files:[file],targetFolderId:destination(row),
                     onImport:async (input,progress,lifecycle)=>{
                         try {
                             asset=await host.upload(input,progress,{
@@ -403,7 +403,7 @@ function agentFolderImport(host) {
                             });
                             return asset;
                         }
-                        catch (e) {cancelled=BM(e);throw e}
+                        catch (e) {cancelled=YN(e);throw e}
                     },onMoveAssets:(ids,parent)=>{
                         // A canonical match must stay in its original folder.
                         if (!registered.has(ids[0])) host.move(ids,parent);

@@ -4,6 +4,8 @@
 
 <h1 align="center">OpenChatCut</h1>
 
+> **Windows 分支 · 2026-12-16**　见 [AgentEditing 安装指南](AgentEditing/README.md)。目录导入、口播剪辑、预览回退与 Groq 代理补丁通过独立脚本应用到官方 v0.2.18 Windows x64 发布包。仅编译上游源码不会应用这些补丁。
+
 <p align="center">
   <strong>简体中文</strong> · <a href="README.md">English</a>
 </p>

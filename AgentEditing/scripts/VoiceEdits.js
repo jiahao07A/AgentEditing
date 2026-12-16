@@ -1,10 +1,10 @@
-import {o as agentSegments,a as agentWindow,agentWordTimes,agentNaturalOrder} from "./edit-f68Uu-Tq.js";
+import {o as agentSegments,a as agentWindow,agentWordTimes,agentNaturalOrder} from "./edit-CgaT6I0C.js";
 function agentSimpleVoice(item) {
     return item.kind==="audio" &&
         agentNaturalOrder(item.transcriptPlayOrder,item.transcript.length);
 }
 function agentSplitWords(item,fps,frame) {
-    const split=ve(item,fps,frame);
+    const split=ve(item,fps,frame,'source');
     if(item.kind!=="audio" || !split)return split;
     // 宿主把跨切点的词分给左段。仅裁短切片副本，恢复该词时不会覆盖右段。
     const words=split.left.transcript, last=words.at(-1);
@@ -17,7 +17,7 @@ function agentSplitWords(item,fps,frame) {
 function agentSplitWindow(item,left,right,fps) {
     const rate=item.playbackRate??1;
     if(rate===1 || !agentSimpleVoice(item))return;
-    const window=agentWindow(item), deleted=new Set(item.deletedWordIdx), opts=A(item);
+    const window=agentWindow(item), deleted=new Set(item.deletedWordIdx), opts=N(item);
     const parts=agentSegments(item.transcript,deleted,fps,0,{...opts,window});
     const frame=left.durationInFrames;
     const part=parts.find(p=>frame>=p.fromFrame && frame<p.fromFrame+p.durFrames);
@@ -39,7 +39,7 @@ function agentSplitWindow(item,left,right,fps) {
     right.agentVoiceBounds={...common,from:source,to,at:cut,stop:cut+right.durationInFrames*rate,projectedEnd:end,
         split:{length:end-cut,frames:right.durationInFrames}};
 }
-// B、A、ve 分别是 v0.2.17 发布包的时长、编辑参数和转写拆分函数。
+// ke、N、ve 分别是 v0.2.18 发布包的时长、编辑参数和转写拆分函数。
 function agentVoiceWindow(item, deleted, fps, target=item) {
     // 重排时沿用宿主算法。窗口没再被裁剪时，允许回到原片边界。
     if(!agentSimpleVoice(item)) {
@@ -50,12 +50,12 @@ function agentVoiceWindow(item, deleted, fps, target=item) {
                 // 保存的是原片坐标，直接投影一次，避免重复扣除或补回停顿。
                 return projectVoiceWindow(target,deleted,fps,saved.from,saved.to,undefined,saved.split);
             }
-            const durationInFrames=B(target,deleted,fps);
+            const durationInFrames=ke(target,deleted,fps);
             return {durationInFrames,agentVoiceBounds:{...saved,stop:saved.at+durationInFrames}};
         }
-        return {agentVoiceBounds:undefined,durationInFrames:B(target,deleted,fps)};
+        return {agentVoiceBounds:undefined,durationInFrames:ke(target,deleted,fps)};
     }
-    const words=item.transcript, opts=A(item);
+    const words=item.transcript, opts=N(item);
     const before=agentSegments(words,new Set(item.deletedWordIdx),fps,0,opts);
     const tail=Math.round(agentWordTimes(words,fps).at(-1).end*fps/1000);
     // 窗口起点若刚好落在删词切口，取右侧第一帧。原片起点保留为零。
@@ -79,7 +79,7 @@ function agentVoiceWindow(item, deleted, fps, target=item) {
     // 重排只暂时改变播放顺序，恢复时仍需沿用拆分分配的帧数。
     const split=valid && saved.from===from && saved.to===to ? saved.split : undefined;
     if(!agentSimpleVoice(target)) {
-        const durationInFrames=B(target,deleted,fps);
+        const durationInFrames=ke(target,deleted,fps);
         return {durationInFrames,agentVoiceBounds:{from,to,at:start,
             stop:start+durationInFrames,complex:true,fps,src:item.src,split}};
     }
@@ -89,7 +89,7 @@ function projectVoiceWindow(target,deleted,fps,from,to,tail,split) {
     const words=target.transcript, rate=target.playbackRate??1;
     const start=target.srcInFrame??0;
     tail??=Math.round(agentWordTimes(words,fps).at(-1).end*fps/1000);
-    const after=agentSegments(words,deleted,fps,0,A(target));
+    const after=agentSegments(words,deleted,fps,0,N(target));
     function project(frame) {
         let length=0;
         for(const p of after) {

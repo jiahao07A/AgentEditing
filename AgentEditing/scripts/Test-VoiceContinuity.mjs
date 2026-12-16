@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {n as exportXml, r as segments} from '../.local/OpenChatCut/resources/dist/assets/fcpxml-C5UOLc4E.js';
-import {t as history} from '../.local/OpenChatCut/resources/dist/assets/reduce-Cy8sRYib.js';
-import {c as captions, i as options, a as windowFor, u as seekWord} from '../.local/OpenChatCut/resources/dist/assets/edit-f68Uu-Tq.js';
+import {n as exportXml, r as segments} from '../.local/OpenChatCut/resources/dist/assets/fcpxml-DOdTcSZw.js';
+import {t as history} from '../.local/OpenChatCut/resources/dist/assets/reduce-A4iXtS7-.js';
+import {c as captions, i as options, a as windowFor, u as seekWord} from '../.local/OpenChatCut/resources/dist/assets/edit-CgaT6I0C.js';
 
 const clip = {
   id:'voice', name:'voice.wav', kind:'audio', src:'/voice.wav', track:'a',
@@ -11,7 +11,7 @@ const clip = {
 };
 const state = {fps:30,width:1920,height:1080,tracks:{a:{kind:'audio'}},trackOrder:['a']};
 const read = file => readFileSync(new URL('../.local/OpenChatCut/resources/'+file,import.meta.url),'utf8');
-const guards = ['dist/assets/TimelineComposition-DF4RAuip.js','remotion-bundle/bundle.js'].map(file=>{
+const guards = ['dist/assets/TimelineComposition-CC3Eym9b.js','remotion-bundle/bundle.js'].map(file=>{
   const code=read(file);
   const guard=code.match(/function agentEditedVoice\(v\).*?\}(?=let l=|const segments =)/);
   assert.ok(guard,file);
@@ -141,17 +141,17 @@ function verifyBoundaries(){
   },{trim:[[0,35]],right:[[35,120],[150,180]],empty:[],order:[[0,180]],drop:[[0,60],[90,180]]});
   assert.deepEqual(items(apply(empty,'clearEdits',{})).flatMap(ranges),[[0,30],[30,180]]);
   const blank=items(empty)[0];
-  const editor=read('dist/assets/Editor-BtOEBOtc.js');
+  const editor=read('dist/assets/Editor-CAoKkbHi.js');
   const halves=items(split(tail,60));
-  const callback=editor.match(/onWord:(r=>\{ae\|\|u&&.*?\}),onDeleteGap:/)?.[1];
+  const callback=editor.match(/onWord:(r=>\{ie\|\|u&&.*?\}),onDeleteGap:/)?.[1];
   assert.ok(callback);
   const jumps=[];
-  const click=Function('Nn','n','e','F','const ae=false,u=true,E=false,t=30;return '+callback)(
+  const click=Function('Bn','n','e','I','const ie=false,u=true,E=false,t=30;return '+callback)(
     seekWord,halves[0],{current:{seekTo:frame=>jumps.push(frame)}},()=>{});
   for(const gi of [1,2])click({...voice.transcript[gi],gi});
   assert.deepEqual(jumps,[30]);
-  const projectPreview=Function('usePreviewVoice','Y','et','pP',
-    editor.slice(editor.indexOf('function gP(e,t)'),editor.indexOf('function _P(e)'))+';return gP')(
+  const projectPreview=Function('usePreviewVoice','Y','_t','DF',
+    editor.slice(editor.indexOf('function AF(e,t)'),editor.indexOf('function jF(e)'))+';return AF')(
       ()=>({src:blank.src,url:'blob:voice'}),{useMemo:f=>f()},()=>({timelineIds:['t']}),()=>0);
   const preview=projectPreview(empty.present,'t').state.items[0];
   assert.equal(preview.src,'blob:voice');
@@ -173,6 +173,19 @@ function verifyBoundaries(){
   },{cached:0,compressed:0,captions:[[0,1],[2,3]]});
   const gapped=structuredClone(base);
   items(gapped)[0].transcript[1].end=1500;
+  // v0.2.18 在停顿两端保留原声，奇数帧多留给下一词的起音。
+  const leadIn=apply(gapped,'cleanScript',{silenceFrames:5});
+  const [speech]=items(leadIn);
+  assert.deepEqual(ranges(speech),[[0,47],[57,180]]);
+  assert.deepEqual(render.keptSegments(speech.transcript,new Set(),30,0,
+    {...options(speech),window:render.itemWindow(speech)}),segments(speech,30));
+  assert.deepEqual(items(split(leadIn,47)).flatMap(ranges),[[0,47],[57,180]]);
+  // 视频切点是绝对源帧，不能先扣掉已删除的转写词。
+  const video=structuredClone(base);
+  video.present.timelines[0].tracks.a.kind='video';
+  Object.assign(items(video)[0],{kind:'video',deletedWordIdx:[0]});
+  assert.deepEqual(items(split(video,45)).map(i=>i.transcript.map(w=>w.text)),
+    [['0','1'],['2','3','4']]);
   const reorderedBlank=apply(apply(base,'setTranscriptPlayOrder',{playOrder:[2,1]}),'deleteWords',{idxs:[1,2]});
   function checkSilent(h){
     const [item]=items(h);
@@ -211,6 +224,10 @@ function verifyBoundaries(){
   const cleaned=apply(base,'cleanScript',{removeFillers:false});
   const moved=trim(drop(base,1),10,150);
   const reordered=apply(base,'setTranscriptPlayOrder',{playOrder:[1,0,2,3,4]});
+  // 保留上游按播放顺序分配转写词的逻辑，切在第二个播放词内部。
+  const reorderedHalves=items(split(reordered,45));
+  assert.equal(reorderedHalves[0].transcript.length,2);
+  assert.deepEqual(reorderedHalves.flatMap(ranges),[[30,60],[0,15],[15,30],[60,150]]);
   const reset=apply(reordered,'setTranscriptPlayOrder',{playOrder:[0,1,2,3,4]});
   assert.deepEqual({
     trim:ranges(items(trim(base,10,180))[0]),moved:ranges(items(moved)[0]),

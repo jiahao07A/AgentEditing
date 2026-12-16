@@ -1,4 +1,4 @@
-// Injected only in the pinned editor. Mt restores local media; Pt probes other URLs.
+// Injected only in the pinned editor. Rt restores local media; Bt probes other URLs.
 function agentMediaSources(doc) {
     const sources=new Map();
     for (const asset of doc.assets) {
@@ -111,12 +111,12 @@ function agentMediaChecks({recover,probe,publish,delay=450,clock=Date.now}) {
     return {sync,refresh,online,mark,stop};
 }
 
-function yJ(doc,projectId) {
+function agentOfflineMedia(doc,projectId) {
     const [offlineSrcs,setOffline]=Y.useState(()=>new Set());
     const offlineSrcsRef=Y.useRef(offlineSrcs), manager=Y.useRef(null);
     offlineSrcsRef.current=offlineSrcs;
     Y.useEffect(()=>{
-        const checks=agentMediaChecks({recover:Mt,probe:Pt,publish:setOffline});
+        const checks=agentMediaChecks({recover:Rt,probe:Bt,publish:setOffline});
         manager.current=checks;
         setOffline(previous=>previous.size?new Set():previous);
         window.addEventListener('focus',checks.refresh);

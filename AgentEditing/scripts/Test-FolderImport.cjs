@@ -1,13 +1,13 @@
 const assert=require('node:assert/strict');
 const fs=require('node:fs'),path=require('node:path');
 const {chromium}=require(require.resolve('playwright',{paths:[__dirname,path.join(process.env.APPDATA||'.','npm/node_modules/@playwright/cli')]}));
-const bundle=fs.readFileSync(path.join(__dirname,'../.local/OpenChatCut/resources/dist/assets/Editor-BtOEBOtc.js'),'utf8');
+const bundle=fs.readFileSync(path.join(__dirname,'../.local/OpenChatCut/resources/dist/assets/Editor-CAoKkbHi.js'),'utf8');
 const part=(from,to)=>bundle.slice(bundle.indexOf(from),bundle.indexOf(to,bundle.indexOf(from)));
 // Count lookups instead of relying on a machine-specific timeout.
 {
- const normalize=new Function(part('function LM(e){return e.normalize','function RM(')+';return LM')();
+ const normalize=new Function(part('function KN(e){return e.normalize','function qN(')+';return KN')();
  let calls=0;
- const reserve=new Function('host','LM',part('const usedNames =','const rows = []')+
+ const reserve=new Function('host','KN',part('const usedNames =','const rows = []')+
    part('function reserveName(row)','function uniqueFile(row)')+';return reserveName')(
    {assets:[{name:'cover (2).jpg'}]},name=>{calls++;return normalize(name)});
  const rows=Array.from({length:5000},(_,i)=>({file:{name:i%2?'COVER.jpg':'cover.jpg',size:i+1}}));
@@ -23,7 +23,7 @@ const part=(from,to)=>bundle.slice(bundle.indexOf(from),bundle.indexOf(to,bundle
  reserve(fullwidth);
  assert.equal(fullwidth.reservedName,'cover．jpg (2)');
 }
-const code=part('var Oc=5,kc=5,Ac=','function Fc(')+part('function LM(e){return e.normalize','function VM(')+part('function ZP(){return{files:[]','function pF(');
+const code=part('var qc=5,Jc=5,Yc=','function el(')+part('function KN(e){return e.normalize','function XN(e,t=')+part('function mI(e={}){return{files:[]','function PI(');
 (async()=>{
  const browser=await chromium.launch({channel:'chrome'});
  try {
@@ -34,9 +34,9 @@ const code=part('var Oc=5,kc=5,Ac=','function Fc(')+part('function LM(e){return 
  await page.setContent('<body style="font-family:Microsoft YaHei,sans-serif;color-scheme:dark;background:#101010"></body>');
  await page.addScriptTag({content:code});
  await page.evaluate(()=>{
-   window.Y={useCallback:f=>f,useRef:()=>({}),useState:()=>[false,()=>{}]};
+   window.Y={useEffect:()=>{},useCallback:f=>f,useRef:()=>({}),useState:()=>[false,()=>{}]};
    window.waiting=[];window.log=[];window.folders=[];
-   window.pool=fF({assets:[{name:'a.mp4',sourceSize:1,sourceModifiedAt:1}],
+   window.pool=NI({assets:[{name:'a.mp4',sourceSize:1,sourceModifiedAt:1}],
      onImport:async(file,progress,life)=>{
        if(window.hold)await new Promise(ok=>waiting.push(ok));
        if(file.name==='fail.mp4' && !window.failed){window.failed=true;throw Error('模拟失败')}
@@ -167,23 +167,23 @@ const code=part('var Oc=5,kc=5,Ac=','function Fc(')+part('function LM(e){return 
  await page.waitForSelector('dialog',{state:'detached'});
  // Exercise the installed canonical lookup and upload lifecycle. Only disk I/O,
  // transcoding, and editor state commands are replaced by controlled fixtures.
- const reducer=fs.readFileSync(path.join(__dirname,'../.local/OpenChatCut/resources/dist/assets/reduce-Cy8sRYib.js'),'utf8');
- const lookup=reducer.slice(reducer.indexOf('function We(e,t,n)'),reducer.indexOf('function Ge(e,t,n)'));
+ const reducer=fs.readFileSync(path.join(__dirname,'../.local/OpenChatCut/resources/dist/assets/reduce-A4iXtS7-.js'),'utf8');
+ const lookup=reducer.slice(reducer.indexOf('function Ze(e,t,n)'),reducer.indexOf('function Qe(e,t,n)'));
  assert.match(lookup,/sourceContentHash/);
  await page.addScriptTag({content:`{
    ${lookup}
-   ${part('function Nq(e){return{resolveCanonicalAsset','var Pq=')}
-   ${part('async function kC(e,t)','async function AC(')}
-   ${part('async function MC(e,t,n)','function NC(')}
-   ${part('function Xq(e,t){return{agentPool','function Qq(')}
-   const T=x=>x,On=We,_C=n=>n,RM=()=>null,xC=()=>({uploaded:()=>null,ready:()=>null}),$K=e=>e;
-   const DC=async file=>({file,id:file.name,kind:'video',meta:{}}),OC=i=>({id:i.id});
-   const gC=null,yC=async()=>({desktopImport:true,sourceContentHash:'a'.repeat(64)}),qe=()=>1;
-   const br=()=>!!window.autoAsr,xr=async()=>{state.client++;return 'client'},vr=async()=>{state.server++;return 'server'};
+   ${part('function oY(e){return{resolveCanonicalAsset','var sY=')}
+   ${part('async function ow(e,t)','async function sw(')}
+   ${part('async function lw(e,t,n)','function uw(')}
+   ${part('function CY(e,t){return{agentPool','function TY(')}
+   const k=x=>x,Fn=Ze,qC=n=>n,qN=()=>null,ZC=()=>({uploaded:()=>null,ready:()=>null}),EJ=e=>e;
+   const iw=async file=>({file,id:file.name,kind:'video',meta:{}}),aw=i=>({id:i.id});
+   const KC=null,YC=async()=>({desktopImport:true,sourceContentHash:'a'.repeat(64)}),lt=()=>1;
+   const Ar=()=>!!window.autoAsr,Mr=async()=>{state.client++;return 'client'},Dr=async()=>{state.server++;return 'server'};
    const state=window.testState={assets:[],attempts:[],merged:[],moves:[],frames:[],client:0,server:0};
    window.checkAudio=async()=>{
      window.autoAsr=true;
-     const result=await kC({file:{},id:'job',kind:'audio',meta:{}},{agentPool:true});
+     const result=await ow({file:{},id:'job',kind:'audio',meta:{}},{agentPool:true});
      window.autoAsr=false;
      return result.asrPath;
    };
@@ -191,7 +191,7 @@ const code=part('var Oc=5,kc=5,Ac=','function Fc(')+part('function LM(e){return 
    const commands={addAsset:a=>state.assets.push(a),removeMediaAsset:remove,
      relinkMediaAsset:(id,data)=>Object.assign(state.assets.find(x=>x.id===id),data),
      canonicalizeMediaAsset:(id,to)=>{state.merged.push([id,to]);remove(id)}};
-   const AC=async i=>{
+   const sw=async i=>{
      state.attempts.push(i.id);
      if(i.id==='first.mp4'){
        await new Promise(ok=>setTimeout(ok,60));
@@ -199,9 +199,9 @@ const code=part('var Oc=5,kc=5,Ac=','function Fc(')+part('function LM(e){return 
      }
      return {src:'ready'};
    };
-   const jC=i=>({id:i.id,kind:'video'}),V=x=>x,QK=x=>x,xo=a=>state.frames.push(a.id);
-   window.duplicates=fF({assets:[],onCreateFolder:n=>n,onMoveAssets:([id],parent)=>state.moves.push([id,parent]),setError:()=>{},t:s=>s,
-     onImport:(file,progress,life)=>Zq(file,progress,life,{commands,stateRef:{current:state}})});
+   const cw=i=>({id:i.id,kind:'video'}),Se=x=>x,TJ=x=>x,Io=a=>state.frames.push(a.id);
+   window.duplicates=NI({assets:[],onCreateFolder:n=>n,onMoveAssets:([id],parent)=>state.moves.push([id,parent]),setError:()=>{},t:s=>s,
+     onImport:(file,progress,life)=>wY(file,progress,life,{commands,stateRef:{current:state}})});
  }`});
  await page.evaluate(()=>duplicates.handleDrop({items:[item('Left',[file('first.mp4')]),item('Right',[file('second.mp4')])]}));
  await click('start');
@@ -234,7 +234,7 @@ const code=part('var Oc=5,kc=5,Ac=','function Fc(')+part('function LM(e){return 
    window.openChatCutDesktop={getPathForFile:()=>'',importLocalMedia:()=>{}};
    window.paths=[];
    window.localFile=file('local.mp4');
-   window.storagePool=fF({assets:[],onCreateFolder:n=>n,onMoveAssets:()=>{},setError:()=>{},t:s=>s,
+   window.storagePool=NI({assets:[],onCreateFolder:n=>n,onMoveAssets:()=>{},setError:()=>{},t:s=>s,
      onImport:async f=>{paths.push([f===localFile,f.name,f.size,f.lastModified,!!agentImportSources.get(f)?.copy]);return {id:f.name}}});
  });
  for(const mode of ['auto','copy']){
@@ -251,22 +251,22 @@ const code=part('var Oc=5,kc=5,Ac=','function Fc(')+part('function LM(e){return 
  // Reuse native registration with the source File, including renamed duplicates.
  // A missing native result must never fall through to upload in strict mode.
  await page.addScriptTag({content:`{
-   ${part('async function vC(e,t)','function bC(e,t)')}
-   const Ge=x=>x,XS=x=>x;
+   ${part('async function JC(e,t)','function XC(e,t)')}
+   const st=x=>x,EC=x=>x;
    window.checkReference=async()=>{
      const original=file('same.mp4'),display=new File([original],'same (2).mp4');
      agentImportSources.set(display,{original,strict:true});
      let uploads=0,correct=false;
      const upload=async()=>{uploads++;return {src:'copy'}};
-     const ref=await yC(display,{importLocalMedia:async f=>{
+     const ref=await YC(display,{importLocalMedia:async f=>{
        correct=f===original;
        return {src:'reference',storedName:'video.mp4'};
      }},upload);
      let error='';
-     try {await yC(display,{importLocalMedia:async()=>null},upload)} catch(e){error=e.message}
+     try {await YC(display,{importLocalMedia:async()=>null},upload)} catch(e){error=e.message}
      agentImportSources.set(display,{copy:true});
      let registrations=0;
-     const copy=await yC(display,{importLocalMedia:async()=>{registrations++;return {src:'reference'}}},upload);
+     const copy=await YC(display,{importLocalMedia:async()=>{registrations++;return {src:'reference'}}},upload);
      return [correct,ref.src,uploads,error,copy.src,registrations];
    };
  }`});
@@ -332,7 +332,7 @@ const code=part('var Oc=5,kc=5,Ac=','function Fc(')+part('function LM(e){return 
      return f;
    };
    window.direct=[];
-   window.directPool=fF({assets:[{name:'same.mp4',originalFilePath:'D:\\known\\same.mp4',sourceSize:1,sourceModifiedAt:1}],
+   window.directPool=NI({assets:[{name:'same.mp4',originalFilePath:'D:\\known\\same.mp4',sourceSize:1,sourceModifiedAt:1}],
      onCreateFolder:n=>n,onMoveAssets:()=>{},setError:()=>{},t:s=>s,
      onImport:async(f,progress,life)=>{
        direct.push(f.name);
@@ -427,11 +427,11 @@ const code=part('var Oc=5,kc=5,Ac=','function Fc(')+part('function LM(e){return 
  await click('close');
  await page.waitForSelector('dialog',{state:'detached'});
  // Use the toolbar's installed callback with the actual import hook and a simulated destination.
- const callback=part('onUpload:()=>I(Se),onPickFolder:',',onWatchFolder:R?');
+ const callback=part('onUpload:()=>B(Ee),onPickFolder:',',onWatchFolder:re?');
  assert.ok(callback);
  assert.ok(bundle.includes('"aria-label":"导入文件或文件夹","data-tip":"导入文件或文件夹","aria-haspopup":"dialog",disabled:e.busy,onClick:e.onUpload'));
  await page.addScriptTag({content:`{
-   const I=pool.pickDirectory,Se='destination',F=true;
+   const B=pool.pickDirectory,Ee='destination',R=true;
    const button=document.createElement('button');
    button.id='upload'; button.onclick=({${callback}}).onUpload;
    document.body.append(button);

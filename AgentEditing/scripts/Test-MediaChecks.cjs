@@ -1,7 +1,7 @@
 const assert=require('node:assert/strict');
 const fs=require('node:fs'),path=require('node:path');
-const source=fs.readFileSync(path.join(__dirname,'../.local/OpenChatCut/resources/dist/assets/Editor-BtOEBOtc.js'),'utf8');
-const section=source.slice(source.indexOf('function agentMediaSources('),source.indexOf('function bJ(e){',source.indexOf('function yJ(')));
+const source=fs.readFileSync(path.join(__dirname,'../.local/OpenChatCut/resources/dist/assets/Editor-CAoKkbHi.js'),'utf8');
+const section=source.slice(source.indexOf('function agentMediaSources('),source.indexOf('function agentOfflineMedia('));
 assert.ok(section.includes('function agentMediaChecks('),'未安装增量检查');
 const {index,create}=Function(section+';return {index:agentMediaSources,create:agentMediaChecks}')();
 const tick=()=>new Promise(resolve=>setTimeout(resolve,8));

@@ -14,13 +14,13 @@ const file = 'desktop-dist/app-main.mjs';
 const bytes = asar.extractFile(archive, file);
 const integrity = asar.getRawHeader(archive).header.files['desktop-dist'].files['app-main.mjs'].integrity;
 const hash = b => createHash('sha256').update(b).digest('hex');
-assert.ok(['033cc1699de4e454d58fa11a3ba95db0b110d3df835cc7201a8fcb39acba29e4',
-  '6a16055fa2bd40fa0e94f1cfaeabbe4e6e0e1181f4f367fceea48298d9885e44'].includes(hash(bytes)));
+assert.ok(['a605904625e968b5e599a9ef203804e59f03f3ffdc41eabc2512df391ad8bedb',
+  'b681eae7c4616496182107a5e5583eb19f132950a5e9f605c90f2979cc6b0ee2'].includes(hash(bytes)));
 assert.equal(integrity.hash, hash(bytes));
 integrity.blocks.forEach((h,i) => assert.equal(h,
   hash(bytes.subarray(i*integrity.blockSize,(i+1)*integrity.blockSize))));
 const source = bytes.toString();
-const names = ['encodeNormalized','encodeTranscodedVideo','h264EncodingArgs','h264EncoderAttempts',
+const names = ['encodeNormalized','encodeTranscodedVideo','normalizeInputArgs','h264EncodingArgs','h264EncoderAttempts',
   'isHardwareH264Encoder','h264EncoderFallbackReason','throwIfNormalizationAborted',
   'ffmpegThreadArgs','ffmpegThreadCount'];
 const functions = names.map(name => {
@@ -43,12 +43,15 @@ async function test(forceFailure,expectedAudio) {
   const out = path.join(dir,forceFailure?'fallback.mp4':'qsv.mp4');
   const attempts = [];
   const context = {
+    FORCED_KEYFRAME_INTERVAL_SECONDS:1,
     ffmpegBin:()=>ffmpeg, resolveH264Encoder:async()=>'h264_qsv',
     probeEncoderQualityMode:async()=>'cqp', HARDWARE_ENCODERS:{h264_qsv:true},
     FFMPEG_TIMEOUT_MS6:120000, availableParallelism:require('node:os').availableParallelism,
     unlink26:async name=>{assert.equal(name,out);await fs.promises.unlink(out)},
     run4:async (cmd,args,timeout)=>{
       assert.equal(args.includes('-hwaccel'),false);
+      assert.equal(args[args.indexOf('-reinit_filter')+1],'0');
+      assert.equal(args[args.indexOf('-force_key_frames')+1],'expr:gte(t,n_forced*1)');
       const encoder=args[args.indexOf('-c:v')+1];
       attempts.push(encoder);
       if(forceFailure && encoder==='h264_qsv') throw Error('模拟硬件编码器不可用');
@@ -56,7 +59,7 @@ async function test(forceFailure,expectedAudio) {
     }
   };
   const encode = Function(...Object.keys(context),functions+'\nreturn encodeNormalized;')(...Object.values(context));
-  await encode(input,out,{hasAudio:true},1920,1080,8000000,30,true,{transcodeVideo:true,transcodeAudio:false});
+  await encode(input,out,{hasAudio:true,longGop:true},1920,1080,8000000,30,true,{transcodeVideo:true,transcodeAudio:false});
   assert.deepEqual(attempts,forceFailure?['h264_qsv','libx264']:['h264_qsv']);
   const streams=JSON.parse(execFileSync('ffprobe',['-v','error','-show_streams','-of','json',out])).streams;
   const [video,audio]=streams;

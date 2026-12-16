@@ -4,6 +4,8 @@
 
 <h1 align="center">OpenChatCut</h1>
 
+> **Windows fork · 2026-12-16** — [AgentEditing setup (简体中文)](AgentEditing/README.md) adds folder import controls, transcript editing fixes, preview fallback and Groq proxy support to the official Windows x64 v0.2.18 release. Run the separate setup script to apply them. Building upstream source alone does not include these patches.
+
 <p align="center">
   <a href="README_ZH.md">简体中文</a> · <strong>English</strong>
 </p>
