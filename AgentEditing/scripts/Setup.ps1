@@ -13,6 +13,9 @@ if (!(Test-Path $pkg)) {
 if ((Get-FileHash $pkg).Hash -ne '6e6a2d76f2d9bfceb1782ddb1dbef62d955cb55321af18525a389fa16abf9906') {throw '安装包 SHA-256 不一致，停止安装。'}
 $required=@('OpenChatCut.exe','resources/app.asar','resources/dist/assets/Editor-BtOEBOtc.js',
     'resources/dist/assets/SettingsDialog-cB-dblNv.js','resources/dist/assets/icons-D-Ob29Mo.js',
+    'resources/dist/assets/TimelineComposition-DF4RAuip.js',
+    'resources/dist/assets/fcpxml-C5UOLc4E.js','resources/remotion-bundle/bundle.js',
+    'resources/dist/assets/edit-f68Uu-Tq.js','resources/dist/assets/reduce-Cy8sRYib.js',
     'resources/app.asar.unpacked/node_modules/ffmpeg-static/ffmpeg.exe')
 function Get-MissingHostFiles {
     foreach ($file in $required) {

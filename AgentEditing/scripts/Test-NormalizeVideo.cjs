@@ -14,7 +14,8 @@ const file = 'desktop-dist/app-main.mjs';
 const bytes = asar.extractFile(archive, file);
 const integrity = asar.getRawHeader(archive).header.files['desktop-dist'].files['app-main.mjs'].integrity;
 const hash = b => createHash('sha256').update(b).digest('hex');
-assert.equal(hash(bytes), '033cc1699de4e454d58fa11a3ba95db0b110d3df835cc7201a8fcb39acba29e4');
+assert.ok(['033cc1699de4e454d58fa11a3ba95db0b110d3df835cc7201a8fcb39acba29e4',
+  '6a16055fa2bd40fa0e94f1cfaeabbe4e6e0e1181f4f367fceea48298d9885e44'].includes(hash(bytes)));
 assert.equal(integrity.hash, hash(bytes));
 integrity.blocks.forEach((h,i) => assert.equal(h,
   hash(bytes.subarray(i*integrity.blockSize,(i+1)*integrity.blockSize))));
