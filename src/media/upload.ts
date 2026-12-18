@@ -192,7 +192,7 @@ export function readyMediaAssetsForPaste(
   const currentById = new Map(current.map((asset) => [asset.id, asset]));
   return copied
     .map((asset) => currentById.get(asset.id) ?? asset)
-    .filter((asset) => !asset.src.startsWith('blob:'));
+    .filter((asset) => !asset.importPending && !asset.src.startsWith('blob:'));
 }
 
 export function createMediaAssetsChatSeed(assets: MediaAsset[], nonce = Date.now()) {
@@ -340,6 +340,7 @@ function placeholderAsset(prepared: PreparedMediaImport, blobUrl: string): Media
     originalFilePath,
     kind,
     src: blobUrl,
+    importPending: true,
     durationInFrames: meta.durationInFrames,
     sourceRevision: createMediaSourceRevision({
       src: `file:${sourceFilename}`,

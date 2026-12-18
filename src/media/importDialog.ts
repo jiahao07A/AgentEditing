@@ -5,6 +5,8 @@ import type { IconName } from '../components/icons';
 import { createImportTree, make, size, icon } from './importTree';
 import { importMediaBatch } from './mediaPoolImport';
 import { importableMediaKind } from './mediaProbe';
+import { projectDocumentKind } from './projectFile';
+import { hasDirectoryEntries } from './directoryDrop';
 import { createNameAllocator, schedule, sourceKey, type Row } from './importQueue';
 import { isMediaImportCancelled, normalizeMediaName } from './mediaImportConflict';
 import { canReferenceLocalMedia, commitImportLimit, importLimits, readImportSettings, importSources, prepareImportSource } from './importOptions';
@@ -245,7 +247,7 @@ export async function openImportDialog(host: ImportHost) {
       // Browser metadata cannot distinguish different loose files. Let the host
       // compare their content, even if names, sizes and timestamps coincide.
       const batchKey = canReference ? r.key : r.file;
-      if (el('dedup').checked && (known.has(r.key) || seen.has(batchKey))) {
+      if (el('dedup').checked && ((canReference && known.has(r.key)) || seen.has(batchKey))) {
         duplicates++;
         return false;
       }
@@ -563,8 +565,7 @@ export async function openImportDialog(host: ImportHost) {
       if (
         input === 'loose' &&
         !rows.length &&
-        selected.length === 1 &&
-        /\.(srt|vtt|txt|pdf|docx)$/i.test(selected[0].name)
+        selected.every(file => !importableMediaKind(file) && projectDocumentKind(file))
       ) {
         dialog.close();
         return host.importDocument(selected, el('storage').value);
@@ -582,7 +583,15 @@ export async function openImportDialog(host: ImportHost) {
     e.preventDefault();
     e.stopPropagation();
     tree.classList.remove('drag');
-    if (waitingSince === undefined && !el('sources').hidden && e.dataTransfer) void collect(e.dataTransfer);
+    if (waitingSince !== undefined || el('sources').hidden || !e.dataTransfer) return;
+    const selected = Array.from(e.dataTransfer.files ?? []);
+    if (!rows.length && !scanning && selected.length && !hasDirectoryEntries(e.dataTransfer)
+        && selected.every(file => !importableMediaKind(file) && projectDocumentKind(file))) {
+      dialog.close();
+      void host.importDocument(selected, el('storage').value);
+      return;
+    }
+    void collect(e.dataTransfer);
   };
   dialog.onkeydown = (e) => e.stopPropagation();
   dialog.oncancel = (e) => {

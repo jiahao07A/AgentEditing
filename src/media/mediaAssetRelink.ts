@@ -4,7 +4,16 @@ import type { MediaAsset, MediaAssetRelinkPatch } from '../editor/types';
 // A new placeholder may still be queued in React. Resolve it after addAsset
 // in the reducer, without preflighting against the previous render's document.
 export function promoteImport(commands: EditorCommands, id: string, patch: MediaAssetRelinkPatch): void {
-  commands.batch([{ type: 'pool.relinkAsset', id, ...patch }]);
+  commands.batch([{ type: 'pool.relinkAsset', id, ...patch, importProgress: true }]);
+}
+
+export function discardFailedImport(commands: EditorCommands, id: string): void {
+  commands.batch([{ type: 'pool.removeAsset', id, importFailed: true }]);
+}
+
+export function mergeImportedAsset(commands: EditorCommands, duplicateId: string, master: MediaAsset, fps: number): void {
+  commands.batch([{ type: 'pool.canonicalizeAsset', duplicateId, canonicalId: master.id,
+    source: mediaAssetRelinkPatch(master, fps) }]);
 }
 
 export type UploadedMediaRelinkSource = Pick<
@@ -41,6 +50,7 @@ export function uploadedMediaRelinkPatch(
   source: UploadedMediaRelinkSource,
 ): MediaAssetRelinkPatch {
   return {
+    importPending: true,
     src: source.src,
     name: source.name,
     kind: source.kind,

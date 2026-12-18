@@ -126,9 +126,9 @@ export type ProjectAction =
   | { type: 'pool.moveAssets'; ids: string[]; folderId?: string }
   | { type: 'pool.updateAsset'; id: string; patch: Partial<Pick<MediaAsset, 'name' | 'favorite' | 'code' | 'props' | 'sourceTimecode' | 'captureClock'>> }
   | { type: 'pool.setTranscription'; id: string; patch: Partial<Pick<MediaAsset, 'transcript' | 'transcriptSourceRevision' | 'transcriptStale' | 'transcribeStatus' | 'transcribeError'>> }
-  | ({ type: 'pool.relinkAsset'; id: string } & MediaAssetRelinkPatch)
-  | { type: 'pool.canonicalizeAsset'; duplicateId: string; canonicalId: string }
-  | { type: 'pool.removeAsset'; id: string }
+  | ({ type: 'pool.relinkAsset'; id: string; importProgress?: boolean } & MediaAssetRelinkPatch)
+  | { type: 'pool.canonicalizeAsset'; duplicateId: string; canonicalId: string; source?: MediaAssetRelinkPatch }
+  | { type: 'pool.removeAsset'; id: string; importFailed?: boolean }
   | { type: 'design.set'; style: DesignStyle | null }
   | { type: 'design.patch'; patch: Partial<DesignStyle> };
 
@@ -137,6 +137,8 @@ export type AtomicAction = Action | ProjectAction;
 /** Several reducer operations committed as one undo/redo history entry. */
 export interface BatchAction {
   type: 'batch';
+  /** Reject the whole transaction if any required edit was not applied. */
+  requireAll?: boolean;
   actions: AtomicAction[];
   label?: string;
 }

@@ -12,7 +12,7 @@ import type { t as translate } from '../i18n/locale';
 import { duplicateAssetName } from './assetMenuSelection';
 import { classifyExternalFile, parseDroppedCaptions } from './externalFileDrop';
 import { createImportContentIdentityHooks } from './importContentIdentity';
-import { mediaAssetRelinkPatch, promoteImport, uploadedMediaRelinkPatch } from './mediaAssetRelink';
+import { discardFailedImport, mediaAssetRelinkPatch, mergeImportedAsset, promoteImport, uploadedMediaRelinkPatch } from './mediaAssetRelink';
 import { importUploadedMedia } from './mobileImport';
 import { importAssetToPool, type ImportLifecycle, type StartAssetTranscription } from './poolImportRun';
 import { readProjectAssetDocuments } from './projectFile';
@@ -145,10 +145,9 @@ function updatePlacedAsset(batch: DropBatch, asset: MediaAsset, context: DropCon
 
 function removePlacedAsset(batch: DropBatch, assetId: string, context: DropContext): void {
   const index = batch.placedItems.findIndex((candidate) => candidate.assetId === assetId);
+  discardFailedImport(context.commands, assetId);
   if (index < 0) return;
-  const [{ itemId }] = batch.placedItems.splice(index, 1);
-  context.commands.removeItem(itemId);
-  context.commands.removeMediaAsset(assetId);
+  batch.placedItems.splice(index, 1);
   reflowPlacedBatch(batch, context);
 }
 
@@ -159,7 +158,7 @@ function timelineImportHooks(batch: DropBatch, context: DropContext, placeholder
       onCanonical: (canonical, duplicateId) => {
         const placement = batch.placedItems.find((candidate) => candidate.assetId === duplicateId);
         if (placement) placement.assetId = canonical.id;
-        context.commands.canonicalizeMediaAsset(duplicateId, canonical.id);
+        mergeImportedAsset(context.commands, duplicateId, canonical, context.stateRef.current.fps);
         updatePlacedAsset(batch, canonical, context);
       },
     }),

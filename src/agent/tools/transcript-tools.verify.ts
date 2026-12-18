@@ -20,6 +20,34 @@ const state: TimelineState = {
 };
 const draft = makeDraft(docFromTimeline(state));
 const ctx: AgentContext = { commands: draft.commands, getState: draft.getState, getDoc: draft.getDoc, getCreativeMode: () => null, templates: [], audio: [] };
+{
+  const atomic = makeDraft(docFromTimeline(state));
+  const original = atomic.getDoc();
+  atomic.commands.batch([
+    { type: 'cleanScript', id: 'clip', silenceFrames: 12, removeFillers: false },
+    { type: 'cleanScript', id: 'missing', silenceFrames: 12, removeFillers: false },
+  ], 'Clean script', true);
+  assert.equal(atomic.getDoc(), original, 'a rejected second clip must roll back the entire batch');
+}
+
+{
+  const reject = () => {};
+  const blocked = { ...ctx, commands: { ...ctx.commands, setTranscriptPlayOrder: reject, setGapCap: reject, batch: reject } };
+  await Promise.all(([
+    ['manage_transcript', { itemId: 'clip', action: 'set_play_order', playOrder: [2, 1] }],
+    ['edit_gap', { itemId: 'clip', action: 'delete', afterWordIndex: 1 }],
+    ['clean_script', { itemId: 'clip', maxPauseSeconds: 0.5 }],
+  ] as const).map(async ([name, args]) => {
+    const result = await execTranscriptTool(name, args, blocked) as { error?: string };
+    assert.ok(result.error, name + ' must verify the actual edit');
+  }));
+  const delayed = makeDraft(docFromTimeline({ ...state, items: [{ ...state.items[0]!, deletedWordIdx: [0] }] }));
+  const result = await execTranscriptTool('manage_transcript', { itemId: 'clip', action: 'clear_edits' }, {
+    ...ctx, getDoc: delayed.getDoc, getState: delayed.getState,
+    commands: { ...delayed.commands, clearEdits: id => { setTimeout(() => delayed.commands.clearEdits(id), 30); } },
+  }) as { ok?: boolean };
+  assert.equal(result.ok, true, 'wait for the live editor to apply the restore');
+}
 
 // A locked voice track is readable. No tool may report a successful edit or
 // schedule a write or a transcription when the selected item is on that track.

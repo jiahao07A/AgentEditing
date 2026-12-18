@@ -11,6 +11,9 @@ import { translateLines } from '../../captions/translate';
 import { createVariant, findVariantByLang, upsertVariant } from '../../transcript/variants';
 import { buildSilenceGapCaps, parseCleanOnly, parseSilenceRule, type SilenceRule } from '../../transcript/clean';
 import type { Action } from '../../editor/reduce';
+import { projectReduce } from '../../editor/reducerProject';
+import { activeTimeline } from '../../editor/types';
+import { naturalOrder } from '../../transcript/voiceTiming';
 import { execFindTranscript, findPhrase, normalize, phraseMatches } from './transcript-find';
 import { execReadTranscript, matchingTranscriptItem } from './transcript-read';
 import { execSearchMedia } from './media-search';
@@ -105,11 +108,26 @@ async function confirmEdit(ctx: AgentContext, timeline: string, item: TimelineIt
     if (ctx.getDoc().activeTimelineId !== timeline) break;
     const next = ctx.getState().items.find(candidate => candidate.id === item.id);
     if (!next || next.src !== item.src) break;
-    if (accepted(next)) return;
+    if (accepted(next)) return next;
     if (attempt < 50) await new Promise(resolve => setTimeout(resolve, 20));
   }
-  throw Error('Edit not confirmed. Re-read the project before retrying.');
+  throw Error('Edit blocked or not confirmed. Check locked linked tracks and re-read the project before retrying.');
 }
+
+async function checkedEdit(ctx: AgentContext, item: TimelineItem, dispatch: () => void,
+  accepted: (next: TimelineItem) => boolean) {
+  const timeline = ctx.getDoc().activeTimelineId;
+  dispatch();
+  try {
+    return await confirmEdit(ctx, timeline, item, accepted);
+  } catch {
+    return null;
+  }
+}
+
+const rejectedEdit = (itemId: string) => ({
+  error: 'Edit blocked or not confirmed. Check locked linked tracks and re-read the project before retrying.', itemId,
+});
 
 async function applyTranscript(ctx: AgentContext, timeline: string, item: TimelineItem, words: TranscriptWord[]) {
   const state = ctx.getState();
@@ -180,12 +198,10 @@ async function manageTranscript(args: Args, ctx: AgentContext, track: TrackId, a
     const gapOverrides = Object.keys(it.gapCapsMs ?? {}).length;
     const hadSilenceCap = it.silenceFrames !== undefined;
     const hadPlayOrder = Array.isArray(it.transcriptPlayOrder) && it.transcriptPlayOrder.length > 0;
-    ctx.commands.clearEdits(it.id);
-    const after = ctx.getState().items.find((x) => x.id === it.id);
-    if (!after || after.deletedWordIdx?.length || after.transcriptPlayOrder?.length ||
-        after.silenceFrames !== undefined || Object.keys(after.gapCapsMs ?? {}).length) {
-      return { error: 'Transcript restore was blocked. Check locked linked tracks and timeline overlaps.', itemId: it.id };
-    }
+    const after = await checkedEdit(ctx, it, () => ctx.commands.clearEdits(it.id),
+      next => !next.deletedWordIdx?.length && !next.transcriptPlayOrder?.length &&
+        next.silenceFrames === undefined && !Object.keys(next.gapCapsMs ?? {}).length);
+    if (!after) return rejectedEdit(it.id);
     return {
       ok: true,
       action,
@@ -203,8 +219,9 @@ async function manageTranscript(args: Args, ctx: AgentContext, track: TrackId, a
 
   if (action === 'set_play_order') {
     if (args.clearPlayOrder === true || args.playOrder === null) {
-      ctx.commands.setTranscriptPlayOrder(it.id, null);
-      const after = ctx.getState().items.find((x) => x.id === it.id);
+      const after = await checkedEdit(ctx, it, () => ctx.commands.setTranscriptPlayOrder(it.id, null),
+        next => !next.transcriptPlayOrder?.length);
+      if (!after) return rejectedEdit(it.id);
       return {
         ok: true,
         action,
@@ -222,8 +239,11 @@ async function manageTranscript(args: Args, ctx: AgentContext, track: TrackId, a
       .map((v) => (typeof v === 'number' && Number.isFinite(v) ? Math.round(v) : NaN))
       .filter((i) => Number.isInteger(i) && i >= 0 && i < n);
     if (!cleaned.length) return { error: `playOrder must list word indices in 0..${n - 1}` };
-    ctx.commands.setTranscriptPlayOrder(it.id, cleaned);
-    const after = ctx.getState().items.find((x) => x.id === it.id);
+    const after = await checkedEdit(ctx, it, () => ctx.commands.setTranscriptPlayOrder(it.id, cleaned),
+      next => next.transcriptPlayOrder?.length
+        ? next.transcriptPlayOrder.length === cleaned.length && cleaned.every((idx, i) => next.transcriptPlayOrder![i] === idx)
+        : naturalOrder(cleaned, n));
+    if (!after) return rejectedEdit(it.id);
     return {
       ok: true,
       action,
@@ -400,7 +420,7 @@ export async function execTranscriptTool(name: string, args: Args, ctx: AgentCon
         : undefined;
       const removeFillers = selection.fillers;
       let fillersRemoved = 0;
-      const actions: Action[] = [];
+      const actions: Extract<Action, { type: 'cleanScript' | 'deleteWords' }>[] = [];
       for (const it of clips) {
         const fillers = removeFillers ? fillerIndices(it.transcript!) : [];
         fillersRemoved += fillers.filter((index) => !(it.deletedWordIdx ?? []).includes(index)).length;
@@ -422,11 +442,27 @@ export async function execTranscriptTool(name: string, args: Args, ctx: AgentCon
         } else if (cutPadFrames !== undefined) {
           // When only changing the breathing port, keep the existing compression settings of the clip as they are, so they won't be cleared by cleanScript.
           actions.push({ type: 'cleanScript', id: it.id, removeFillers, cutPadFrames, silenceFrames: it.silenceFrames });
-        } else if (fillers.length) {
+        } else if (fillers.some(idx => !it.deletedWordIdx?.includes(idx))) {
           actions.push({ type: 'deleteWords', id: it.id, idxs: fillers });
         }
       }
-      ctx.commands.batch(actions, 'Clean script');
+      // Preflight the entire batch before writing any clip. A locked linked
+      // follower can reject a retime even if the source track is unlocked.
+      let expected = ctx.getDoc();
+      for (const action of actions) {
+        const next = projectReduce(expected, action);
+        if (next === expected) return rejectedEdit(action.id);
+        expected = next;
+      }
+      const timeline = expected.activeTimelineId;
+      ctx.commands.batch(actions, 'Clean script', true);
+      const edits = (item: TimelineItem) => JSON.stringify([item.deletedWordIdx, item.gapCapsMs,
+        item.silenceFrames, item.cutPadFrames, item.durationInFrames]);
+      const expectedEdits = new Map(activeTimeline(expected).items.map(item => [item.id, edits(item)]));
+      const checks = await Promise.allSettled(clips.map(item =>
+        confirmEdit(ctx, timeline, item, next => edits(next) === expectedEdits.get(item.id))));
+      const unconfirmed = clips.filter((_, i) => checks[i].status === 'rejected').map(item => item.id);
+      if (unconfirmed.length) return { ...rejectedEdit(unconfirmed[0]), unconfirmed };
       return {
         ok: true,
         track: alias,
@@ -471,8 +507,11 @@ export async function execTranscriptTool(name: string, args: Args, ctx: AgentCon
         ? Math.max(0, (nextWord.start - prevWord.end) / 1000)
         : null;
 
+      const setGap = (ms: number | null) => checkedEdit(ctx, it,
+        () => ctx.commands.setGapCap(it.id, afterWordIndex, ms),
+        next => (next.gapCapsMs?.[String(afterWordIndex)] ?? null) === ms);
       if (action === 'delete') {
-        ctx.commands.setGapCap(it.id, afterWordIndex, 0);
+        if (!await setGap(0)) return rejectedEdit(it.id);
         return {
           ok: true,
           action: 'delete',
@@ -484,7 +523,7 @@ export async function execTranscriptTool(name: string, args: Args, ctx: AgentCon
         };
       }
       if (action === 'restore') {
-        ctx.commands.setGapCap(it.id, afterWordIndex, null);
+        if (!await setGap(null)) return rejectedEdit(it.id);
         return {
           ok: true,
           action: 'restore',
@@ -499,7 +538,7 @@ export async function execTranscriptTool(name: string, args: Args, ctx: AgentCon
           return { error: 'cap requires maxSeconds ≥ 0 (e.g. 0.2)' };
         }
         const maxMs = Math.round(args.maxSeconds * 1000);
-        ctx.commands.setGapCap(it.id, afterWordIndex, maxMs);
+        if (!await setGap(maxMs)) return rejectedEdit(it.id);
         return {
           ok: true,
           action: 'cap',

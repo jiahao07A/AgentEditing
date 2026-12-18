@@ -1,5 +1,20 @@
 // EN dictionary (field fragmentation, key = Chinese original text). Data files are exempt from the upper limit of row count.
 export default {
+  '将所选文件作为工程文档导入素材库？': 'Import the selected files into the media pool as project documents?',
+  '目录读取并发': 'Concurrent folder reads',
+  '仅影响扫描文件信息，不增加同时转码的视频数。机械硬盘或网络目录卡顿时请降低此值。': 'This affects file scanning only. Lower it if your hard drive or network folder slows down. It does not increase simultaneous video transcodes.',
+  '视频占用总名额。相同大小的文件依次处理。高并发会增加内存和转码负载，可在导入时临时调低。': 'Videos count toward the total. Files of the same size are processed one at a time. Lower concurrency during import to reduce memory and transcoding load.',
+  '导入进度保存失败，请勿关闭工程。': 'Could not save import progress. Keep the project open.',
+  '删除文件夹「{name}」？': 'Delete the folder “{name}”?',
+  '仅修改当前工程，不会删除磁盘上的原始文件。可撤销。': 'This only changes the current project and can be undone. Original files stay on disk.',
+  '仅删除文件夹': 'Delete folder only',
+  '素材和子文件夹移至上一级，重名文件夹自动加编号。': 'Move media and subfolders up one level. Folders with conflicting names get a number.',
+  '删除文件夹及其内容': 'Delete folder and contents',
+  '同时移除 {folders} 个子文件夹和 {assets} 个素材。': 'Also remove {folders} subfolders and {assets} media assets.',
+  '其中 {count} 个素材正在使用。选择此项会从所有时间线移除对应片段。': '{count} assets are in use. This removes their clips from all timelines.',
+  '请等待素材导入或重新链接完成': 'Wait for media import or relinking to finish.',
+  '删除文件夹': 'Delete folder',
+  '文件夹内容已变化、素材仍在导入或涉及锁定轨道，请检查后重试。': 'Check for changed folder contents, pending imports or locked tracks, then try again.',
   // MediaPoolPanel toolbar
   '搜索素材': 'Search media',
   '搜索': 'Search',

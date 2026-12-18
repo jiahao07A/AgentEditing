@@ -9,7 +9,7 @@ import type { MediaAsset, TimelineState } from '../editor/types';
 import type { t as translate } from '../i18n/locale';
 import { shouldAutoTranscribeIngest } from '../transcript/provider';
 import { createImportContentIdentityHooks } from './importContentIdentity';
-import { mediaAssetRelinkPatch, promoteImport, uploadedMediaRelinkPatch } from './mediaAssetRelink';
+import { discardFailedImport, mediaAssetRelinkPatch, mergeImportedAsset, promoteImport, uploadedMediaRelinkPatch } from './mediaAssetRelink';
 import { findMediaNameConflict, MediaImportCancelledError } from './mediaImportConflict';
 import { createImportTranscriptionGate, importMedia, type ImportMediaHooks, type ImportTranscriptionStart } from './upload';
 
@@ -55,7 +55,8 @@ export function poolImportHooks(run: PoolImportRun, onProgress?: (ratio: number)
       getAssets: () => run.stateRef.current.assets ?? [],
       onCanonical: (canonical, duplicateId) => {
         run.canonicalizedAsset = canonical;
-        run.commands.canonicalizeMediaAsset(run.targetId ?? duplicateId, canonical.id);
+        if (run.targetId) run.commands.canonicalizeMediaAsset(run.targetId, canonical.id);
+        else mergeImportedAsset(run.commands, duplicateId, canonical, run.stateRef.current.fps);
       },
     }),
     onPlaceholder: (asset, durationFps) => {
@@ -118,7 +119,7 @@ export async function importAssetToPool(file: File, onProgress: ((ratio: number)
     lifecycle?.onAssetUpdated?.(ready);
     return ready;
   } catch (error) {
-    if (run.placeholderId) context.commands.removeMediaAsset(run.placeholderId);
+    if (run.placeholderId) discardFailedImport(context.commands, run.placeholderId);
     lifecycle?.onFailure?.(run.placeholder, error);
     throw error;
   }

@@ -1,4 +1,5 @@
 import { buildCommands } from '../editor/storeCommandBuilder';
+import { hasTemporaryMedia } from '../persist/projectStore';
 import { historyReduce, type ProjectDispatch, type History } from '../editor/reduce';
 // Issue #184: a 6 s clip read 0:08 in the media pool. The project switched to
 // 24 fps while the upload was still transcoding: the placeholder was recounted
@@ -28,6 +29,30 @@ const card = (doc: ProjectDoc, id: string) => durationLabel(pooled(doc, id).dura
 const clip = (id: string, durationInFrames: number, src = `/media/uploads/${id}.mp4`): MediaAsset => ({
   id, name: `${id}.mp4`, kind: 'video', src, durationInFrames,
 });
+
+// The later import can finish first. Undoing its addition must preserve the
+// earlier placement even in a snapshot that never contained the new master.
+{
+  const first = clip('first', 60, 'blob:first');
+  const master = clip('master', 48);
+  const original = project();
+  original.assets.push(first);
+  activeTimeline(original).items.push({
+    id: 'placed', kind: 'video', name: first.name, track: 'V1', startFrame: 7,
+    durationInFrames: 20, src: first.src, sourceAssetId: first.id,
+  });
+  const present = { ...project(24), assets: [first, master] };
+  const merged = historyReduce({ present, past: [original], future: [] }, {
+    type: 'pool.canonicalizeAsset', duplicateId: first.id, canonicalId: master.id,
+    source: mediaAssetRelinkPatch(master, 24),
+  });
+  const restored = historyReduce(merged, { type: 'undo' }).present;
+  assert.equal(activeTimeline(restored).items[0]?.src, master.src);
+  assert.equal(activeTimeline(restored).items[0]?.sourceAssetId, first.id);
+  assert.equal(activeTimeline(restored).items[0]?.startFrame, 7);
+  assert.equal(pooled(restored, first.id).durationInFrames, 60);
+  assert.equal(hasTemporaryMedia(restored), false);
+}
 
 // ── The reported race: 24 fps is picked while the upload is still transcoding ──
 {
@@ -140,7 +165,31 @@ console.log('poolFrameRate.verify: media that lands after a rate change keeps it
   });
   const asset: MediaAsset = { ...clip('fast', 30), kind: 'audio', src: '/media/uploads/fast.wav' };
   hooks.onPlaceholder!({ ...asset, src: 'blob:fast' }, 30);
+  const initialHistory: History = { present: initial, past: [], future: [] };
+  const pending = actions.reduce<History>(historyReduce, initialHistory);
+  const undone = historyReduce(pending, { type: 'undo' });
+  const removed = historyReduce(pending, { type: 'pool.removeAsset', id: asset.id });
+  assert.equal(historyReduce(removed, { type: 'undo' }).present, pending.present, 'user removal is undoable');
+  const failed = historyReduce(pending, { type: 'pool.removeAsset', id: asset.id, importFailed: true });
+  assert.ok(!failed.past.some(hasTemporaryMedia), 'failed imports must not leave dead placeholders in undo');
+  hooks.onUploaded!({ ...asset, sourceRevision: 'uploaded', asrPath: Promise.resolve(null), skipTranscription: true });
+  assert.ok(hasTemporaryMedia(actions.reduce<History>(historyReduce, initialHistory).present),
+    'uploaded but not ready must stay pending');
   hooks.onReady!(asset, 30);
-  const saved = actions.reduce<History>(historyReduce, { present: initial, past: [], future: [] }).present;
+  const finished = actions.reduce<History>(historyReduce, initialHistory);
+  const saved = finished.present;
+  assert.equal(historyReduce(finished, { type: 'pool.removeAsset', id: asset.id, importFailed: true }), finished);
+  assert.equal(historyReduce(finished, actions[1]!), finished, 'late upload cannot replace a ready source');
+  assert.ok(!hasTemporaryMedia(saved));
+  assert.ok(!finished.past.some(hasTemporaryMedia));
+  const redo = actions.slice(1).reduce<History>(historyReduce, undone);
+  assert.equal(pooled(historyReduce(redo, { type: 'redo' }).present, asset.id).src, asset.src);
+  for (const deleted of [removed, historyReduce(pending, { type: 'batch', actions: [
+    { type: 'pool.removeAsset', id: asset.id }, { type: 'pool.removeAsset', id: 'other' },
+  ] })]) {
+    const settled = actions.slice(1).reduce<History>(historyReduce, deleted);
+    assert.ok(!settled.present.assets.some(item => item.id === asset.id));
+    assert.equal(pooled(historyReduce(settled, { type: 'undo' }).present, asset.id).src, asset.src);
+  }
   assert.equal(pooled(saved, asset.id).src, asset.src);
 }

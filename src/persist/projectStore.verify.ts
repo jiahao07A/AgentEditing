@@ -453,6 +453,12 @@ assert.equal(
   await assert.rejects(saveVersion(meta.id, 'Pending', pending));
   assert.equal(await saveAutomaticVersion(meta.id, 'Pending', pending), null);
   const stable = { ...pending, assets: [{ ...pending.assets[0], src: '/media/uploads/fast.png' }] };
+  const processing = { ...stable, assets: [{ ...stable.assets[0], kind: 'video' as const, importPending: true }] };
+  assert.equal(completedImportSnapshot(processing), null);
+  assert.equal((await saveProject(meta.id, processing)).status, 'failed');
+  assert.deepEqual(completedImportSnapshot({
+    ...stable, assets: [...stable.assets, { ...processing.assets[0], id: 'in-progress' }],
+  }), stable);
   const mixed = { ...stable, assets: [...stable.assets, { ...pending.assets[0], id: 'next' }] };
   const partial = completedImportSnapshot(mixed);
   assert.ok(partial);

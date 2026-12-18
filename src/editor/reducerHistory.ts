@@ -25,6 +25,10 @@ function reduceHistoryAction(present: ProjectDoc, action: AnyAction): {
   next: ProjectDoc;
   mutating: boolean;
 } {
+  if (action.type === 'batch' && action.requireAll) {
+    const next = projectReduce(present, action);
+    return { next, mutating: next !== present && action.actions.some(entry => MUTATING.has(entry.type)) };
+  }
   if (action.type !== 'batch') {
     const next = projectReduce(present, action);
     return { next, mutating: next !== present && MUTATING.has(action.type) };
@@ -52,6 +56,23 @@ export function historyReduce(h: History, a: AnyAction | HistoryControlAction): 
     if (!h.future.length) return h;
     const next = h.future[0];
     return { past: pushHistory(h.past, h.present), present: next, future: h.future.slice(1), gesture: undefined };
+  }
+  // An import can finish after unrelated edits or after undo. Resolve the
+  // temporary source in each affected snapshot, preserving its own FPS and cuts.
+  const entry = a.type === 'batch' ? (a.actions.length === 1 ? a.actions[0] : undefined) : a;
+  if (entry && ((entry.type === 'pool.relinkAsset' && entry.importProgress)
+      || (entry.type === 'pool.removeAsset' && entry.importFailed)
+      || (entry.type === 'pool.canonicalizeAsset' && entry.source))) {
+    const id = entry.type === 'pool.canonicalizeAsset' ? entry.duplicateId : entry.id;
+    const temporary = (doc: ProjectDoc) => doc.assets.some(asset =>
+      asset.id === id && (asset.importPending || asset.src?.startsWith('blob:')));
+    const settle = (doc: ProjectDoc) => {
+      if (!temporary(doc)) return doc;
+      return projectReduce(doc, entry);
+    };
+    if (temporary(h.present) || h.future.some(temporary) || h.past.some(temporary)) {
+      return { ...h, present: settle(h.present), past: h.past.map(settle), future: h.future.map(settle) };
+    }
   }
   const { next, mutating } = reduceHistoryAction(h.present, a);
   if (next === h.present) return h;

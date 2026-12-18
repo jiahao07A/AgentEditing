@@ -73,7 +73,7 @@ Object.assign(window,{mountPool,importMedia,importSources,readImportSettings,tra
    if(process.env.AGENTEDITING_PREVIEW) await page.locator('dialog').screenshot({path:path.resolve('.tmp',name+'.png')});
    assert.equal(await page.locator('dialog main').evaluate(node=>node.scrollWidth<=node.clientWidth),true);
  }
- assert.match(await info(),/4 项/);
+ assert.match(await info(),/5 项/, 'matching browser metadata alone must not suppress a file');
  assert.equal(await ui('storageChoice').isVisible(),false);
  assert.equal(await ui('onDemand').isChecked(),true);
  assert.equal(await page.evaluate(()=>folders.length),0);
@@ -84,7 +84,7 @@ Object.assign(window,{mountPool,importMedia,importSources,readImportSettings,tra
  await preview('folder-compact');
  await page.setViewportSize({width:1000,height:800});
  await page.getByLabel('b.wav',{exact:false}).uncheck();
- assert.match(await info(),/3 项/);
+ assert.match(await info(),/4 项/);
  await ui('query').fill('fail');
  assert.match(await info(),/1 项/);
  await ui('query').fill('');
@@ -92,7 +92,7 @@ Object.assign(window,{mountPool,importMedia,importSources,readImportSettings,tra
  await page.getByText('重试失败项',{exact:true}).waitFor();
  await click('start');
  await page.getByText('导入完成',{exact:true}).waitFor();
- assert.deepEqual(await page.evaluate(()=>log),['a (2).mp4','c.mp4','fail.mp4']);
+ assert.deepEqual(await page.evaluate(()=>log),['a (2).mp4','c.mp4','a (3).mp4','fail.mp4']);
  await click('close');
  await page.waitForSelector('dialog',{state:'detached'});
  await page.evaluate(()=>pool.pickDirectory());
@@ -515,6 +515,9 @@ Object.assign(window,{mountPool,importMedia,importSources,readImportSettings,tra
  await ui('loose').setInputFiles({name:'caption.srt',mimeType:'text/plain',buffer:Buffer.from('test')});
  await page.waitForSelector('dialog',{state:'detached'});
  assert.equal(await page.evaluate(()=>log.at(-1)),'caption.srt');
+ page.once('dialog',d=>d.accept());
+ await page.evaluate(()=>pool.handleDrop({files:[file('notes.md'),file('data.json'),file('rows.csv')]}));
+ assert.deepEqual(await page.evaluate(()=>log.slice(-3)),['notes.md','data.json','rows.csv']);
  await page.evaluate(()=>{
    window.preference=JSON.stringify({scan:8});
    window.activeReads=window.maxReads=0;

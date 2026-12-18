@@ -45,14 +45,14 @@ const projectKey = (id: string) => `project:${id}`;
 
 // Object URLs are scoped to the current renderer and cannot survive a reload.
 export function hasTemporaryMedia(doc: ProjectDoc): boolean {
-  return doc.assets.some(asset => asset.src?.startsWith('blob:'))
+  return doc.assets.some(asset => asset.importPending || asset.src?.startsWith('blob:'))
     || doc.timelines.some(timeline => timeline.items.some(item => item.src?.startsWith('blob:')));
 }
 
 // Only the media pool may be incomplete. Never persist a dangling timeline reference.
 export function completedImportSnapshot(doc: ProjectDoc): ProjectDoc | null {
   if (!hasTemporaryMedia(doc)) return doc;
-  const pending = new Set(doc.assets.filter(asset => asset.src?.startsWith('blob:')).map(asset => asset.id));
+  const pending = new Set(doc.assets.filter(asset => asset.importPending || asset.src?.startsWith('blob:')).map(asset => asset.id));
   for (const timeline of doc.timelines) {
     const items = [...timeline.items, ...(timeline.multicamGroups ?? []).flatMap(group => group.angles.map(angle => angle.source))];
     if (items.some(item => item.src?.startsWith('blob:') || (item.sourceAssetId && pending.has(item.sourceAssetId))

@@ -29,6 +29,8 @@ export interface SourceClockMetadata {
 }
 
 export interface MediaAsset extends TranscriptCarrier {
+  /** Master uploaded, but compatibility processing has not finished. */
+  importPending?: boolean;
   id: string;
   name: string;
   /** Immutable filename captured from the source before internal UUID renaming. */
@@ -71,6 +73,7 @@ export interface MediaAsset extends TranscriptCarrier {
 
 /** Source replacement metadata. Presence of optional keys distinguishes preserve from explicit clearing. */
 export interface MediaAssetRelinkPatch {
+  importPending?: boolean;
   src: string;
   name?: string;
   /** Total replacement-source frames, not a request to resize timeline clips. */

@@ -51,6 +51,7 @@ const uploaded = {
   asrPath,
 };
 assert.deepEqual(uploadedMediaRelinkPatch(uploaded), {
+  importPending: true,
   src: uploaded.src,
   name: uploaded.name,
   kind: uploaded.kind,
@@ -102,6 +103,9 @@ const readyMaster: MediaAsset = {
   sourceFilename: 'replacement-camera.mov',
   originalFilePath: undefined,
 };
+const processing = { ...readyMaster, importPending: true };
+assert.deepEqual(readyMediaAssetsForPaste([processing], [processing]), []);
+assert.deepEqual(readyMediaAssetsForPaste([processing], [readyMaster]), [readyMaster]);
 assert.strictEqual(
   readyMediaAssetsForPaste([copiedPlaceholder], [readyMaster])[0],
   readyMaster,

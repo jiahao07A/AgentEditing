@@ -29,7 +29,13 @@ const stamp = (next: TimelineState, id: string, name: string, order: number): Ti
 
 export function projectReduce(p: ProjectDoc, a: AnyAction): ProjectDoc {
   if (a.type === 'batch') {
-    return a.actions.reduce((doc, action) => projectReduce(doc, action), p);
+    let doc = p;
+    for (const entry of a.actions) {
+      const next = projectReduce(doc, entry);
+      if (a.requireAll && next === doc) return p;
+      doc = next;
+    }
+    return doc;
   }
   if (a.type === 'addAsset') {
     if (p.assets.some((asset) => asset.id === a.asset.id)) return p;
@@ -160,10 +166,13 @@ export function projectReduce(p: ProjectDoc, a: AnyAction): ProjectDoc {
         // Relink File / Relink Missing Media updates the pool asset and every clip using its old src.
         const asset = p.assets.find((item) => item.id === a.id);
         if (!asset) return p;
+        if (asset.importPending && !a.importProgress) return p;
+        if (a.importProgress && !asset.importPending && !asset.src.startsWith('blob:')) return p;
         if (a.durationInFrames !== undefined
           && (!Number.isFinite(a.durationInFrames) || a.durationInFrames < 1)) return p;
         const replacement = {
           ...asset,
+          importPending: a.importPending,
           src: a.src,
           name: a.name ?? asset.name,
           durationInFrames: a.durationInFrames ?? asset.durationInFrames,
@@ -248,11 +257,25 @@ export function projectReduce(p: ProjectDoc, a: AnyAction): ProjectDoc {
           timelines,
         };
       }
-      case 'pool.canonicalizeAsset':
+      case 'pool.canonicalizeAsset': {
+        // A snapshot may predate the master, or contain an older revision of
+        // it. Keep the original placement and resolve only its pending source.
+        if (a.source) {
+          const duplicate = p.assets.find(asset => asset.id === a.duplicateId);
+          if (!duplicate || (!duplicate.importPending && !duplicate.src.startsWith('blob:'))) return p;
+          const master = p.assets.find(asset => asset.id === a.canonicalId);
+          if (!master || master.importPending || master.src !== a.source.src ||
+              master.sourceContentHash !== a.source.sourceContentHash) {
+            return projectReduce(p, { ...a.source, name: duplicate.name,
+              type: 'pool.relinkAsset', id: duplicate.id, importProgress: true });
+          }
+        }
         return canonicalizeMediaAsset(p, a.duplicateId, a.canonicalId);
+      }
       case 'pool.removeAsset': {
         const asset = p.assets.find((item) => item.id === a.id);
         if (!asset) return p;
+        if (a.importFailed && !asset.importPending && !asset.src.startsWith('blob:')) return p;
         return {
           ...p,
           assets: p.assets.filter((item) => item.id !== a.id),

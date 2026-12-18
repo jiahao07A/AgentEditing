@@ -14,6 +14,7 @@ export function findCanonicalMediaAsset(
   if (!canonicalHash) return undefined;
   return assets.find((asset) => (
     asset.id !== excludeAssetId
+    && !asset.importPending
     && normalizeSha256Hash(asset.sourceContentHash) === canonicalHash
   ));
 }

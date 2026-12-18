@@ -129,8 +129,8 @@ export function buildCommands(dispatch: ProjectDispatch, getDoc: () => ProjectDo
       setProjectFps: (fps) => dispatch({ type: 'tl.setFps', fps }),
       setTimelineHidden: (id, hidden) => dispatch({ type: 'tl.setHidden', id, hidden }),
       applyDoc: (doc) => dispatch({ type: 'tl.setDoc', doc }),
-      batch: (actions, label) => {
-        if (actions.length) dispatch({ type: 'batch', actions, label });
+      batch: (actions, label, requireAll) => {
+        if (actions.length) dispatch({ type: 'batch', actions, label, ...(requireAll ? { requireAll } : {}) });
       },
       createMediaFolder: (name, parentId) => {
         const existing = getDoc().mediaFolders.find((folder) => folder.parentId === parentId && folder.name === name);

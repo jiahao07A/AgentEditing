@@ -180,7 +180,7 @@ export interface EditorCommands {
   /** atomically replace the whole project (project-level proposal apply → one undo step) */
   applyDoc: (doc: ProjectDoc) => void;
   /** Execute multiple reducer operations as one undo/redo history entry. */
-  batch: (actions: AtomicAction[], label?: string) => void;
+  batch: (actions: AtomicAction[], label?: string, requireAll?: boolean) => void;
   // ── Multiple timelines ──────────────────────────────────────────────────
   /** add a new empty timeline (inherits the active canvas unless sized); returns its id */
   createTimeline: (opts?: { name?: string; width?: number; height?: number; fit?: AspectFit; activate?: boolean }) => string;

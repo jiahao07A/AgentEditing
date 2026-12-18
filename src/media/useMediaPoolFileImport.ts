@@ -8,6 +8,7 @@ import { mediaImportErrorMessage } from './mediaImportConflict';
 import { openImportDialog } from './importDialog';
 import { importSources, prepareImportSource, readImportSettings } from './importOptions';
 import { importableMediaKind } from './mediaProbe';
+import { projectDocumentKind } from './projectFile';
 import { importMediaBatch } from './mediaPoolImport';
 
 interface ImportLifecycle {
@@ -117,16 +118,16 @@ export function useMediaPoolFileImport(options: UseMediaPoolFileImportOptions): 
     }
   }, [onImport, onMoveAssets, setError, t]);
   const importDocument = useCallback(async (list: File[], folderId?: string, storage: string = readImportSettings().storage) => {
-    if (list.length === 1 && /\.(srt|vtt|txt|pdf|docx)$/i.test(list[0].name)) {
-      if (!window.confirm('将所选字幕或脚本作为工程文档导入素材库？')) return false;
+    if (list.length && list.every(file => projectDocumentKind(file))) {
+      if (!window.confirm(t('将所选文件作为工程文档导入素材库？'))) return false;
       try {
-        prepareImportSource(list[0], storage);
+        for (const file of list) prepareImportSource(file, storage);
         return await importFiles(list, folderId);
       } catch (reason) {
         setError(mediaImportErrorMessage(reason));
         return false;
       } finally {
-        importSources.delete(list[0]);
+        for (const file of list) importSources.delete(file);
       }
     }
     if (list.length) setError(t('已跳过 {n} 个不支持的文件。', { n: list.length }));
@@ -156,7 +157,7 @@ export function useMediaPoolFileImport(options: UseMediaPoolFileImportOptions): 
       if (hasImportableDrop(transfer)) {
         await showImport(parent, transfer);
       } else if (transfer.files?.length) {
-        setError(t('已跳过 {n} 个不支持的文件。', { n: transfer.files.length }));
+        await importDocument(Array.from(transfer.files), parent);
       }
     },
   };
