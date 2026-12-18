@@ -248,7 +248,7 @@ if (has('--append-system-prompt')) process.exit(65);
 if (!has('--append-system-prompt-file')) process.exit(66);
 const promptFile = valueAfter('--append-system-prompt-file');
 if (!promptFile || !existsSync(promptFile)) process.exit(67);
-if (!readFileSync(promptFile, 'utf8').includes('OpenChatCut')) process.exit(68);
+if (!readFileSync(promptFile, 'utf8').includes('AgentEditing')) process.exit(68);
 // Guard the whole command line, not just the system prompt.
 if (args.join(' ').length > 8000) process.exit(69);
 const promptIndex = args.indexOf('-p');
@@ -325,7 +325,7 @@ try {
     // it blew the ~32KB Windows command-line cap and spawn failed with
     // ENAMETOOLONG before the CLI ever started. 200KB here is far past any
     // platform limit, so this fails loudly if the prompt returns to argv.
-    const huge = `OpenChatCut ${'x'.repeat(200_000)}`;
+    const huge = `AgentEditing ${'x'.repeat(200_000)}`;
     const events: ClaudeCodeTurnStreamEvent[] = [];
     await runClaudeCodeTurn(
       shimPath,

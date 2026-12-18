@@ -43,7 +43,7 @@ export const EXTERNAL_SESSION_TOOLS: readonly ExternalRegisteredTool[] = [
   },
   {
     name: 'begin_edit_session',
-    description: 'Start an isolated OpenChatCut edit draft. Manual mode waits for the user to approve the proposal in OpenChatCut and returns needs_confirmation for real-project tools; auto mode applies the staged proposal at review_edit_session and runs real-project tools (render, export, generation, transcription) without a confirmation round-trip. Use auto when the user asked you to work unattended.',
+    description: 'Start an isolated AgentEditing edit draft. Manual mode waits for the user to approve the proposal in AgentEditing and returns needs_confirmation for real-project tools; auto mode applies the staged proposal at review_edit_session and runs real-project tools (render, export, generation, transcription) without a confirmation round-trip. Use auto when the user asked you to work unattended.',
     input_schema: {
       type: 'object',
       properties: {
@@ -51,7 +51,7 @@ export const EXTERNAL_SESSION_TOOLS: readonly ExternalRegisteredTool[] = [
         approvalMode: {
           type: 'string',
           enum: ['manual', 'auto'],
-          description: 'manual (default) requires proposal approval in OpenChatCut and a one-shot confirmation for each real-project tool call; auto applies the reviewed draft and executes real-project tools directly.',
+          description: 'manual (default) requires proposal approval in AgentEditing and a one-shot confirmation for each real-project tool call; auto applies the reviewed draft and executes real-project tools directly.',
         },
         reuseExisting: {
           type: 'boolean',
@@ -86,7 +86,7 @@ export const EXTERNAL_SESSION_TOOLS: readonly ExternalRegisteredTool[] = [
   },
   {
     name: 'discard_edit_session',
-    description: 'Cancel a draft or pending review without changing the live OpenChatCut project.',
+    description: 'Cancel a draft or pending review without changing the live AgentEditing project.',
     input_schema: {
       type: 'object',
       properties: { editSessionId: SESSION_ID_PROPERTY },
@@ -120,7 +120,7 @@ export function externalDraftSchemas(tools: readonly AgentToolSchema[]): Externa
     const readOnly = isExternalReadTool(tool.name);
     const multiplexesPersistentActions = tool.name === 'manage_design_style';
     const scopeDescription = multiplexesPersistentActions
-      ? 'Read and ProjectDoc actions use the edit-session draft; owned-library writes act on live local data and require one-shot OpenChatCut confirmation. Pass editSessionId.'
+      ? 'Read and ProjectDoc actions use the edit-session draft; owned-library writes act on live local data and require one-shot AgentEditing confirmation. Pass editSessionId.'
       : tool.name === 'export_video'
         // Server-side render: it reads the draft and writes a file, it never
         // edits the draft this session will later review.
@@ -145,7 +145,7 @@ export function externalRealSchemas(tools: readonly AgentToolSchema[]): External
   return tools.filter((tool) => isExternalRealTool(tool.name)).map((tool) => ({
     ...withSession(
       tool,
-      `${tool.description ?? tool.name} Acts on the live project. In a manual edit session every invocation needs a one-shot OpenChatCut confirmation bound to this session/run, tool, and exact argument digest (the call returns needs_confirmation; retry the identical call after the user approves); auto sessions run it directly. Pass editSessionId.`,
+      `${tool.description ?? tool.name} Acts on the live project. In a manual edit session every invocation needs a one-shot AgentEditing confirmation bound to this session/run, tool, and exact argument digest (the call returns needs_confirmation; retry the identical call after the user approves); auto sessions run it directly. Pass editSessionId.`,
     ),
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   }));

@@ -1,6 +1,9 @@
 import { msToFrame, type TranscriptWord, type TranscriptVariant } from './types';
 import { sourceFramesToTimelineFrames, sourceWindowForTimelineRange } from '../editor/sourceLimit';
+import { alignedWords, naturalOrder, preserveVoiceEdges, timelineParts, voiceSourceWindow, type VoiceWindowItem } from './voiceTiming';
 import { wordSegmentLookup } from './wordSegments';
+import { projectMediaWindowWords, type MediaWindowItem } from './mediaWindow';
+export { mediaWindowWords, mediaWindowKeptIndices, projectMediaWindowWords } from './mediaWindow';
 
 // Transcript-based editing: deleting a word removes its audible source range.
 // The kept audio = maximal runs of NON-deleted words, each run playing the
@@ -10,6 +13,7 @@ import { wordSegmentLookup } from './wordSegments';
 // words (long pauses shrink to the target; short pauses play as-is).
 
 export interface KeptSegment {
+  playbackRate?: number;
   srcStartFrame: number; // trim point in the source
   srcEndFrame: number;
   fromFrame: number; // position on the timeline
@@ -17,6 +21,11 @@ export interface KeptSegment {
 }
 
 export interface EditOpts {
+  /** Reordered runs must stay inside the original media range of a trimmed clip. */
+  orderBounds?: { from: number; to: number };
+  splitRanges?: Array<{ from: number; to: number }>;
+  /** Preserve non-transcribed material only when editing an actual audio clip. */
+  preserveEdges?: boolean;
   /** compress inter-word silences longer than this (frames) down to it;
    * undefined = keep every pause at its recorded length. */
   maxGapFrames?: number;
@@ -44,7 +53,7 @@ export interface EditOpts {
    * offsetFrames. Undefined = whole stream (pre-window behavior, byte-identical).
    * Fix the soft points of "trim transcribe clip, change the frame but not the words": render/caption/find all go through this gate.
    */
-  window?: { startFrame: number; durFrames: number };
+  window?: { startFrame: number; durFrames: number; rate?: number; bounded?: boolean; timelineFrames?: number; phase?: number };
 }
 
 
@@ -52,9 +61,9 @@ export interface EditOpts {
  * (AudioClip keptSegments) — a video item's srcInFrame is MEDIA frames feeding its
  * continuous render (OffthreadVideo trimBefore), a different coordinate space, so
  * non-audio returns undefined (= whole stream, pre-window behavior). */
-export function itemWindow(it: { kind: string; srcInFrame?: number; durationInFrames: number }): EditOpts['window'] {
+export function itemWindow(it: VoiceWindowItem & { kind: string }): EditOpts['window'] {
   if (it.kind !== 'audio') return undefined;
-  return { startFrame: it.srcInFrame ?? 0, durFrames: it.durationInFrames };
+  return voiceSourceWindow(it);
 }
 
 /**
@@ -63,12 +72,21 @@ export function itemWindow(it: { kind: string; srcInFrame?: number; durationInFr
  * It requires the entire word stream (total length), and some only require visible fragments, and the caller can fill in `itemWindow(item)` as needed.
  */
 export function itemEditOpts(it: {
+  kind?: string;
+  src?: string;
+  agentVoiceBounds?: VoiceWindowItem['agentVoiceBounds'];
   silenceFrames?: number;
   gapCapsMs?: Record<string, number>;
   transcriptPlayOrder?: number[];
   cutPadFrames?: number;
 }): EditOpts {
+  const bounds = it.agentVoiceBounds;
   return {
+    ...(it.kind === 'audio' && bounds?.split?.ranges && bounds.src === it.src
+      ? { splitRanges: bounds.split.ranges } : {}),
+    ...(it.kind === 'audio' ? { preserveEdges: true } : {}),
+    ...(it.kind === 'audio' && bounds?.complex && bounds.src === it.src && bounds.projectedEnd != null
+      ? { orderBounds: { from: bounds.from, to: bounds.to } } : {}),
     maxGapFrames: it.silenceFrames,
     gapCapsMs: it.gapCapsMs,
     playOrder: it.transcriptPlayOrder,
@@ -87,6 +105,19 @@ export function gapCapFrames(opts: EditOpts, nextWordIdx: number, fps: number): 
   return null;
 }
 
+/** Playback and splitting use the same sequence before applying gap rules. */
+export function playedWordIndices(
+  words: TranscriptWord[],
+  deleted: Set<number>,
+  fps: number,
+  opts: EditOpts,
+) {
+  const bounds = opts.orderBounds && !naturalOrder(opts.playOrder, words.length) ? opts.orderBounds : undefined;
+  const order = opts.playOrder?.length ? opts.playOrder : words.map((_, i) => i);
+  return order.filter((i) => i >= 0 && i < words.length && !deleted.has(i) && (!bounds ||
+    (msToFrame(words[i]!.end, fps) > bounds.from && msToFrame(words[i]!.start, fps) < bounds.to)));
+}
+
 export function keptSegments(
   words: TranscriptWord[],
   deleted: Set<number>,
@@ -94,12 +125,10 @@ export function keptSegments(
   offsetFrames: number,
   opts: EditOpts = {},
 ): KeptSegment[] {
+  if (opts.preserveEdges) words = alignedWords(words, fps);
   // Play order: custom (speech-block drag) or chronological, skip deleted.
-  const seq = (
-    opts.playOrder?.length
-      ? opts.playOrder
-      : words.map((_, i) => i)
-  ).filter((i) => i >= 0 && i < words.length && !deleted.has(i));
+  const bounds = opts.orderBounds && !naturalOrder(opts.playOrder, words.length) ? opts.orderBounds : undefined;
+  const seq = playedWordIndices(words, deleted, fps, opts);
 
   const half = Math.max(0, Math.floor((opts.cutPadFrames ?? 0) / 2));
 
@@ -110,7 +139,11 @@ export function keptSegments(
   let leadIn = 0;
   while (si < seq.length) {
     const wi = seq[si]!;
-    let srcStart = msToFrame(words[wi]!.start, fps) - leadIn;
+    // Legacy, already edited audio starts at its first word. Only newly
+    // edited clips persist an explicit original window in agentVoiceBounds.
+    const legacy = deleted.size > 0 && opts.window && !opts.window.bounded && !opts.window.startFrame;
+    let srcStart = opts.preserveEdges && !legacy && wi === 0 && naturalOrder(opts.playOrder, words.length)
+      ? 0 : msToFrame(words[wi]!.start, fps) - leadIn;
     leadIn = 0;
     let srcEnd = msToFrame(words[wi]!.end, fps);
     let sj = si;
@@ -156,13 +189,28 @@ export function keptSegments(
     // "trimAfter prop must be greater than trimBefore prop" for an empty range —
     // which unmounts the whole preview composition (black frame, no audio, the
     // transport still reporting "playing") the moment that segment premounts.
-    const srcEndFrame = Math.max(srcEnd, srcStart + 1);
-    const durFrames = Math.max(1, srcEndFrame - srcStart);
-    segs.push({ srcStartFrame: srcStart, srcEndFrame, fromFrame: pos, durFrames });
-    pos += durFrames;
+    let srcEndFrame = Math.max(srcEnd, srcStart + 1);
     si = sj + 1;
+    if (bounds) {
+      srcStart = Math.max(bounds.from, srcStart);
+      srcEndFrame = Math.min(bounds.to, srcEndFrame);
+      if (srcEndFrame <= srcStart) continue;
+    }
+    const append = (from: number, to: number) => {
+      if (to <= from) return;
+      const durFrames = to - from;
+      segs.push({ srcStartFrame: from, srcEndFrame: to, fromFrame: pos, durFrames });
+      pos += durFrames;
+    };
+    if (opts.splitRanges) {
+      for (const range of opts.splitRanges) {
+        if (range.from >= srcEndFrame) break;
+        append(Math.max(srcStart, range.from), Math.min(srcEndFrame, range.to));
+      }
+    } else append(srcStart, srcEndFrame);
   }
-  return opts.window ? windowSegments(segs, offsetFrames, opts.window) : segs;
+  if (opts.preserveEdges && !opts.splitRanges) preserveVoiceEdges(segs, words, opts, fps, deleted, offsetFrames);
+  return opts.window ? timelineParts(windowSegments(segs, offsetFrames, opts.window), offsetFrames, opts.window) : segs;
 }
 
 // Clip packed segments to the visible window (edited-local frames), re-packing
@@ -223,17 +271,20 @@ function retimedWordEntries(
   offsetFrames: number,
   opts: EditOpts = {},
 ): RetimedWordEntry[] {
+  if (opts.preserveEdges) words = alignedWords(words, fps);
   const segs = keptSegments(words, deleted, fps, offsetFrames, opts);
-  const findSegment = wordSegmentLookup(segs);
+  // A run that merely touches a word must not hide its audible part in a later reordered run.
+  const findSegment = wordSegmentLookup(segs, !opts.preserveEdges);
   const out: RetimedWordEntry[] = [];
   for (let i = 0; i < words.length; i++) {
     if (deleted.has(i)) continue;
     const wS = msToFrame(words[i].start, fps);
     const wE = msToFrame(words[i].end, fps);
     const seg = findSegment(wS, wE);
-    if (!seg) continue;
-    const fromF = seg.fromFrame + (Math.max(wS, seg.srcStartFrame) - seg.srcStartFrame);
-    const toF = seg.fromFrame + (Math.min(wE, seg.srcEndFrame) - seg.srcStartFrame);
+    if (!seg || (opts.preserveEdges && (wS >= seg.srcEndFrame || wE <= seg.srcStartFrame))) continue;
+    const rate = seg.playbackRate ?? opts.window?.rate ?? 1;
+    const fromF = seg.fromFrame + (Math.max(wS, seg.srcStartFrame) - seg.srcStartFrame) / rate;
+    const toF = seg.fromFrame + (Math.min(wE, seg.srcEndFrame) - seg.srcStartFrame) / rate;
     const start = (fromF / fps) * 1000;
     out.push({
       index: i,
@@ -342,7 +393,7 @@ export function splitClipTranscript(
   if (!words?.length) return null;
   const deleted = new Set(clip.deletedWordIdx ?? []);
   const k = sourceSplitIndex(
-    words,
+    alignedWords(words, fps),
     deleted,
     fps,
     cutFrames,
@@ -400,65 +451,6 @@ export function fillerIndices(words: TranscriptWord[]): number[] {
   return idxs;
 }
 
-// ── Caption projection of video files: media frame window direct projection (2026-07-17, long to short e2e capture)─────────
-// The srcInFrame semantics of audio and video are different: the window of audio is cut on the "edited word flow"
-// (Playback layer rendering keptSegments, word deletion=cut audio); video then **continuously plays** the media
-// [srcIn, srcIn+dur×rate)(TimelineComposition's OffthreadVideo trimBefore,
-// Word-level deletion does not change the video screen). Captions must be faithful to actual playback: video files are placed in media frame windows
-// Words are directly thrown into the timeline, and the timing will never be rearranged; and **words will not be hidden even if they are deleted** - all the voices in the window can be heard,
-// Hiding its captions is an accident of "someone speaks without captions in the first few seconds" (agent's delete_text selection
-// often narrower than the srcIn window it cuts). To hide individual words in captions, use wordOverrides(
-// edit_captions display_text {hidden}), that is the display decision of the caption layer.
-interface MediaWindowItem {
-  startFrame: number;
-  durationInFrames: number;
-  srcInFrame?: number;
-  playbackRate?: number;
-}
-
-/** video file: all words in the window (timeline ms) - displayed when heard, transcript deletion will not be involved. */
-export function projectMediaWindowWords(
-  words: TranscriptWord[],
-  fps: number,
-  item: MediaWindowItem,
-) {
-  const window = sourceWindowForTimelineRange(item, 0, item.durationInFrames);
-  const out: TranscriptWord[] = [];
-  const indices: number[] = [];
-  for (let i = 0; i < words.length; i++) {
-    const wS = msToFrame(words[i].start, fps);
-    const wE = msToFrame(words[i].end, fps);
-    if (wE <= window.startFrame || wS >= window.endFrame) continue; // outside the window
-    const fromF = item.startFrame + sourceFramesToTimelineFrames(item, Math.max(wS, window.startFrame) - window.startFrame);
-    const toF = item.startFrame + sourceFramesToTimelineFrames(item, Math.min(wE, window.endFrame) - window.startFrame);
-    const start = (fromF / fps) * 1000;
-    out.push({ text: words[i].text, start, end: Math.max(start + 1, (toF / fps) * 1000), speaker: words[i].speaker });
-    indices.push(i);
-  }
-  return { words: out, indices };
-}
-
-export function mediaWindowWords(words: TranscriptWord[], fps: number, item: MediaWindowItem): TranscriptWord[] {
-  return projectMediaWindowWords(words, fps, item).words;
-}
-
-/** Source word index (wordOverrides key) with the same set of survival rules as mediaWindowWords. */
-export function mediaWindowKeptIndices(
-  words: TranscriptWord[],
-  fps: number,
-  item: MediaWindowItem,
-): number[] {
-  const window = sourceWindowForTimelineRange(item, 0, item.durationInFrames);
-  const idxs: number[] = [];
-  for (let i = 0; i < words.length; i++) {
-    const wS = msToFrame(words[i].start, fps);
-    const wE = msToFrame(words[i].end, fps);
-    if (wE <= window.startFrame || wS >= window.endFrame) continue;
-    idxs.push(i);
-  }
-  return idxs;
-}
-
 /** Clip fields needed to project a source word onto the timeline. */
 interface WordSeekItem extends MediaWindowItem {
   kind: string;
@@ -470,18 +462,24 @@ interface WordSeekItem extends MediaWindowItem {
   cutPadFrames?: number;
 }
 
+// Use the same source indices in script view, captions and agent tools. An
+// edited split can keep the full word list so later restores stay reversible.
+export function projectedClipWords(item: WordSeekItem & VoiceWindowItem, fps: number) {
+  const words = item.transcript ?? [];
+  if (item.kind !== 'audio') return projectMediaWindowWords(words, fps, item);
+  return projectRetimedWords(words, new Set(item.deletedWordIdx), fps, item.startFrame,
+    { ...itemEditOpts(item), window: itemWindow(item) });
+}
+
 /**
  * Timeline frame where a SOURCE word starts playing inside this clip — the
  * same projection the render/caption layers use (audio = edited kept-segment
  * stream honoring deletions/silence/playOrder/trim window; video = continuous
  * [srcIn, srcIn+dur×rate) media window). Naive `startFrame + msToFrame(word.start)`
  * is WRONG whenever the clip was split/trimmed/edited/rate-stretched.
- * A word whose span touches a kept segment (e.g. a deleted word at a cut)
- * maps to the cut point where playback resumes; returns null only when the
- * word cannot be located in this clip's playback at all (outside the trim
- * window / inside a fully removed span).
+ * A deleted or out-of-window word must not move the playhead.
  */
-export function wordTimelineFrame(item: WordSeekItem, word: TranscriptWord, fps: number): number | null {
+export function wordTimelineFrame(item: WordSeekItem, word: TranscriptWord & { gi?: number }, fps: number): number | null {
   const wS = msToFrame(word.start, fps);
   const wE = msToFrame(word.end, fps);
   if (item.kind !== 'audio') {
@@ -490,10 +488,9 @@ export function wordTimelineFrame(item: WordSeekItem, word: TranscriptWord, fps:
     const local = Math.round(sourceFramesToTimelineFrames(item, Math.max(wS, window.startFrame) - window.startFrame));
     return item.startFrame + Math.min(Math.max(0, local), Math.max(0, item.durationInFrames - 1));
   }
-  const deleted = new Set(item.deletedWordIdx ?? []);
-  const segs = keptSegments(item.transcript ?? [], deleted, fps, 0, { ...itemEditOpts(item), window: itemWindow(item) });
-  const seg = segs.find((s) => wS >= s.srcStartFrame && wS < s.srcEndFrame)
-    ?? segs.find((s) => wS <= s.srcEndFrame && wE >= s.srcStartFrame);
-  if (!seg) return null;
-  return item.startFrame + seg.fromFrame + (Math.max(wS, seg.srcStartFrame) - seg.srcStartFrame);
+  const words = item.transcript ?? [];
+  const index = word.gi ?? words.indexOf(word);
+  const entry = retimedWordEntries(words, new Set(item.deletedWordIdx), fps, 0,
+    { ...itemEditOpts(item), window: itemWindow(item) }).find((p) => p.index === index);
+  return entry ? item.startFrame + Math.min(item.durationInFrames - 1, msToFrame(entry.word.start, fps)) : null;
 }

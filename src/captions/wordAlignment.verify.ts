@@ -67,8 +67,8 @@ const encodeWordRef = (scope: readonly string[], generationId: string, wordId: s
   assert.equal(wordTimelineFrame(item, W[0]!, fps), 100, 'first word seeks to clip head');
   assert.equal(wordTimelineFrame(item, W[2]!, fps), 130,
     'word after a deletion seeks to its EDITED position (not source position)');
-  assert.equal(wordTimelineFrame(item, W[1]!, fps), 130,
-    'deleted word at a cut seeks to the cut point where playback resumes');
+  assert.equal(wordTimelineFrame(item, W[1]!, fps), null,
+    'a deleted word at a cut must not move the playhead');
   // 与渲染层一致:retimeWords 的 start 换算成帧应与 seek 目标一致
   const projected = retimeWords(W.slice(0, 3), new Set([1]), fps, item.startFrame, {});
   assert.equal(Math.round((projected[1]!.start / 1000) * fps), 130, 'seek matches render projection');

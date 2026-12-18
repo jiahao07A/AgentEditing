@@ -26,6 +26,8 @@ export interface DesktopUpdateState {
   readonly latestVersion?: string;
   readonly percent?: number;
   readonly failedOperation?: DesktopUpdateOperation;
+  /** An unsupported development or smoke build only checks Releases on user request. */
+  readonly manualOnly?: boolean;
 }
 
 const UPDATE_PHASES = new Set<DesktopUpdatePhase>([
@@ -49,6 +51,7 @@ export function isDesktopUpdateState(value: unknown): value is DesktopUpdateStat
   const candidate = value as Partial<DesktopUpdateState>;
   if (!candidate.phase || !UPDATE_PHASES.has(candidate.phase)) return false;
   if (!isDesktopUpdateCheckSource(candidate.source)) return false;
+  if (candidate.manualOnly !== undefined && typeof candidate.manualOnly !== 'boolean') return false;
   if (typeof candidate.currentVersion !== 'string' || !candidate.currentVersion.trim()) return false;
   if (candidate.latestVersion !== undefined && typeof candidate.latestVersion !== 'string') return false;
   if (candidate.percent !== undefined

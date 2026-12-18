@@ -15,7 +15,7 @@ import {
   runtimeProfile,
   type RuntimeProfile,
 } from './runtime-profile.ts';
-import { resolveMediaReference } from './media-references.ts';
+import { mediaReferenceManifestPath, resolveMediaReference, resolveMediaReferenceAsync } from './media-references.ts';
 
 export const DEFAULT_UPLOAD_DIR = join(process.cwd(), 'public', 'media', 'uploads');
 
@@ -105,6 +105,21 @@ export function resolveUploadReference(
   for (const directory of uploadReadDirs(profile, configuredMediaDir)) {
     if (existsSync(join(directory, name))) return null;
     const referenced = resolveMediaReference(directory, name);
+    if (referenced) return referenced;
+  }
+  return null;
+}
+
+export async function resolveUploadReferenceAsync(name: string): Promise<string | null> {
+  if (!isSafeUploadName(name)) return null;
+  for (const directory of uploadReadDirs()) {
+    try {
+      await stat(join(directory, name));
+      return null;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+    const referenced = await resolveMediaReferenceAsync(directory, name);
     if (referenced) return referenced;
   }
   return null;
@@ -350,7 +365,9 @@ export async function syncUploadDirectories(
   let copied = 0;
   for (const entry of entries) {
     if (!entry.isFile() || !isSafeUploadName(entry.name)) continue;
-    if (existsSync(join(target, entry.name))) continue;
+    // References own the same public URL as a physical upload, even while
+    // their source drive is offline. Do not hide them with a legacy copy.
+    if (existsSync(join(target, entry.name)) || existsSync(mediaReferenceManifestPath(target, entry.name))) continue;
     const part = join(target, `.${entry.name}.sync`);
     try {
       await copyFile(join(source, entry.name), part);

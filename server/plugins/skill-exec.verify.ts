@@ -17,11 +17,12 @@ type Middleware = (req: IncomingMessage, res: ServerResponse, next: () => void) 
 interface ExecResult { ok?: boolean; stdout?: string; stderr?: string; error?: string }
 
 const ENV_KEYS = [
-  'PATH', 'OPENCHATCUT_DATA_DIR', 'OPENCHATCUT_DEV_PROFILE_ID', 'OPENCHATCUT_FFMPEG',
+  'PATH', 'HOME', 'USERPROFILE', 'OPENCHATCUT_DATA_DIR', 'OPENCHATCUT_DEV_PROFILE_ID', 'OPENCHATCUT_FFMPEG',
   'HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy',
 ] as const;
 const savedEnv = new Map(ENV_KEYS.map((key) => [key, process.env[key]]));
 const root = await mkdtemp(join(tmpdir(), 'occ-skill-exec-'));
+process.env.HOME = process.env.USERPROFILE = root;
 process.env.OPENCHATCUT_DATA_DIR = join(root, 'data');
 process.env.OPENCHATCUT_DEV_PROFILE_ID = '4f0c9a7e-2b6d-4c1a-9e8f-3d5b7a1c6e20';
 for (const key of ['HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy']) delete process.env[key];
@@ -41,7 +42,7 @@ async function nodeOnlyPath(): Promise<string> {
 
 let app: Server | undefined;
 try {
-  const skillsRoot = join(root, 'skills');
+  const skillsRoot = join(root, '.agentediting', 'dev-profiles', process.env.OPENCHATCUT_DEV_PROFILE_ID, 'skills');
   const skillDir = join(skillsRoot, 'media-demo');
   await mkdir(join(skillDir, 'scripts'), { recursive: true });
   await writeFile(join(skillDir, 'SKILL.md'), '---\nname: media-demo\ndescription: fixture\n---\n');
@@ -54,7 +55,7 @@ try {
   ].join('\n'));
 
   const { seedKeystore } = await import('../keystore.ts');
-  seedKeystore({ OPENCHATCUT_SKILLS_DIR: skillsRoot });
+  seedKeystore({ OPENCHATCUT_SKILLS_DIR: join(root, 'unused-desktop-override') });
   const { skillExecPlugin, skillProcessPath } = await import('./skill-exec.ts');
 
   let route: Middleware | undefined;

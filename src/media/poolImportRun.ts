@@ -9,7 +9,7 @@ import type { MediaAsset, TimelineState } from '../editor/types';
 import type { t as translate } from '../i18n/locale';
 import { shouldAutoTranscribeIngest } from '../transcript/provider';
 import { createImportContentIdentityHooks } from './importContentIdentity';
-import { mediaAssetRelinkPatch, uploadedMediaRelinkPatch } from './mediaAssetRelink';
+import { mediaAssetRelinkPatch, promoteImport, uploadedMediaRelinkPatch } from './mediaAssetRelink';
 import { findMediaNameConflict, MediaImportCancelledError } from './mediaImportConflict';
 import { createImportTranscriptionGate, importMedia, type ImportMediaHooks, type ImportTranscriptionStart } from './upload';
 
@@ -20,6 +20,9 @@ export type StartAssetTranscription = (
   replaceExisting?: boolean,
 ) => void;
 export type ImportLifecycle = {
+  fromImportDialog?: boolean;
+  autoTranscribe?: Promise<boolean>;
+  deferVideoFrames?: boolean;
   onNormalization?: ImportMediaHooks['onNormalization'];
   onPlaceholder?: (asset: MediaAsset) => void;
   onAssetUpdated?: (asset: MediaAsset) => void;
@@ -45,6 +48,8 @@ export interface PoolImportRun {
 export function poolImportHooks(run: PoolImportRun, onProgress?: (ratio: number) => void): ImportMediaHooks {
   return {
     onProgress,
+    fromImportDialog: run.lifecycle?.fromImportDialog,
+    autoTranscribe: run.lifecycle?.autoTranscribe,
     onNormalization: (status) => run.lifecycle?.onNormalization?.(status),
     ...createImportContentIdentityHooks({
       getAssets: () => run.stateRef.current.assets ?? [],
@@ -61,16 +66,21 @@ export function poolImportHooks(run: PoolImportRun, onProgress?: (ratio: number)
       run.lifecycle?.onPlaceholder?.(asset);
     },
     onUploaded: (info) => {
-      if (!run.targetId) run.commands.relinkMediaAsset(info.id, uploadedMediaRelinkPatch(info));
+      if (!run.targetId) promoteImport(run.commands, info.id, uploadedMediaRelinkPatch(info));
       const start = run.transcriptionGate.uploaded(info);
       if (start && shouldAutoTranscribeIngest()) run.startAssetTranscription(start.asset, start.asrPath);
     },
     onReady: (asset, durationFps) => {
       const ready = run.targetId ? { ...asset, id: run.targetId } : asset;
-      run.commands.relinkMediaAsset(ready.id, mediaAssetRelinkPatch(ready, durationFps));
+      const patch = mediaAssetRelinkPatch(ready, durationFps);
+      if (run.targetId) {
+        if (!run.commands.relinkMediaAsset(ready.id, patch).ok) throw new Error('无法替换素材，请检查时间线冲突。');
+      } else {
+        promoteImport(run.commands, ready.id, patch);
+      }
       const start = run.transcriptionGate.ready(ready);
       if (start && shouldAutoTranscribeIngest()) run.startAssetTranscription(start.asset, start.asrPath);
-      if (ready.kind !== 'audio') refreshVisualAnalysis(ready);
+      if (ready.kind !== 'audio' && !(ready.kind === 'video' && run.lifecycle?.deferVideoFrames)) refreshVisualAnalysis(ready);
     },
   };
 }

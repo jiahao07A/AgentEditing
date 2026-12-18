@@ -1,4 +1,4 @@
-<style>
+export const importTemplate = String.raw`<style>
 :host {
   --line:var(--cc-border,#363636); --surface:var(--cc-panel-alt,#212121);
   --panel:var(--cc-panel,#181818); --field:var(--cc-inset,#141414);
@@ -57,6 +57,7 @@ summary small,.row small{margin-left:auto;white-space:nowrap;font-variant-numeri
 summary button.plain{min-height:24px;padding:3px}
 small,#status{font-size:12px;color:var(--muted)}
 #empty{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;text-align:center;padding:12px;color:var(--text)}
+#empty progress{width:min(240px,80%);height:6px;accent-color:var(--accent);margin:8px 0}
 #empty svg{color:var(--muted);margin-bottom:6px}
 #tree.drag{outline:2px dashed var(--accent);outline-offset:-5px}
 #status{margin:8px 18px 12px;overflow-wrap:anywhere}
@@ -69,6 +70,10 @@ footer{border-top:1px solid var(--line);justify-content:space-between;flex-wrap:
 #progress{margin:18px;display:grid;gap:9px}
 #progress div{display:flex;align-items:center;justify-content:space-between}
 #progress strong{font-size:15px}
+#progress #limits{justify-content:flex-start;gap:8px 16px;flex-wrap:wrap;color:var(--muted)}
+input.limit{width:70px;padding:4px 6px;color:var(--text);background:var(--field);border:1px solid var(--line);border-radius:4px;font-variant-numeric:tabular-nums}
+input.limit:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+#limits small{font-size:12px}
 #sources[hidden]~#tree{border:1px solid var(--line);border-radius:5px;min-height:85px;padding:12px}
 #sources[hidden]~#tree:empty{display:none}
 #sources[hidden]~footer{margin-top:auto}
@@ -90,6 +95,7 @@ footer{border-top:1px solid var(--line);justify-content:space-between;flex-wrap:
   <header><h2>导入本地素材</h2><button class="plain" id="close" aria-label="关闭" title="关闭"></button></header>
   <section id="sources">
     <button id="folder">添加文件夹</button><button id="files">添加文件</button>
+    <label>读取并发<input class="limit" type="number" inputmode="numeric" min="1" step="1" id="scanLimit"></label>
     <button class="plain" id="clear">清空列表</button>
     <input hidden type="file" webkitdirectory multiple id="dirs"><input hidden type="file" multiple id="loose">
   </section>
@@ -114,6 +120,12 @@ footer{border-top:1px solid var(--line);justify-content:space-between;flex-wrap:
   <div id="progress" hidden>
     <div><strong id="stage">正在导入</strong><span id="percent"></span></div>
     <progress id="bar" aria-label="本轮导入进度"></progress>
+    <small id="throughput"></small>
+    <div id="limits">
+      <label>总并发<input class="limit" type="number" inputmode="numeric" min="1" step="1" id="totalLimit"></label>
+      <label>视频并发<input class="limit" type="number" inputmode="numeric" min="1" step="1" id="videoLimit"></label>
+      <small>回车或移开焦点生效 · 仅限本次 · 高并发可能导致卡顿</small>
+    </div>
   </div>
   <div id="tree"></div>
   <div id="status" role="status"></div>
@@ -124,4 +136,4 @@ footer{border-top:1px solid var(--line);justify-content:space-between;flex-wrap:
       <button id="cancel">取消</button><button class="primary" id="start">开始导入</button>
     </div>
   </footer>
-</main>
+</main>`;

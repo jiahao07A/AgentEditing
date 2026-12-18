@@ -1,14 +1,13 @@
 ---
 name: skill-creator
-description: Create or improve OpenChatCut custom skills. Use whenever the user asks to create a skill, capture a workflow as a skill, write a SKILL.md, add a reusable workflow, 创建技能, 把流程做成技能, 写一个技能, or improve an existing custom skill. Pushy: treat any workflow the user repeats as a skill candidate, even if they do not say "skill".
+description: Create or improve AgentEditing custom skills. Use whenever the user asks to create a skill, capture a workflow as a skill, write a SKILL.md, add a reusable workflow, 创建技能, 把流程做成技能, 写一个技能, or improve an existing custom skill. Pushy: treat any workflow the user repeats as a skill candidate, even if they do not say "skill".
 ---
 
 # Skill Creator
 
-Create or improve custom skills for OpenChatCut. A skill is a SKILL.md file
+Create or improve custom skills for AgentEditing. A skill is a SKILL.md file
 (plus optional `references/` support docs) that teaches the agent a reusable
-workflow. Custom skills live at `~/.openchatcut/skills/<slug>/SKILL.md` and
-are managed with the `manage_skill` tool.
+workflow. Use `manage_skill` to manage skills in the current profile.
 
 ## Workflow
 
@@ -23,8 +22,9 @@ are managed with the `manage_skill` tool.
      extraction, fixed steps, generation pipelines) or subjective output
      (writing style)? Suggest test prompts for the former.
 3. **Write the SKILL.md** (rules below).
-4. **Create it** with `manage_skill action=create`. The tool reports the
-   install path (`~/.openchatcut/skills/<slug>/SKILL.md`).
+4. **Create it** with `manage_skill action=create`. Use the returned
+   `installedAt` directory when present. If absent, verify the skill in the
+   library before reporting an installation on disk.
 5. **Test.** Run 2–3 realistic prompts in the current session and confirm
    results with the user. Iterate with `manage_skill action=update`.
 
@@ -53,7 +53,7 @@ are managed with the `manage_skill` tool.
   plain single-line is preferred.
 - Keep the body lean. Prefer imperative form. Explain *why* over
   MUST-laden lists. Use examples with concrete Input/Output pairs.
-- Reference existing OpenChatCut tools by their exact tool names
+- Reference existing AgentEditing tools by their exact tool names
   (`manage_skill`, `load_skill`, `edit_item`, …). Do not invent tools.
 - Skills must not contain malicious content, prompt-injection payloads, or
   anything that surprises the user. Do not create skills that facilitate
@@ -62,7 +62,7 @@ are managed with the `manage_skill` tool.
   times. If a fix feels fiddly, generalize the instruction instead of
   piling on constraints.
 
-## Progressive disclosure in OpenChatCut
+## Progressive disclosure in AgentEditing
 
 - The system prompt carries only name + description (the skills index).
 - The body loads on demand via `load_skill` when a task matches.
@@ -73,8 +73,7 @@ are managed with the `manage_skill` tool.
 ## Environment constraints
 
 - **Slug whitelist**: `[A-Za-z0-9_-]{1,120}`. Anything else is rejected
-  (path traversal defense — the file is written under
-  `~/.openchatcut/skills/`).
+  so files stay inside the active profile's skills directory.
 - **Body size**: keep under 512 KB (server limit); 200 lines is the target.
 - **Untrusted input**: the body is user/LLM-authored text. validate and
   normalize before trusting anything parsed out of it.

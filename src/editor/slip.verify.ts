@@ -113,33 +113,33 @@ for (const [rate, expectedSrcIn] of [
 
 {
   for (const rate of [0.5, 1, 2]) {
-    const candidate = transcriptItem(rate);
+    const candidate = transcriptItem(rate, { durationInFrames: 10 });
     const plan = planSlip(stateOf(candidate), candidate.id, 10);
     assert.equal(plan.ok, true);
     if (plan.ok) {
-      assert.equal(plan.srcInFrame, 25, `word-driven audio at ${rate}x moves 1:1 in edited-stream frames`);
+      assert.equal(plan.srcInFrame, 15 + 10 * rate);
       assert.equal(plan.appliedDeltaInFrames, 10);
       assert.equal(plan.sourceDomain, 'edited-stream');
-      assert.deepEqual(plan.sourceWindow, { startFrame: 25, endFrame: 55 });
+      assert.deepEqual(plan.sourceWindow, { startFrame: 15 + 10 * rate, endFrame: 15 + 20 * rate });
     }
   }
 }
 
 {
-  const candidate = transcriptItem(2);
+  const candidate = transcriptItem(2, { durationInFrames: 15 });
   const preview = slipPreview(stateOf(candidate), candidate.id, 999);
   assert.ok(preview);
   assert.equal(preview?.plan.sourceDomain, 'edited-stream');
   assert.deepEqual(preview?.plan.sourceWindow, { startFrame: 30, endFrame: 60 });
   assert.equal(
     preview?.sourceOutFrame,
-    59,
-    '2x transcript preview and inspector use the edited-stream outpoint instead of multiplying by playbackRate',
+    58,
+    '2x preview shows the start of the final timeline frame',
   );
 }
 
 {
-  const candidate = transcriptItem(2);
+  const candidate = transcriptItem(2, { durationInFrames: 15 });
   const deleted = new Set(candidate.deletedWordIdx);
   const editOpts = itemEditOpts(candidate);
   const total = editedStreamFrames(transcript, deleted, 30, editOpts);

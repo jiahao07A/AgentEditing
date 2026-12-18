@@ -15,7 +15,8 @@ const SKILLS_DIR = dirname(fileURLToPath(import.meta.url));
 // Every creative-skill metadata entry resolves to a real SKILL.md on disk with
 // name=slug, a non-empty description, and a substantive body.
 const slugs = CREATIVE_SKILL_METADATA.map((m) => m.slug);
-assert.strictEqual(slugs.length, 11, 'expected 11 creative skills');
+assert.strictEqual(slugs.length, 12, 'expected 12 creative skills');
+assert.strictEqual(CREATIVE_SKILL_METADATA.find((s) => s.slug === 'voiceover-broll')?.nameZh, '口播配片');
 for (const slug of slugs) {
   const raw = readFileSync(join(SKILLS_DIR, slug, 'SKILL.md'), 'utf8');
   const { name, description, body } = parseSkillFrontmatter(raw);

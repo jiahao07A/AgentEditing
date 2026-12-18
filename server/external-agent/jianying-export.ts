@@ -401,7 +401,7 @@ async function writeDraft(
   }
   resolved.sort((a, b) => layerOrder(a.clip, b.clip));
   audios.sort(layerOrder);
-  const named = String(request.draftName || `OpenChatCut-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, '')}`)
+  const named = String(request.draftName || `AgentEditing-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, '')}`)
     .replace(/[\\/]/g, '')
     .replaceAll('\0', '');
   // The name becomes a folder. Windows forbids : * ? " < > | and control

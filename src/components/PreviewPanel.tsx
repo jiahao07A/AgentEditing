@@ -25,7 +25,8 @@ import { appendDroppedManualCaption } from '../captions/manualCaptions';
 import { Icon } from './icons';
 import { useT } from '../i18n/locale';
 import { ReviewCommentsButton, type ReviewOpenRequest } from '../review/ReviewCommentsButton';
-import { usePreviewProjectDoc } from '../media/previewMedia';
+import { importableMediaKind } from '../media/mediaProbe';
+import { failedPreviewSource, usePreviewProjectDoc } from '../media/previewMedia';
 import {
   getPreviewSourceMode,
   setPreviewSourceMode,
@@ -257,7 +258,7 @@ export const PreviewPanel = memo(function PreviewPanel({
   const importFiles = async (files: FileList | File[]) => {
     if (!files.length || busy) return;
     setBusy(true);
-    try { for (const file of Array.from(files)) await onImport(file); }
+    try { for (const file of Array.from(files)) if (importableMediaKind(file)) await onImport(file); }
     finally { setBusy(false); }
   };
   const dropCaptionStyle = (payload: CaptionStyleDragPayload | null, clientX: number, clientY: number): boolean => {
@@ -354,11 +355,10 @@ export const PreviewPanel = memo(function PreviewPanel({
           }} onErrorCapture={(event) => {
             if (!(event.target instanceof HTMLVideoElement)) return;
             const failedUrl = event.target.currentSrc || event.target.src;
-            const source = preview.proxies.find(({ src, proxy }) => {
-              const urls = [src, proxy.status === 'ready' ? proxy.previewSrc : ''].filter(Boolean);
-              return urls.some((url) => new URL(url, window.location.href).href === failedUrl);
-            });
-            if (source) preview.requestFallback(source.src);
+            const source = failedPreviewSource(preview.proxies, failedUrl, window.location.href);
+            if (!source) return;
+            if (source.proxyFailed) event.stopPropagation();
+            preview.requestFallback(source.src, source.proxyFailed);
           }}>
             <Player
               ref={playerRef}

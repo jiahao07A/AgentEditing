@@ -17,7 +17,7 @@ export type IconName =
 // stroke path(s) per icon; a few are fill-based (play/pause/cursor/bookmark)
 const FILL = new Set<IconName>(['play', 'pause', 'cursor', 'bookmark']);
 
-const P: Record<IconName, string> = {
+export const iconPaths: Record<IconName, string> = {
   plus: 'M12 5v14M5 12h14',
   // lucide wand-sparkles simplified (creative mode)
   wand: 'M15 4V2 M15 16v-2 M8 9h2 M20 9h2 M17.8 11.8L19 13 M17.8 6.2L19 5 M12.2 6.2L11 5 M3 21l9-9',
@@ -126,7 +126,7 @@ export function Icon({ name, size = 16, color = 'currentColor', strokeWidth = 1.
     <svg width={size} height={size} viewBox="0 0 24 24" fill={fill ? color : 'none'}
       stroke={fill ? 'none' : color} strokeWidth={strokeWidth} strokeLinecap="round" strokeLinejoin="round"
       style={{ display: 'block', flexShrink: 0 }} aria-hidden>
-      <path d={P[name]} />
+      <path d={iconPaths[name]} />
     </svg>
   );
 }
@@ -139,27 +139,27 @@ export function BrandMark({ size = 16 }: { size?: number }) {
   );
 }
 
-/** OpenChatCut word mark: OPEN reverse white badge + Chat Cut solid word mark. */
+/** OpenChatCut word mark: Agent badge and Editing word mark. */
 export function OpenChatCutWordmark({ width = 126 }: { width?: number }) {
   return (
     <svg
-      aria-label="OpenChatCut"
+      aria-label="AgentEditing"
       role="img"
       width={width}
       height={width / 4}
       viewBox="0 0 504 126"
       style={{ display: 'block', flexShrink: 0 }}
     >
-      <rect x="0" y="13" width="166" height="92" rx="14" fill="currentColor" />
+      <rect x="0" y="13" width="212" height="92" rx="14" fill="currentColor" />
       <text
         fontFamily="Inter, Geist, system-ui, sans-serif"
         dominantBaseline="alphabetic"
       >
-        <tspan x="83" y="82" textAnchor="middle" fill="var(--cc-panel)" fontSize="58" fontWeight="850" letterSpacing="-0.045em">
-          OPEN
+        <tspan x="106" y="82" textAnchor="middle" fill="var(--cc-panel)" fontSize="58" fontWeight="850" letterSpacing="-0.045em">
+          Agent
         </tspan>
-        <tspan x="188" y="79" fill="currentColor" fontSize="62" fontWeight="720" letterSpacing="-0.045em">
-          Chat Cut
+        <tspan x="228" y="79" fill="currentColor" fontSize="62" fontWeight="720" letterSpacing="-0.045em">
+          Editing
         </tspan>
       </text>
     </svg>

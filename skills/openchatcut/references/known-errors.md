@@ -1,20 +1,23 @@
-# OpenChatCut MCP recovery
+# AgentEditing MCP recovery
 
 ## Connection refused
 
-OpenChatCut is closed, the configured URL is stale, or desktop port 5199 fell
+AgentEditing is closed, the configured URL is stale, or desktop port 5199 fell
 back to another port.
 
-1. Start OpenChatCut.
+1. Start AgentEditing.
 2. Read the endpoint from **Settings → MCP** or the startup log.
 3. Update the single `openchatcut` MCP entry.
 4. Call `openchatcut_status` again.
 
 ## Projects exist but no editor is connected
 
-Call `get_editor_url` for the intended project and have the user open it.
-Project listing and creation can work without a live editor, while timeline
-tools require the target project to be open.
+Offline editing exposes a subset of tools and requires automatic approval.
+Keep manual approval unless the user explicitly authorizes unattended editing.
+For manual review, open the intended project using `get_editor_url`, confirm
+the connection with `openchatcut_status`, then call `target_project` again for
+the same ID. Verify `bindingMode` is `browser` and refresh the tool list.
+If the transport remains offline, reconnect before starting a new draft.
 
 ## Tool missing
 
@@ -43,7 +46,7 @@ An auto session stays auto and does not fall back to manual review.
 
 ## Proposal awaiting review
 
-The draft is ready, but manual approval is still pending in OpenChatCut. Keep
+The draft is ready, but manual approval is still pending in AgentEditing. Keep
 polling `get_edit_session` only when the client needs the final state. Report
 `applied`, `rejected`, or `discarded` exactly as returned.
 
@@ -58,5 +61,5 @@ npx skills update openchatcut
 If the source alias is unavailable:
 
 ```bash
-npx skills add 0xsline/OpenChatCut --skill openchatcut
+npx skills add jiahao07A/AgentEditing --skill openchatcut
 ```

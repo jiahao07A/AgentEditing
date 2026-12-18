@@ -1,5 +1,6 @@
 import { msToFrame, type TranscriptVariant, type TranscriptWord } from './types';
-import { keptSegments, type KeptSegment } from './edit';
+import { itemEditOpts, itemWindow, keptSegments, playedWordIndices, type KeptSegment } from './edit';
+import { alignedWords, type VoiceBounds } from './voiceTiming';
 import { wordSegmentLookup } from './wordSegments';
 
 // Splitting a clip whose speech blocks have been re-ordered (transcriptPlayOrder).
@@ -24,6 +25,7 @@ import { wordSegmentLookup } from './wordSegments';
 /** One half's transcript-edit state after the split. Shape matches
  *  `ClipTranscriptState` (edit.ts) plus the re-encoded play order and cut pads. */
 export interface PlayOrderSplitPart {
+  agentVoiceBounds?: VoiceBounds;
   transcript?: TranscriptWord[];
   deletedWordIdx?: number[];
   variants?: TranscriptVariant[];
@@ -42,6 +44,9 @@ export interface PlayOrderSplitResult {
 }
 
 interface SplitClipInput {
+  src?: string;
+  playbackRate?: number;
+  agentVoiceBounds?: VoiceBounds;
   transcript?: TranscriptWord[];
   deletedWordIdx?: number[];
   variants?: TranscriptVariant[];
@@ -50,7 +55,7 @@ interface SplitClipInput {
   transcriptPlayOrder?: number[];
   cutPadFrames?: number;
   srcInFrame?: number;
-  durationInFrames?: number;
+  durationInFrames: number;
 }
 
 /**
@@ -64,31 +69,30 @@ export function splitPlayOrderClip(
   fps: number,
   cutFrames: number,
 ): PlayOrderSplitResult | null {
-  const words = clip.transcript;
-  if (!words?.length) return null;
+  if (!clip.transcript?.length) return null;
+  const words = alignedWords(clip.transcript, fps);
   const n = words.length;
   const deleted = new Set(clip.deletedWordIdx ?? []);
 
-  // The played word sequence exactly as keptSegments derives it (source indices).
-  const seq = (clip.transcriptPlayOrder?.length
-    ? clip.transcriptPlayOrder
-    : words.map((_, i) => i)
-  ).filter((i) => i >= 0 && i < n && !deleted.has(i));
-
-  const fullOpts = {
-    maxGapFrames: clip.silenceFrames,
-    gapCapsMs: clip.gapCapsMs,
-    playOrder: clip.transcriptPlayOrder,
-    cutPadFrames: clip.cutPadFrames,
-  };
+  const audio = { ...clip, kind: 'audio' };
+  const fullOpts = itemEditOpts(audio);
+  const seq = playedWordIndices(words, deleted, fps, fullOpts);
+  const window = itemWindow(audio)!;
   // The parent's played (reordered) stream, positions from frame 0.
   const segs = keptSegments(words, deleted, fps, 0, fullOpts);
-  const lookup = wordSegmentLookup(segs);
+  const lookup = wordSegmentLookup(segs, false);
 
   // The parent's visible window in full-stream coordinates: the split at `cutFrames`
   // (clip-local) cuts the stream at w0 + cutFrames.
   const w0 = clip.srcInFrame ?? 0;
-  const p = w0 + cutFrames;
+  const rate = clip.playbackRate ?? 1;
+  const played = keptSegments(words, deleted, fps, 0, { ...fullOpts, window });
+  const part = played.find((s) => cutFrames >= s.fromFrame && cutFrames < s.fromFrame + s.durFrames);
+  if (!part) return null;
+  const cutSource = part.srcStartFrame + (cutFrames - part.fromFrame) * (part.playbackRate ?? rate);
+  const raw = segs.find((s) => cutSource >= s.srcStartFrame && cutSource < s.srcEndFrame);
+  if (!raw) return null;
+  const p = raw.fromFrame + (cutSource - raw.srcStartFrame);
 
   // Source frame at a full-stream position (clamped to the first/last segment).
   const srcAt = (pos: number): number => {
@@ -144,6 +148,18 @@ export function splitPlayOrderClip(
     leftSet.add(i);
     rightSet.add(i);
   }
+  // Both adjacent words define a spoken pause. Keep the neighbouring word
+  // dormant across the cut so its gap survives the slice, then trim by window.
+  for (let j = 1; j < seq.length; j++) {
+    const prev = seq[j - 1]!;
+    const next = seq[j]!;
+    if (next !== prev + 1) continue;
+    const before = positionOf.get(prev)!;
+    const after = positionOf.get(next)!;
+    if (before.to > p || after.from < p || before.to === after.from) continue;
+    if (p > before.to) leftSet.add(next);
+    if (p < after.from) rightSet.add(prev);
+  }
 
   // Contiguous source slices that cover both halves. left = [0, kL), right = [kR, n);
   // kR <= kL always, so the slices overlap only across the shared/dormant band, and every
@@ -196,6 +212,10 @@ export function splitPlayOrderClip(
   // own head trim) so playback resumes exactly where the un-split clip was cut.
   const firstSrcStart = (part: PlayOrderSplitPart): number | null => {
     const half = keptSegments(part.transcript ?? [], new Set(part.deletedWordIdx ?? []), fps, 0, {
+      // If a half becomes chronological again, its first sample is
+      // addressed from the file origin, not from its first remaining word.
+      preserveEdges: true,
+      orderBounds: fullOpts.orderBounds,
       maxGapFrames: part.silenceFrames,
       gapCapsMs: part.gapCapsMs,
       playOrder: part.transcriptPlayOrder,
@@ -206,10 +226,37 @@ export function splitPlayOrderClip(
   const trimTo = (desiredSrc: number, firstSrc: number | null): number =>
     firstSrc === null ? 0 : Math.max(0, desiredSrc - firstSrc);
 
+  let leftSrcInFrame = trimTo(srcAt(w0), firstSrcStart(left));
+  let rightSrcInFrame = trimTo(cutSource, firstSrcStart(right));
+  if (rate !== 1 || fullOpts.orderBounds) {
+    const record = (half: PlayOrderSplitPart, at: number, start: number, length: number, frames: number, phase: number) => {
+      const complex = !!half.transcriptPlayOrder;
+      // The two halves may own disjoint ranges in the file. Keep the exact
+      // ranges across clear-edits, otherwise both halves restore the parent.
+      const ranges = complex ? segs.flatMap((s) => {
+        const from = s.srcStartFrame + Math.max(0, start - s.fromFrame);
+        const to = Math.min(s.srcEndFrame, s.srcStartFrame + start + length - s.fromFrame);
+        return to > from + 1e-7 ? [{ from, to }] : [];
+      }).sort((a, b) => a.from - b.from) : undefined;
+      if (complex) at = 0;
+      half.agentVoiceBounds = {
+        fps, src: clip.src, at, stop: at + frames * rate, projectedEnd: at + length,
+        from: complex ? fullOpts.orderBounds?.from ?? 0 : at,
+        to: complex ? fullOpts.orderBounds?.to ?? msToFrame(words.at(-1)!.end, fps) : at + length,
+        complex, split: { length, frames, phase, ranges },
+      };
+      return at;
+    };
+    const leftLength = p - w0;
+    const phase = window.phase ?? 0;
+    leftSrcInFrame = record(left, leftSrcInFrame, w0, leftLength, cutFrames, phase);
+    rightSrcInFrame = record(right, rightSrcInFrame, p, window.durFrames - leftLength, clip.durationInFrames - cutFrames,
+      phase + leftLength - cutFrames * rate);
+  }
   return {
     left,
     right,
-    leftSrcInFrame: trimTo(srcAt(w0), firstSrcStart(left)),
-    rightSrcInFrame: trimTo(srcAt(p), firstSrcStart(right)),
+    leftSrcInFrame,
+    rightSrcInFrame,
   };
 }

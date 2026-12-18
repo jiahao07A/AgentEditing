@@ -119,6 +119,7 @@ export function retimedClipTimes(
   durationFrames: number,
   rate: number,
   fps: number,
+  sourceEndFrame?: number,
 ): RetimedClipTimes {
   const speed = toRatio(rate);
   const inPoint = toRatio(inFrame);
@@ -128,7 +129,7 @@ export function retimedClipTimes(
     start: mediaTime(start, adjustedIn, fps),
     origin: mediaStartTime(start),
     endTime: mediaTime(start, add(adjustedIn, duration), fps),
-    endValue: mediaTime(start, add(inPoint, multiply(duration, speed)), fps),
+    endValue: mediaTime(start, sourceEndFrame == null ? add(inPoint, multiply(duration, speed)) : toRatio(sourceEndFrame), fps),
   };
 }
 

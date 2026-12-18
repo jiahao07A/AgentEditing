@@ -96,7 +96,7 @@ async function settingsChild(input: string): Promise<void> {
     await relocation.cancelStorageRelocation(f.home);
   }
   // Older records may contain untranslated diagnostics; never return them.
-  await fs.writeFile(join(f.home, '.openchatcut', 'pending-relocation.json'), JSON.stringify({
+  await fs.writeFile(join(f.home, '.agentediting', 'pending-relocation.json'), JSON.stringify({
     ...f.plan, state: 'failed', error: '旧错误文案',
   }));
   const legacy = await post({ LLM_MODEL: 'saved-model' });
@@ -187,7 +187,7 @@ async function verify(): Promise<void> {
       '{"version":1,"dataDir":"relative"}', '{"version":2,"dataDir":null}',
     ]) {
       const f = await fixture(`invalid-pointer-${state}-${randomUUID()}`);
-      const pending = join(f.home, '.openchatcut', 'pending-relocation.json');
+      const pending = join(f.home, '.agentediting', 'pending-relocation.json');
       const record = { ...f.plan, state, previousMediaLines: ['MEDIA_DIR=before'] };
       await fs.writeFile(pending, JSON.stringify(record));
       await fs.writeFile(dataDirPointerPath(f.home), pointer);
@@ -201,7 +201,7 @@ async function verify(): Promise<void> {
     }
     {
       const f = await fixture('committing-record-guards');
-      const pending = join(f.home, '.openchatcut', 'pending-relocation.json');
+      const pending = join(f.home, '.agentediting', 'pending-relocation.json');
       const record = { ...f.plan, state: 'committing', previousMediaLines: ['MEDIA_DIR=before'] };
       const saved = JSON.stringify(record), config = await fs.readFile(f.config, 'utf8');
       await fs.writeFile(pending, saved);
@@ -222,7 +222,7 @@ async function verify(): Promise<void> {
     }
     {
       const f = await fixture('crlf-recovery');
-      const pending = join(f.home, '.openchatcut', 'pending-relocation.json');
+      const pending = join(f.home, '.agentediting', 'pending-relocation.json');
       const record = { ...f.plan, state: 'committing', previousMediaLines: ['  MEDIA_DIR=before'] };
       await fs.writeFile(pending, JSON.stringify(record));
       await fs.writeFile(f.config, '# comment\r\n\r\nUNRELATED_SETTING=after\r\nMEDIA_DIR=changed\r\n');
@@ -391,7 +391,7 @@ async function verify(): Promise<void> {
       await assert.rejects(relocation.queueStorageRelocation(f.plan, f.home), /同一目标/);
       assert.equal(await relocation.readPendingRelocation(f.home), null);
       // A job queued by an older build must be checked again before any copy.
-      await fs.writeFile(join(f.home, '.openchatcut', 'pending-relocation.json'), JSON.stringify(f.plan));
+      await fs.writeFile(join(f.home, '.agentediting', 'pending-relocation.json'), JSON.stringify(f.plan));
       await assert.rejects(relocation.runPendingStorageRelocation(f.config, f.home), /同一目标/);
       assert.equal(existsSync(f.plan.destination), false, 'duplicate destinations rejected before writes');
       assert.equal(await fs.readFile(join(f.plan.source, name), 'utf8'), 'original-project');
@@ -477,7 +477,7 @@ async function verify(): Promise<void> {
       await assert.rejects(relocation.previewStorageRelocation(f.plan), /实体与引用名称冲突/);
       await assert.rejects(relocation.queueStorageRelocation(f.plan, f.home), /实体与引用名称冲突/);
       assert.equal(await relocation.readPendingRelocation(f.home), null);
-      await fs.writeFile(join(f.home, '.openchatcut', 'pending-relocation.json'), JSON.stringify(f.plan));
+      await fs.writeFile(join(f.home, '.agentediting', 'pending-relocation.json'), JSON.stringify(f.plan));
       await assert.rejects(relocation.runPendingStorageRelocation(f.config, f.home), /实体与引用名称冲突/);
       assert.equal(existsSync(f.plan.destination), false);
       assert.equal(existsSync(f.plan.destinationMedia), false, 'logical name conflict rejected before copy');
@@ -488,6 +488,69 @@ async function verify(): Promise<void> {
       assert.equal((await relocation.readPendingRelocation(f.home))?.state, 'failed');
     }
     console.log('storage-relocation-recovery.verify: physical/reference name conflicts rejected in both root orders');
+
+    // An unrelated destination can already hold the *other* representation of
+    // an incoming media URL. Check at preview and again after restart.
+    for (const incomingReference of [true, false]) {
+      const f = await fixture(`occupied-media-name-${incomingReference}`);
+      const name = 'camera.mov';
+      const external = join(f.root, 'camera-original.mov');
+      const reference = JSON.stringify({ version: 1, sourcePath: external });
+      const manifest = join('.references', `${name}.json`);
+      await fs.writeFile(external, 'original-camera');
+      await fs.mkdir(join(f.plan.sourceMedia, '.references'));
+      const source = join(f.plan.sourceMedia, incomingReference ? manifest : name);
+      await fs.writeFile(source, incomingReference ? reference : 'incoming-camera');
+      await relocation.queueStorageRelocation(f.plan, f.home);
+      await fs.mkdir(join(f.plan.destinationMedia, '.references'), { recursive: true });
+      const occupied = join(f.plan.destinationMedia, incomingReference ? name : manifest);
+      const existing = incomingReference ? 'other-camera' : reference;
+      await fs.writeFile(occupied, existing);
+      await assert.rejects(relocation.previewStorageRelocation(f.plan), /实体与引用名称冲突/);
+      await assert.rejects(relocation.runPendingStorageRelocation(f.config, f.home), /实体与引用名称冲突/);
+      assert.equal(readDataDirPointer(f.home), f.plan.source);
+      assert.equal(await fs.readFile(occupied, 'utf8'), existing);
+      assert.equal(await fs.readFile(external, 'utf8'), 'original-camera');
+      assert.equal(existsSync(join(f.plan.destinationMedia, incomingReference ? manifest : name)), false);
+    }
+
+    // Re-enumeration at restart must not turn a missing library into a
+    // successful empty move. An optional root that was never present is fine.
+    for (const missing of ['database', 'media'] as const) {
+      const f = await fixture(`source-unavailable-${missing}`);
+      const sourceDb = join(f.plan.source, DATABASE);
+      const db = new DatabaseSync(sourceDb);
+      db.exec('CREATE TABLE kv(v TEXT)');
+      db.close();
+      await fs.writeFile(join(f.plan.sourceMedia, 'voice.wav'), 'voice');
+      f.plan.sourceMediaRoots = [f.plan.sourceMedia, join(f.root, 'unused-fallback')];
+      const originalConfig = await fs.readFile(f.config, 'utf8');
+      await relocation.queueStorageRelocation(f.plan, f.home);
+      const removed = missing === 'database' ? sourceDb : f.plan.sourceMedia;
+      await fs.rename(removed, `${removed}-offline`);
+      await assert.rejects(relocation.runPendingStorageRelocation(f.config, f.home), /迁移源不可用/);
+      assert.equal(readDataDirPointer(f.home), f.plan.source);
+      assert.equal(await fs.readFile(f.config, 'utf8'), originalConfig);
+      assert.equal(existsSync(f.plan.destination), false);
+      assert.equal(existsSync(f.plan.destinationMedia), false);
+      const pending = await relocation.readPendingRelocation(f.home);
+      assert.equal(pending?.state, 'queued');
+      assert.equal(pending?.error, 'STORAGE_RELOCATION_RECOVERY_REQUIRED');
+      await fs.rename(`${removed}-offline`, removed);
+      assert.equal(await relocation.runPendingStorageRelocation(f.config, f.home), true);
+      assert.equal(readDataDirPointer(f.home), f.plan.destination);
+      assert.equal(await fs.readFile(join(f.plan.destinationMedia, 'voice.wav'), 'utf8'), 'voice');
+      assert.equal(await relocation.readPendingRelocation(f.home), null);
+    }
+    {
+      const f = await fixture('source-unavailable-cancel');
+      await relocation.queueStorageRelocation(f.plan, f.home);
+      await fs.rename(f.plan.source, `${f.plan.source}-offline`);
+      await assert.rejects(relocation.runPendingStorageRelocation(f.config, f.home), /迁移源不可用/);
+      await relocation.cancelStorageRelocation(f.home);
+      assert.equal(await relocation.readPendingRelocation(f.home), null);
+      assert.equal(readDataDirPointer(f.home), f.plan.source);
+    }
 
     // Introduce the conflict after the existence check, at the atomic publish.
     {

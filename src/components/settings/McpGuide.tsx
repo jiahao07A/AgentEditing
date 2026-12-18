@@ -2,6 +2,7 @@
 // Most clients connect through the one-click server-side writer; clients that keep
 // custom MCP servers in their own store get a JSON snippet to paste instead.
 import { useEffect, useState, type ReactElement } from 'react';
+import type { EditorBootstrapInfo } from '../../../shared/editor-auth-transport';
 import { editorBootstrapInfo } from '../../agent/editor-credential';
 import { theme, themeAlpha } from '../../theme';
 import { useT } from '../../i18n/locale';
@@ -99,6 +100,7 @@ function ClientMonogram({ letter, ariaLabel }: { letter: string; ariaLabel: stri
 }
 
 function connectErrorMessage(t: ReturnType<typeof useT>, error: string): string {
+  if (error === 'isolated-dev') return t('开发版不会修改全局配置。请刷新编辑器，查看手动连接说明。');
   if (error === 'config-parse-error') return t('目标配置文件不是有效 JSON，为避免覆盖未写入。');
   if (error === 'config-write-error') return t('写入配置文件失败。');
   if (error === 'codex-cli-failed') return t('执行 codex mcp add 失败。');
@@ -216,13 +218,14 @@ const snippetStyle: React.CSSProperties = {
 export function McpGuideDialog({ onClose }: { onClose: () => void }) {
   const t = useT();
   const endpoint = `${window.location.origin}/api/external-mcp/mcp`;
-  const [mcpToken, setMcpToken] = useState<string | null>(null);
+  const [connection, setConnection] = useState<EditorBootstrapInfo | null>(null);
+  const mcpToken = connection?.mcpToken;
   const [tokenError, setTokenError] = useState(false);
   const [connectStatus, setConnectStatus] = useState<Record<string, { message: string; ok: boolean }>>({});
   useEffect(() => {
     let active = true;
     void editorBootstrapInfo().then(
-      (info) => { if (active) setMcpToken(info.mcpToken); },
+      (info) => { if (active) setConnection(info); },
       () => { if (active) setTokenError(true); },
     );
     return () => { active = false; };
@@ -263,7 +266,18 @@ export function McpGuideDialog({ onClose }: { onClose: () => void }) {
           <pre style={endpointStyle}>{endpoint}</pre>
         </div>
 
-        {mcpToken ? (
+        {connection?.isolatedDev ? (
+          <div style={cardStyle}>
+            <span style={{ fontSize: 12, fontWeight: 600 }}>{t('开发版手动连接')}</span>
+            <div style={{ color: theme.textMuted, fontSize: 12, lineHeight: 1.55 }}>
+              {t('在客户端仅供本机使用的项目设置中新增名为 agentediting-dev 的 Streamable HTTP 服务，填写上方端点和下方请求头。保留安装版的 openchatcut 配置，不要改动全局环境变量或将令牌提交到 Git。')}
+            </div>
+            <details style={{ color: theme.textMuted, fontSize: 12 }}>
+              <summary style={{ cursor: 'pointer' }}>{t('显示开发版请求头，含私密令牌')}</summary>
+              <pre style={snippetStyle}>{`Authorization: Bearer ${connection.mcpToken}`}</pre>
+            </details>
+          </div>
+        ) : mcpToken ? (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
             {clientSnippets().map((snippet) => (
               <div key={snippet.name} style={cardStyle}>

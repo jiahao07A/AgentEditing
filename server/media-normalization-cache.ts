@@ -1,8 +1,7 @@
-import { randomUUID } from 'node:crypto';
 import type { BigIntStats } from 'node:fs';
-import { readFile, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { readFile, realpath, stat } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
-import { setTimeout } from 'node:timers/promises';
+import { atomicWriteFile } from './plugins/project-store-durable.ts';
 import { normalizeReason, probeVideo, type ProbeMeta, type NormalizeStreamPlan } from './media-normalization.ts';
 
 export interface NormalizeCachePlan {
@@ -32,7 +31,9 @@ export async function normalizeCacheKey(input: string, plan: NormalizeCachePlan)
   // is not a full content hash, and does not claim byte-for-byte source identity.
   // FAT32/exFAT in particular can miss same-size edits within a timestamp tick.
   return JSON.stringify({
-    version: 3, path, ...fingerprint(info),
+    // v3 forced the first DTS to zero, delaying playback of B-frame video.
+    // Change the encoding plan identity only, not the sidecar file format.
+    version: 4, path, ...fingerprint(info),
     width: plan.targetW, height: plan.targetH, bitrate: plan.targetBitrate,
     fps: plan.targetFps, cfr: plan.convertToCfr, optimize: plan.optimizeOutput,
     streams: plan.streamPlan,
@@ -47,25 +48,7 @@ export async function assertNormalizeSourceUnchanged(input: string, key: string,
 
 export async function writeNormalizeCacheRecord(output: string, key: string): Promise<void> {
   const info = await stat(output, { bigint: true });
-  const destination = recordPath(output);
-  const temporary = `${destination}.${randomUUID()}.tmp`;
-  try {
-    await writeFile(temporary, JSON.stringify({ version: 3, key, ...fingerprint(info) }), { flag: 'wx' });
-    for (let attempt = 0; ; attempt++) {
-      try {
-        await rename(temporary, destination);
-        break;
-      } catch (error) {
-        // Windows readers can briefly prevent replacement of the old sidecar.
-        // Keep the old complete record while retrying; never unlink it first.
-        if (process.platform !== 'win32' || attempt >= 4
-          || !['EPERM', 'EACCES', 'EBUSY'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
-        await setTimeout(10 * (attempt + 1));
-      }
-    }
-  } finally {
-    await unlink(temporary).catch(() => {});
-  }
+  await atomicWriteFile(recordPath(output), JSON.stringify({ version: 3, key, ...fingerprint(info) }));
 }
 
 /** Reuse only complete, compatible output for the same source and processing plan. */

@@ -40,7 +40,7 @@ function boundedNumber(value: unknown, fallback: number, minimum: number, maximu
   return Math.max(minimum, Math.min(maximum, parsed));
 }
 
-function matchingItem<T extends TimelineItem>(items: readonly T[], query: string): T | { error: string } | null {
+export function matchingTranscriptItem<T extends TimelineItem>(items: readonly T[], query: string): T | { error: string } | null {
   const exact = items.filter((item) => item.id === query);
   const matches = exact.length ? exact : items.filter((item) => item.id.startsWith(query));
   if (!matches.length) return null;
@@ -99,7 +99,7 @@ export function execReadTranscript(args: Args, ctx: AgentContext): unknown {
 
   const itemQuery = typeof args.itemId === 'string' ? args.itemId.trim() : '';
   if (itemQuery) {
-    const item = matchingItem(mediaItems, itemQuery);
+    const item = matchingTranscriptItem(mediaItems, itemQuery);
     if (!item) return { error: `no audio/video item matching "${itemQuery}"` };
     if ('error' in item) return item;
     if (!hasOperationalTranscript(item)) return transcriptUnavailable([item], item.id);

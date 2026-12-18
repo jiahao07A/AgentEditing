@@ -1,6 +1,6 @@
 // Custom skills are a global library shared across projects. Persisted data is
 // untrusted and normalized into the same runtime model as bundled skills.
-// Storage: the server mirror (/api/skills → ~/.openchatcut/skills/<slug>/SKILL.md
+// Storage: the server mirror (/api/skills → profile-specific skills/<slug>/SKILL.md
 // + kv) when reachable; IndexedDB falls back when it isn't (static hosting).
 import { parseSkillFrontmatter } from '../agent/skills/skill-frontmatter';
 import type { SkillDefinition } from '../agent/skills/skill-types';
@@ -75,7 +75,11 @@ export async function loadCustomSkills(): Promise<CustomSkill[]> {
         const body = await response.json() as { skills?: unknown[] };
         if (Array.isArray(body.skills)) {
           return body.skills
-            .map(normalizeStoredCustomSkill)
+            .map((entry) => {
+              const skill = normalizeStoredCustomSkill(entry);
+              const path = (entry as { skillDir?: unknown } | null)?.skillDir;
+              return skill && typeof path === 'string' ? { ...skill, skillDir: path } : skill;
+            })
             .filter((skill): skill is CustomSkill => Boolean(skill));
         }
       }
@@ -92,7 +96,10 @@ export async function loadCustomSkills(): Promise<CustomSkill[]> {
 
 export const listCustomSkills = loadCustomSkills;
 
-export async function saveCustomSkill(skill: CustomSkill): Promise<CustomSkill> {
+export async function saveCustomSkill(input: CustomSkill): Promise<CustomSkill> {
+  // The live profile supplies the display path. Do not persist it in the library.
+  const skill = { ...input };
+  delete skill.skillDir;
   const current = await readAll();
   const existing = current.some((saved) => saved.id === skill.id);
   const next = existing
@@ -103,13 +110,21 @@ export async function saveCustomSkill(skill: CustomSkill): Promise<CustomSkill> 
   } catch {
     // Persistence failure keeps the in-session result usable.
   }
-  // Best-effort mirror to ~/.openchatcut/skills/<slug>/SKILL.md.
+  // Wait for the mirror before callers refresh the server-backed skill list.
   if (canReachServer()) {
-    fetch(SKILLS_API, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ skill }),
-    }).catch(() => undefined);
+    try {
+      const response = await fetch(SKILLS_API, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ skill }),
+      });
+      if (response.ok) {
+        const result = await response.json() as { installedAt?: unknown };
+        if (typeof result.installedAt === 'string') return { ...skill, skillDir: result.installedAt };
+      }
+    } catch {
+      // The local skill remains usable if the server mirror is unavailable.
+    }
   }
   return skill;
 }
@@ -125,6 +140,6 @@ export async function deleteCustomSkill(id: string): Promise<void> {
   }
   // The server mirror is keyed by slug (directory name), not the id UUID.
   if (canReachServer()) {
-    fetch(`${SKILLS_API}/${encodeURIComponent(slug ?? id)}`, { method: 'DELETE' }).catch(() => undefined);
+    await fetch(`${SKILLS_API}/${encodeURIComponent(slug ?? id)}`, { method: 'DELETE' }).catch(() => undefined);
   }
 }

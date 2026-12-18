@@ -2,7 +2,7 @@ import type { Plugin } from 'vite';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, readdir, rename, stat, unlink, utimes, writeFile } from 'node:fs/promises';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { extname, join } from 'node:path';
 import { isSafeUploadName, resolveUploadFile, serveDiskFile, uploadDir, uploadReadDirs } from '../media-dir.ts';
 import { derivativeQueue, type DerivativeWork } from '../derivative-queue.ts';
@@ -38,10 +38,14 @@ function previewDir(root = uploadDir()): string {
   return join(root, '.preview');
 }
 
-export interface PreviewSourceFingerprint { size: number; mtimeMs: number }
+export interface PreviewSourceFingerprint { size: number; mtimeMs: number; sourceRevision?: string }
 
 export function previewFingerprint(source: PreviewSourceFingerprint): string {
-  return `${PREVIEW_TRANSFORM_VERSION}-${Math.max(0, Math.floor(source.size))}-${Math.max(0, Math.floor(source.mtimeMs * 1000))}`;
+  // Keep legacy cache paths stable. Never use the raw revision as a filename.
+  const version = source.sourceRevision
+    ? '-' + createHash('sha256').update(source.sourceRevision).digest('hex').slice(0, 20)
+    : '';
+  return `${PREVIEW_TRANSFORM_VERSION}-${Math.max(0, Math.floor(source.size))}-${Math.max(0, Math.floor(source.mtimeMs * 1000))}${version}`;
 }
 
 export function previewCachePath(
@@ -152,7 +156,8 @@ async function resolveReq(req: IncomingMessage, res: ServerResponse) {
   const file = resolveUploadFile(name);
   if (!file || !existsSync(file)) { sendJson(res, 404, { error: 'media not found' }); return null; }
   const source = await stat(file);
-  return { name, file, source: { size: source.size, mtimeMs: source.mtimeMs } };
+  const sourceRevision = url.searchParams.get('sourceRevision') || undefined;
+  return { name, file, source: { size: source.size, mtimeMs: source.mtimeMs, sourceRevision } };
 }
 
 async function runDerivative<T>(

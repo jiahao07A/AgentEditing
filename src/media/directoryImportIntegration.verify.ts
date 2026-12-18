@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import { createDirectoryScanner, hasImportableDrop } from './importScan';
 
 const [controller, library, panel, converter, fileImport, dictionary] = await Promise.all([
   readFile(new URL('../editor/useEditorController.tsx', import.meta.url), 'utf8'),
@@ -28,11 +29,49 @@ assert.match(
 );
 assert.doesNotMatch(panel, /useDirectoryImport\(/, 'media-tab unmount must not own or stop the watch');
 assert.match(panel, /directoryImport: UseDirectoryImportState/, 'media pool consumes watch controls as state');
-assert.match(
-  fileImport,
-  /if \(!hasDirectoryEntries\(transfer\)\)[\s\S]*?importFiles\(transfer\.files, folderId\)/,
-  'flat DataTransfer.files must bypass recursive collection and keep the established importer',
-);
+assert.match(fileImport, /hasImportableDrop\(transfer\)[\s\S]*?showImport\(parent, transfer\)/,
+  'direct drops must go through the same picker and transfer policy as folders');
+assert.doesNotMatch(fileImport, /collectDroppedFiles|pickMediaFolder/, 'legacy bounded scans must not bypass the dialog');
+const flat = Array.from({ length: 401 }, (_, i) => new File(['x'], `clip-${i}.mp4`));
+const item = { kind: 'file', getAsFile: () => flat[0] };
+const direct = { files: flat } as unknown as DataTransfer;
+const onlyItem = { files: [], items: [item] } as unknown as DataTransfer;
+assert.equal(hasImportableDrop(direct), true);
+assert.equal(hasImportableDrop(onlyItem), true);
+assert.equal(hasImportableDrop({ files: [], items: [] } as unknown as DataTransfer), false);
+const received: File[] = [];
+const scan = createDirectoryScanner({
+  concurrency: () => 32, onSkip() {},
+  enabled: () => true, distinctRoot: name => name, problems: [], status() {}, onScanning() {},
+  add(file, path) { assert.deepEqual(path, []); received.push(file); },
+});
+await scan.collect(direct);
+await scan.collect(onlyItem);
+assert.deepEqual(received.map((f) => f.name), [...flat, flat[0]!].map((f) => f.name));
+scan.close();
+
+// Closing a pending batch must not publish its reads or start the queued drop.
+const completions: Array<() => void> = [];
+let notifyFull!: () => void;
+const full = new Promise<void>(resolve => { notifyFull = resolve; });
+const late: string[] = [];
+const cancellable = createDirectoryScanner({
+  enabled: () => true, concurrency: () => 4, onSkip() {}, distinctRoot: name => name,
+  problems: [], status() {}, onScanning() {}, add(file) { late.push(file.name); },
+});
+const scanning = cancellable.scan([], flat.slice(0, 20).map(file => ({
+  name: file.name, isFile: true, file(ok: (file: File) => void) {
+    completions.push(() => ok(file));
+    if (completions.length === 4) notifyFull();
+  },
+} as unknown as FileSystemFileEntry)));
+await full;
+await cancellable.scan(flat);
+cancellable.close();
+completions.forEach(complete => complete());
+await scanning;
+assert.equal(completions.length, 4);
+assert.deepEqual(late, []);
 assert.doesNotMatch(
   converter,
   /normalizeUploadedVideo|fetch\(/,

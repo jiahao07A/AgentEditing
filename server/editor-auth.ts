@@ -4,7 +4,7 @@ import { TLSSocket } from 'node:tls';
 import type { EditorBootstrapInfo } from '../shared/editor-auth-transport.ts';
 import { isLoopbackAddress } from './loopback-address.ts';
 import { loadOrCreateMcpToken } from './mcp-token.ts';
-import { runtimeProfile } from './runtime-profile.ts';
+import { isIsolatedDevProfile, runtimeProfile } from './runtime-profile.ts';
 
 export const EDITOR_BOOTSTRAP_HEADER = 'x-openchatcut-editor-bootstrap';
 
@@ -103,5 +103,8 @@ export function editorCredentialAuthorized(req: IncomingMessage, requireOrigin: 
 }
 
 export function editorBootstrapPayload(): EditorBootstrapInfo {
-  return { mcpToken: externalMcpToken() };
+  return {
+    mcpToken: externalMcpToken(),
+    ...(isIsolatedDevProfile() ? { isolatedDev: true } : {}),
+  };
 }

@@ -1,15 +1,18 @@
+import { TRANSCRIPT_TOOL_NAMES } from './schemas/transcript-tools';
 export { TRANSCRIPT_TOOL_SCHEMAS, TRANSCRIPT_TOOL_NAMES } from './schemas/transcript-tools';
 import type { AgentContext } from '../context';
 import { defaultTrackId, resolveTrackId, trackAlias, type TimelineItem, type TrackId } from '../../editor/types';
 import { transcribePath, TranscriptionError } from '../../transcript/provider';
 import { hasOperationalTranscript, isTranscriptionProviderId } from '../../transcript/types';
-import { fillerIndices } from '../../transcript/edit';
+import { fillerIndices, projectedClipWords } from '../../transcript/edit';
+import type { TranscriptWord } from '../../transcript/types';
+import { transcriptSourceIn } from '../../editor/voiceEdits';
 import { translateLines } from '../../captions/translate';
 import { createVariant, findVariantByLang, upsertVariant } from '../../transcript/variants';
 import { buildSilenceGapCaps, parseCleanOnly, parseSilenceRule, type SilenceRule } from '../../transcript/clean';
 import type { Action } from '../../editor/reduce';
-import { execFindTranscript, findPhrase, normalize } from './transcript-find';
-import { execReadTranscript } from './transcript-read';
+import { execFindTranscript, findPhrase, normalize, phraseMatches } from './transcript-find';
+import { execReadTranscript, matchingTranscriptItem } from './transcript-read';
 import { execSearchMedia } from './media-search';
 
 type Args = Record<string, unknown>;
@@ -21,15 +24,6 @@ type Args = Record<string, unknown>;
 function trackClip(ctx: AgentContext, track: TrackId, needTranscript: boolean): TimelineItem | null {
   return ctx.getState().items.find((it) =>
     (it.kind === 'audio' || it.kind === 'video') && it.track === track && it.src && (!needTranscript || hasOperationalTranscript(it))) ?? null;
-}
-
-function resolveClip(ctx: AgentContext, track: TrackId, itemId: unknown, needTranscript: boolean): TimelineItem | null {
-  const items = ctx.getState().items;
-  if (typeof itemId === 'string' && itemId.trim()) {
-    const q = itemId.trim();
-    return items.find((x) => x.id === q || x.id.startsWith(q)) ?? null;
-  }
-  return trackClip(ctx, track, needTranscript);
 }
 
 interface ListedGap {
@@ -100,13 +94,41 @@ function resolveAfterWordIndex(
   return { error: 'provide afterWordIndex, gapIndex, or afterText to locate the gap' };
 }
 
+function lockedTrack(ctx: AgentContext, track: TrackId): { error: string } | undefined {
+  const state = ctx.getState();
+  return state.tracks?.[track]?.locked ? { error: `track ${trackAlias(state, track)} is locked` } : undefined;
+}
+
+// Draft commands update immediately. Live commands update the context on the next render.
+async function confirmEdit(ctx: AgentContext, timeline: string, item: TimelineItem, accepted: (next: TimelineItem) => boolean) {
+  for (let attempt = 0; attempt <= 50; attempt++) {
+    if (ctx.getDoc().activeTimelineId !== timeline) break;
+    const next = ctx.getState().items.find(candidate => candidate.id === item.id);
+    if (!next || next.src !== item.src) break;
+    if (accepted(next)) return;
+    if (attempt < 50) await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  throw Error('Edit not confirmed. Re-read the project before retrying.');
+}
+
+async function applyTranscript(ctx: AgentContext, timeline: string, item: TimelineItem, words: TranscriptWord[]) {
+  const state = ctx.getState();
+  if (ctx.getDoc().activeTimelineId !== timeline || state.items.find(it => it.id === item.id) !== item ||
+      state.tracks?.[item.track]?.locked || transcriptSourceIn(item, state.fps) === null) {
+    throw Error('Clip changed, locked or cannot preserve its edited source window');
+  }
+  ctx.commands.setItemTranscript(item.id, words);
+  await confirmEdit(ctx, timeline, item, next => next.transcript !== item.transcript &&
+    next.transcript?.length === words.length && words.every((w, i) => w.text === next.transcript?.[i]?.text));
+}
+
 // manage_transcript: fix / clear_edits / retry_transcription / translation_*.
 // fix and translation_* keep word timing and clip length; clear_edits restores
 // the full transcript duration; only word .text / .speaker or a VARIANT change
 // for the non-retimes paths.
-async function manageTranscript(args: Args, ctx: AgentContext, track: TrackId, alias: string): Promise<unknown> {
+async function manageTranscript(args: Args, ctx: AgentContext, track: TrackId, alias: string, target: TimelineItem | null): Promise<unknown> {
   const action = String(args.action ?? '');
-  const it = resolveClip(ctx, track, args.itemId, action !== 'retry_transcription');
+  const it = target ?? trackClip(ctx, track, action !== 'retry_transcription');
   if (!it) {
     return {
       error: args.itemId
@@ -117,8 +139,14 @@ async function manageTranscript(args: Args, ctx: AgentContext, track: TrackId, a
     };
   }
 
+  const locked = lockedTrack(ctx, it.track);
+  if (locked && !['translation_list', 'translation_read', 'translation_ensure'].includes(action)) return locked;
+  if (it.kind !== 'audio' && ['clear_edits', 'set_play_order'].includes(action)) return { error: 'Audio clips only' };
+
   // retry_transcription: force a fresh ASR run (the only action that doesn't need an existing transcript).
   if (action === 'retry_transcription') {
+    const timeline = ctx.getDoc().activeTimelineId;
+    if (transcriptSourceIn(it, ctx.getState().fps) === null) return { error: 'Cannot replace a discontinuous edit without changing playback' };
     if (!it.src) return { error: `item ${it.id} has no media to transcribe` };
     // Honor the same provider override transcribe_track accepts. Without it a
     // retry always fell back to the default provider, so on a setup configured
@@ -138,7 +166,7 @@ async function manageTranscript(args: Args, ctx: AgentContext, track: TrackId, a
         {},
         provider,
       );
-      ctx.commands.setItemTranscript(it.id, r.words);
+      await applyTranscript(ctx, timeline, it, r.words);
       return { ok: true, action, itemId: it.id, words: r.words.length, text: r.text.slice(0, 200), retried: true };
     } catch (e) {
       return { error: `transcription failed: ${e instanceof Error ? e.message : String(e)}` };
@@ -154,6 +182,10 @@ async function manageTranscript(args: Args, ctx: AgentContext, track: TrackId, a
     const hadPlayOrder = Array.isArray(it.transcriptPlayOrder) && it.transcriptPlayOrder.length > 0;
     ctx.commands.clearEdits(it.id);
     const after = ctx.getState().items.find((x) => x.id === it.id);
+    if (!after || after.deletedWordIdx?.length || after.transcriptPlayOrder?.length ||
+        after.silenceFrames !== undefined || Object.keys(after.gapCapsMs ?? {}).length) {
+      return { error: 'Transcript restore was blocked. Check locked linked tracks and timeline overlaps.', itemId: it.id };
+    }
     return {
       ok: true,
       action,
@@ -248,6 +280,7 @@ async function manageTranscript(args: Args, ctx: AgentContext, track: TrackId, a
     if (existing && action === 'translation_ensure') {
       return { ok: true, action, itemId: it.id, variantId: existing.id, lang: existing.lang, words: existing.words.length, reused: true };
     }
+    if (locked) return locked;
     try {
       // Each variant word is keyed by source index i; timing always comes from resolveVariantText.
       const texts = await translateLines(it.transcript.map((w) => w.text), lang);
@@ -265,14 +298,37 @@ async function manageTranscript(args: Args, ctx: AgentContext, track: TrackId, a
 
 // Execute a transcript/caption tool. Returns undefined if `name` isn't one of ours.
 export async function execTranscriptTool(name: string, args: Args, ctx: AgentContext): Promise<unknown | undefined> {
+  if (!TRANSCRIPT_TOOL_NAMES.has(name)) return undefined;
   if (name === 'read_transcript') return execReadTranscript(args, ctx);
   if (name === 'search_media') return execSearchMedia(args, ctx);
+  if (name === 'find_transcript') return execFindTranscript(args, ctx);
   const state = ctx.getState();
-  const track = resolveTrackId(state, args.track ?? 'A1') ?? defaultTrackId(state, 'audio');
+  let target: TimelineItem | null = null;
+  if (name === 'transcribe_track' && args.itemId != null) return { error: 'transcribe_track operates on an entire track' };
+  if (['clean_script', 'edit_gap', 'manage_transcript', 'delete_text'].includes(name) && args.itemId != null) {
+    const id = typeof args.itemId === 'string' ? args.itemId.trim() : '';
+    if (!id) return { error: 'itemId must be a non-empty clip id' };
+    const match = matchingTranscriptItem(state.items.filter((it) => it.kind === 'audio' || it.kind === 'video'), id);
+    if (!match) return { error: `no audio/video item matching "${id}"` };
+    if ('error' in match) return match;
+    target = match;
+    if (args.track != null && resolveTrackId(state, args.track) !== target.track) {
+      return lockedTrack(ctx, target.track) ?? { error: 'track and itemId refer to different tracks' };
+    }
+  }
+  const track = target?.track ?? (args.track == null ? defaultTrackId(state, 'audio') : resolveTrackId(state, args.track));
+  if (!track && args.track != null) return { error: `no track "${String(args.track)}"` };
   if (!track) return { error: 'no track available; create one with edit_track first' };
   const alias = trackAlias(state, track);
+  if (!target && (name === 'manage_transcript' || name === 'edit_gap') &&
+      state.items.filter(it => it.track === track && it.src && (it.kind === 'video' || it.kind === 'audio') &&
+        (args.action === 'retry_transcription' || hasOperationalTranscript(it))).length > 1) {
+    return { error: 'Multiple matching clips. Specify itemId.' };
+  }
   switch (name) {
     case 'transcribe_track': {
+      const locked = lockedTrack(ctx, track);
+      if (locked) return locked;
       const provider = args.provider === undefined
         ? undefined
         : isTranscriptionProviderId(args.provider) ? args.provider : undefined;
@@ -284,6 +340,7 @@ export async function execTranscriptTool(name: string, args: Args, ctx: AgentCon
         .filter((it) => (it.kind === 'audio' || it.kind === 'video') && it.track === track && it.src)
         .sort((a, b) => a.startFrame - b.startFrame);
       if (!clips.length) return { error: `no audio/video clip on ${alias}` };
+      const timeline = ctx.getDoc().activeTimelineId;
       const results: { itemId: string; words: number; text: string; skipped?: boolean; skippedReason?: string }[] = [];
       try {
         for (const it of clips) {
@@ -293,7 +350,7 @@ export async function execTranscriptTool(name: string, args: Args, ctx: AgentCon
           }
           try {
             const r = await transcribePath(it.src!, (note) => { if (note) ctx.onToolProgress?.(note); }, {}, provider);
-            ctx.commands.setItemTranscript(it.id, r.words);
+            await applyTranscript(ctx, timeline, it, r.words);
             results.push({ itemId: it.id, words: r.words.length, text: r.text.slice(0, 200) });
           } catch (transcribeError) {
             // Clips without an audio track are not transcription failures —
@@ -311,17 +368,14 @@ export async function execTranscriptTool(name: string, args: Args, ctx: AgentCon
         return { error: `transcription failed: ${base}`, partial: results };
       }
     }
-    case 'find_transcript':
-      // Parameter surface (asset/fuzzy/includeWordTimestamps/limit) + full project search: transcript-find.ts.
-      return execFindTranscript(args, ctx);
     case 'clean_script': {
       // Whole-track batch: clean every
       // transcribed clip on the track, not just the first. itemId narrows to one clip.
-      const targetId = typeof args.itemId === 'string' ? args.itemId : '';
-      const clips = targetId
-        ? state.items.filter((x) => (x.id === targetId || x.id.startsWith(targetId)) && hasOperationalTranscript(x))
-        : state.items.filter((x) => x.track === track && hasOperationalTranscript(x));
-      if (!clips.length) return { error: targetId ? `no transcribed item ${targetId}` : `no transcript on ${alias}; call transcribe_track first` };
+      const locked = lockedTrack(ctx, track);
+      if (locked) return locked;
+      const clips = (target ? [target] : state.items.filter((item) => item.track === track)).filter(hasOperationalTranscript);
+      if (clips.some(it => it.kind !== 'audio')) return { error: 'clean_script only edits audio clips' };
+      if (!clips.length) return { error: target ? `no transcribed item ${target.id}` : `no transcript on ${alias}; call transcribe_track first` };
       const fps = state.fps;
       const usesTypedArgs = args.only != null || args.silence != null || args.longSilence != null;
       let selection: { fillers: boolean; silence: boolean };
@@ -386,7 +440,7 @@ export async function execTranscriptTool(name: string, args: Args, ctx: AgentCon
     }
     case 'edit_gap': {
       const action = String(args.action ?? '');
-      const it = resolveClip(ctx, track, args.itemId, true);
+      const it = target ?? trackClip(ctx, track, true);
       if (!hasOperationalTranscript(it)) {
         return { error: args.itemId ? `no transcribed item ${String(args.itemId)}` : `no transcript on ${alias}; call transcribe_track first` };
       }
@@ -405,6 +459,9 @@ export async function execTranscriptTool(name: string, args: Args, ctx: AgentCon
         };
       }
 
+      const locked = lockedTrack(ctx, it.track);
+      if (locked) return locked;
+      if (it.kind !== 'audio') return { error: 'edit_gap only edits audio clips' };
       const loc = resolveAfterWordIndex(it, args, gaps);
       if ('error' in loc) return loc;
       const afterWordIndex = loc.afterWordIndex;
@@ -456,17 +513,35 @@ export async function execTranscriptTool(name: string, args: Args, ctx: AgentCon
       return { error: `unknown edit_gap action "${action}" (use list|delete|cap|restore)` };
     }
     case 'delete_text': {
-      const it = trackClip(ctx, track, true);
-      if (!hasOperationalTranscript(it)) return { error: `no current transcript on ${alias}; call transcribe_track first` };
-      const m = findPhrase(it.transcript, String(args.query ?? ''));
-      if (!m) return { deleted: false, query: args.query, note: 'phrase not found' };
-      const idxs = Array.from({ length: m.count }, (_, k) => m.start + k);
-      const text = it.transcript.slice(m.start, m.start + m.count).map((w) => w.text).join(' ');
-      ctx.commands.deleteWords(it.id, idxs);
-      return { ok: true, itemId: it.id, deletedWords: m.count, text };
+      const locked = lockedTrack(ctx, track);
+      if (locked) return locked;
+      const query = String(args.query ?? '').trim();
+      if (!normalize(query)) return { error: 'Specify a spoken phrase' };
+      let hit: { item: TimelineItem; indices: number[]; text: string } | undefined;
+      let partial = false;
+      for (const item of target ? [target] : state.items) {
+        if (item.track !== track || !hasOperationalTranscript(item)) continue;
+        const { words, indices } = projectedClipWords(item, state.fps);
+        for (const match of phraseMatches(words, query)) {
+          if (!match.complete) { partial = true; continue; }
+          if (item.kind !== 'audio') return { error: 'delete_text only edits audio clips' };
+          if (hit) return { error: 'Multiple matches. Specify a longer phrase or itemId.' };
+          const ids = indices.slice(match.start, match.start + match.count);
+          hit = { item, indices: ids, text: ids.map(i => item.transcript[i]!.text).join(' ') };
+        }
+      }
+      if (!hit && partial) return { error: 'Only complete words may be removed' };
+      if (!hit) return { deleted: false, query, note: 'phrase not found' };
+      const { item, indices, text } = hit;
+      const timeline = ctx.getDoc().activeTimelineId;
+      ctx.commands.deleteWords(item.id, indices);
+      try {
+        await confirmEdit(ctx, timeline, item, next => indices.every(idx => next.deletedWordIdx?.includes(idx)));
+      } catch (err) { return { error: (err as Error).message }; }
+      return { ok: true, itemId: item.id, deletedWords: indices.length, text };
     }
     case 'manage_transcript':
-      return manageTranscript(args, ctx, track, alias);
+      return manageTranscript(args, ctx, track, alias, target);
     default:
       return undefined;
   }

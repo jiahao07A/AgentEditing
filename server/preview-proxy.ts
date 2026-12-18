@@ -137,7 +137,7 @@ export async function buildPreviewProxy(file: string, output: string, signal: Ab
 interface PreviewHit {
   name: string;
   file: string;
-  source: { size: number; mtimeMs: number };
+  source: { size: number; mtimeMs: number; sourceRevision?: string };
 }
 
 interface PreviewProxyDependencies {
@@ -201,13 +201,15 @@ async function createProxyPayload(
   signal: AbortSignal,
 ): Promise<ProxyPayload> {
   // Each clip asks on every editor load; an unchanged file needs no new ffprobe.
-  const probeKey = `${hit.file}\u0000${hit.source.size}\u0000${hit.source.mtimeMs}`;
+  const probeKey = `${hit.file}\u0000${hit.source.size}\u0000${hit.source.mtimeMs}\u0000${hit.source.sourceRevision ?? ''}`;
   const probe = probeCache.get(probeKey) ?? await probePreviewSource(hit.file, signal);
   probeCache.set(probeKey, probe);
   const source = sourcePayload(src, probe);
   const reason = previewProxyReason(probe, force);
   if (!reason) return { source, proxy: { status: 'not-needed', reason: 'source-compatible' } };
-  const previewSrc = `/api/preview-proxy-file?src=${encodeURIComponent(src)}`;
+  const params = new URLSearchParams({ src });
+  if (hit.source.sourceRevision) params.set('sourceRevision', hit.source.sourceRevision);
+  const previewSrc = `/api/preview-proxy-file?${params}`;
   if (existsSync(proxyPath)) return { source, proxy: { status: 'ready', reason, previewSrc } };
   // `force=1` is the explicit "try again" path: it must discard a memoized
   // failure, otherwise one transient build error pins the clip to the master

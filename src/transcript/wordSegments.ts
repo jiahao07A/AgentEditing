@@ -1,7 +1,7 @@
 import type { KeptSegment } from './edit';
 
 /** Preserve first-match semantics for reordered/overlapping source segments. */
-export function wordSegmentLookup(segments: readonly KeptSegment[]): (start: number, end: number) => KeptSegment | undefined {
+export function wordSegmentLookup(segments: readonly KeptSegment[], allowTouch = true): (start: number, end: number) => KeptSegment | undefined {
   const ordered = segments.every((segment, index) =>
     Number.isFinite(segment.srcStartFrame) && Number.isFinite(segment.srcEndFrame)
     && segment.srcEndFrame >= segment.srcStartFrame
@@ -9,7 +9,9 @@ export function wordSegmentLookup(segments: readonly KeptSegment[]): (start: num
   if (!ordered) {
     // ponytail: unusual overlap/reorder keeps the linear first-match rule; index intervals if profiling justifies it.
     return (start, end) => segments.find((segment) => start >= segment.srcStartFrame && start < segment.srcEndFrame)
-      ?? segments.find((segment) => start <= segment.srcEndFrame && end >= segment.srcStartFrame);
+      ?? segments.find((segment) => allowTouch
+        ? start <= segment.srcEndFrame && end >= segment.srcStartFrame
+        : start < segment.srcEndFrame && end > segment.srcStartFrame);
   }
   const firstEndingAfter = (start: number, inclusive: boolean) => {
     let lo = 0;
@@ -25,6 +27,7 @@ export function wordSegmentLookup(segments: readonly KeptSegment[]): (start: num
   return (start, end) => {
     const covering = firstEndingAfter(start, false);
     if (covering && start >= covering.srcStartFrame) return covering;
+    if (!allowTouch) return covering && end > covering.srcStartFrame ? covering : undefined;
     const overlapping = firstEndingAfter(start, true);
     return overlapping && end >= overlapping.srcStartFrame ? overlapping : undefined;
   };

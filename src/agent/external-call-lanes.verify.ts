@@ -86,7 +86,7 @@ assert.equal(externalCallLane({ id: 'b', name: 'read_project', arguments: {} }),
     async (_id, outcome, value) => { delivered.push({ outcome, value }); },
   );
   await tick();
-  cancellations.cancel('hung-call', 'OpenChatCut tool view_timeline_frames timed out.');
+  cancellations.cancel('hung-call', 'AgentEditing tool view_timeline_frames timed out.');
   await pending;
   assert.equal(delivered.length, 1);
   assert.equal(delivered[0].outcome, 'cancelled');

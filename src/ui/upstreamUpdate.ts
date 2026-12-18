@@ -3,8 +3,8 @@ import type {
   DesktopUpdateState,
 } from '../../shared/desktop-update';
 
-export const UPSTREAM_LATEST_RELEASE_URL = 'https://api.github.com/repos/0xsline/OpenChatCut/releases/latest';
-export const UPSTREAM_RELEASES_URL = 'https://github.com/0xsline/OpenChatCut/releases/latest';
+export const UPSTREAM_LATEST_RELEASE_URL = 'https://api.github.com/repos/jiahao07A/AgentEditing/releases/latest';
+export const UPSTREAM_RELEASES_URL = 'https://github.com/jiahao07A/AgentEditing/releases/latest';
 
 export const CURRENT_APP_VERSION =
   typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.0.0';
@@ -53,7 +53,7 @@ let autoCheckStarted = false;
 let activeController: AbortController | null = null;
 let unsubscribeDesktopUpdates: (() => void) | null = null;
 let desktopStateRevision = 0;
-let desktopUpdateSupported: boolean | null = null;
+let desktopUpdateMode: 'native' | 'web' | 'manual' | null = null;
 
 function parseVersion(version: string): ParsedVersion | null {
   const match = version.trim().match(SEMVER);
@@ -162,7 +162,7 @@ function desktopUpdateApi(): DesktopUpdateApi | null {
 }
 
 function syncDesktopUpdate(update: DesktopUpdateState): void {
-  desktopUpdateSupported = update.phase !== 'unsupported';
+  desktopUpdateMode = update.phase !== 'unsupported' ? 'native' : update.manualOnly ? 'manual' : 'web';
   desktopStateRevision += 1;
   publish(mapDesktopUpdateState(update));
 }
@@ -179,7 +179,7 @@ function ensureDesktopUpdateSubscription(): DesktopUpdateApi | null {
 }
 
 export function hasDesktopUpdateSupport(): boolean {
-  return desktopUpdateApi() !== null && desktopUpdateSupported !== false;
+  return desktopUpdateApi() !== null && (desktopUpdateMode === null || desktopUpdateMode === 'native');
 }
 
 export function subscribeUpstreamUpdate(notify: () => void): () => void {
@@ -205,6 +205,7 @@ export function dismissUpstreamUpdate(): void {
 }
 
 async function requestWebUpdateCheck(source: CheckSource): Promise<void> {
+  if (source === 'auto' && desktopUpdateMode === 'manual') return;
   const sequence = ++requestSequence;
   activeController?.abort();
   const controller = new AbortController();

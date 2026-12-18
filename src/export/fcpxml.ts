@@ -10,6 +10,7 @@ import {
   type TimelineState,
   type TrackId,
 } from '../editor/types';
+import { hasVoiceEdits } from '../transcript/voiceTiming';
 import { itemEditOpts, itemWindow, keptSegments } from '../transcript/edit';
 import { hasOperationalTranscript } from '../transcript/types';
 import { sourceWindowForTimelineRange, timelineFramesToSourceFrames } from '../editor/sourceLimit';
@@ -34,7 +35,7 @@ export function transcriptSegments(
   item: TimelineItem,
   fps: number,
 ): ReturnType<typeof keptSegments> | null {
-  if (item.kind !== 'audio' || !hasOperationalTranscript(item)) return null;
+  if (item.kind !== 'audio' || !hasOperationalTranscript(item) || !hasVoiceEdits(item)) return null;
   return keptSegments(item.transcript, new Set(item.deletedWordIdx ?? []), fps, item.startFrame, {
     ...itemEditOpts(item),
     window: itemWindow(item),
@@ -273,13 +274,13 @@ interface Retime {
  * been round-tripped through Final Cut or Resolve here, so the intended rate
  * is also written as a comment for the integrator to sanity-check.
  */
-function retimeOf(item: TimelineItem, fps: number, start: ExportMediaStart | undefined): Retime | null {
+function retimeOf(item: TimelineItem, fps: number, start: ExportMediaStart | undefined, sourceEndFrame?: number): Retime | null {
   const rate = item.playbackRate ?? 1;
   if (!Number.isFinite(rate) || rate === 1 || rate <= 0) return null;
   const sourceFrames = retimeSourceFrames(item);
   if (!Number.isFinite(sourceFrames) || sourceFrames <= 0) return null;
   // The same floor timelineFramesToSourceFrames applies to playback.
-  const times = retimedClipTimes(start, item.srcInFrame ?? 0, item.durationInFrames, Math.max(0.01, rate), fps);
+  const times = retimedClipTimes(start, item.srcInFrame ?? 0, item.durationInFrames, Math.max(0.01, rate), fps, sourceEndFrame);
   return {
     start: times.start,
     xml: [
@@ -299,6 +300,7 @@ function itemToSpineElement(
   assets: Map<string, PlannedAsset>,
   renderedMotionGraphics: Map<string, RenderedMotionGraphicInfo>,
   backgroundFillActive: boolean,
+  sourceEndFrame?: number,
 ): string {
   const offset = rationalTime(item.startFrame, fps);
   const duration = rationalTime(item.durationInFrames, fps);
@@ -310,13 +312,21 @@ function itemToSpineElement(
     const start = asset?.media.start;
     const tcFormat = timecodeFormatAttr(start);
     const segs = transcriptSegments(item, fps);
+    if (segs && !segs.length && itemWindow(item)?.durFrames === 0) return '';
+    if (segs?.length && (item.playbackRate ?? 1) !== 1) {
+      return segs.map((segment) => itemToSpineElement({
+        ...item, transcript: undefined, startFrame: segment.fromFrame,
+        durationInFrames: segment.durFrames, srcInFrame: segment.srcStartFrame,
+        playbackRate: segment.playbackRate ?? item.playbackRate,
+      }, fps, lane, assets, renderedMotionGraphics, backgroundFillActive, segment.srcEndFrame)).join('\n        ');
+    }
     if (segs?.length) {
       // One clip for each reserved segment:offset is already the absolute frame of the timeline (keptSegments passed in startFrame)
       return segs
         .map((seg) => `<asset-clip ref="${ref}" lane="${lane}" offset="${rationalTime(seg.fromFrame, fps)}" duration="${rationalTime(seg.durFrames, fps)}" start="${mediaTime(start, seg.srcStartFrame, fps)}" name="${name}"${tcFormat}/>`)
         .join('\n        ');
     }
-    const retime = retimeOf(item, fps, start);
+    const retime = retimeOf(item, fps, start, sourceEndFrame);
     const clipStart = retime?.start ?? mediaTime(start, item.srcInFrame ?? 0, fps);
     const attributes = `ref="${ref}" lane="${lane}" offset="${offset}" duration="${duration}" start="${clipStart}" name="${name}"${tcFormat}`;
     const children = [retime?.xml ?? '', backgroundFillActive ? backgroundFillMetadataXml(item) : '']
@@ -382,7 +392,7 @@ export function timelineToFcpxml(
   validateState(state);
   const fps = state.fps;
   const total = timelineDuration(state);
-  const title = escapeXml((opts.title ?? '').trim() || 'OpenChatCut Timeline');
+  const title = escapeXml((opts.title ?? '').trim() || 'AgentEditing Timeline');
   const nle: NleFormat = opts.nleFormat === 'fcp_xml_resolve' ? 'fcp_xml_resolve' : 'fcp_xml';
   const laneOf = buildLaneOf(state);
   const assets = planAssets(collectAssets(state), opts.mediaDir, opts.mediaSources);
@@ -404,7 +414,7 @@ export function timelineToFcpxml(
     return laneDiff !== 0 ? laneDiff : a.startFrame - b.startFrame;
   });
   const backgroundFillWarning = fcpxmlBackgroundFillCount(state) > 0
-    ? xmlComment('WARNING: backgroundFill settings are preserved as OpenChatCut metadata, but this exporter does not synthesize a portable blurred layer; render a video master to preserve the exact appearance.')
+    ? xmlComment('WARNING: backgroundFill settings are preserved as AgentEditing metadata, but this exporter does not synthesize a portable blurred layer; render a video master to preserve the exact appearance.')
     : '';
   const itemXml = sortedItems
     .map((item) => itemToSpineElement(
@@ -413,7 +423,7 @@ export function timelineToFcpxml(
   const spineChildren = [backgroundFillWarning, ...itemXml].filter(Boolean).join('\n        ');
 
   const backgroundGap = `<gap name="Background" offset="${rationalTime(0, fps)}" duration="${rationalTime(total, fps)}">\n        ${spineChildren}\n      </gap>`;
-  const eventName = nle === 'fcp_xml_resolve' ? 'OpenChatCut Export (Resolve)' : 'OpenChatCut Export';
+  const eventName = nle === 'fcp_xml_resolve' ? 'AgentEditing Export (Resolve)' : 'AgentEditing Export';
 
   return [
     '<?xml version="1.0" encoding="UTF-8"?>',

@@ -1,13 +1,22 @@
 // Runnable check: `npx tsx server/plugins/external-agent.verify.ts`.
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
+import { mkdtempDisposable, readFile, writeFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage } from 'node:http';
-import { externalMcpAuthorized, trustedEditorRequest } from '../editor-auth.ts';
+import { homedir, tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { mintUploadReceipt } from '../external-agent/import-token.ts';
-import {
-  handleExternalAgentBridge,
-  type BridgeOperations,
-} from './external-agent.ts';
+import type { BridgeOperations } from './external-agent.ts';
+
+// Load the runtime only after entering a disposable profile. In particular,
+// the tokenless bootstrap below must never create a token in the user's home.
+await using home = await mkdtempDisposable(join(tmpdir(), 'agentediting-bridge-'));
+process.env.HOME = process.env.USERPROFILE = home.path;
+process.env.OPENCHATCUT_DEV_PROFILE_ID = 'c274c57a-66cd-47d4-a48a-49dc62ff251f';
+delete process.env.OPENCHATCUT_DATA_DIR;
+assert.equal(homedir(), home.path);
+const { externalMcpAuthorized, trustedEditorRequest } = await import('../editor-auth.ts');
+const { handleExternalAgentBridge } = await import('./external-agent.ts');
 
 const calls: Record<keyof BridgeOperations, number> = {
   editorRegistrationMatches: 0,
@@ -209,9 +218,25 @@ try {
       `${path} must reject a missing registration capability`);
   }
 
-  // Bootstrap returns only the MCP token.
+  // Let both kinds of editor show the right connection guide without
+  // disclosing paths, profile IDs or any additional credentials.
+  assert.deepEqual(await (await bootstrap()).json(), { mcpToken: 'mcp-secret', isolatedDev: true });
   const bootstrapped = await readBootstrap(await bootstrap());
   assert.equal(typeof bootstrapped.mcpToken, 'string');
+
+  // A development checkout must not overwrite a user's installed MCP server.
+  const clientFile = join(home.path, '.claude.json');
+  const installed = JSON.stringify({ mcpServers: { openchatcut: { url: 'http://localhost:5199/api/external-mcp/mcp' } } });
+  await writeFile(clientFile, installed);
+  const connection = await requestBridge('/connect-client', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ client: 'claude' }),
+  });
+  assert.equal((await readFile(clientFile, 'utf8')) === installed, true,
+    'a development connection must leave installed global MCP settings untouched');
+  assert.equal(connection.status, 403);
+  assert.deepEqual(await connection.json(), { ok: false, error: 'isolated-dev' });
 
   // Cross-origin pages are rejected on every endpoint.
   assert.equal((await bootstrap({ origin: 'http://evil.example' })).status, 403);

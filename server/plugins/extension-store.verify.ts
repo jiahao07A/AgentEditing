@@ -4,7 +4,12 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { extensionStorePlugin } from './extension-store';
+
+const home = await mkdtemp(join(tmpdir(), 'openchatcut-extensions-'));
+const profileId = '5545fb5c-c61a-442f-a805-67e88f803035';
+process.env.HOME = process.env.USERPROFILE = home;
+process.env.OPENCHATCUT_DEV_PROFILE_ID = profileId;
+const { extensionStorePlugin, readInstalledPacks } = await import('./extension-store.ts');
 
 type Middleware = (req: IncomingMessage, res: ServerResponse, next: () => void) => void;
 
@@ -12,7 +17,7 @@ async function exists(path: string): Promise<boolean> {
   try { await stat(path); return true; } catch { return false; }
 }
 
-async function createHarness(rootDir: string) {
+async function createHarness(rootDir?: string) {
   let route = '';
   let middleware: Middleware | null = null;
   const plugin = extensionStorePlugin({ rootDir });
@@ -39,8 +44,10 @@ async function createHarness(rootDir: string) {
   };
 }
 
-const rootDir = await mkdtemp(join(tmpdir(), 'openchatcut-extensions-'));
-const harness = await createHarness(rootDir);
+const rootDir = join(home, '.agentediting', 'dev-profiles', profileId, 'plugins');
+const installedRoot = join(home, '.agentediting', 'plugins');
+const desktop = await createHarness(installedRoot);
+const harness = await createHarness();
 const pack = {
   format: 'openchatcut-plugin@1',
   id: 'demo-pack',
@@ -52,12 +59,20 @@ const pack = {
 };
 
 try {
+  const installed = { ...pack, name: 'Installed pack' };
+  assert.equal((await fetch(`${desktop.base}/${pack.id}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(installed),
+  })).status, 200);
+  assert.deepEqual(await readInstalledPacks(), [], 'the offline dev agent must not read desktop plugins');
   let response = await fetch(`${harness.base}/${pack.id}`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(pack),
   });
   assert.equal(response.status, 200);
+  assert.deepEqual(await readInstalledPacks(), [pack], 'the offline and live dev catalogs must agree');
   const versionDir = Buffer.from(pack.version).toString('base64url');
   assert.ok(await exists(join(rootDir, pack.id, versionDir, 'manifest.json')), '版本目录必须留在扩展 id 下');
   assert.equal(await exists(join(rootDir, 'manifest.json')), false, '版本名不可目录穿越');
@@ -80,8 +95,10 @@ try {
   assert.equal(response.status, 200);
   assert.equal(await exists(join(rootDir, pack.id)), false);
   assert.deepEqual(JSON.parse(await readFile(join(rootDir, 'index.json'), 'utf8')), []);
+  assert.deepEqual(await readInstalledPacks(installedRoot), [installed], 'dev uninstall leaves the installed pack intact');
   console.log('extension-store: 安装/版本隔离/启停/卸载 OK');
 } finally {
   await harness.close();
-  await rm(rootDir, { recursive: true, force: true });
+  await desktop.close();
+  await rm(home, { recursive: true, force: true });
 }

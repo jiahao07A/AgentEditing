@@ -12,7 +12,7 @@ import type { t as translate } from '../i18n/locale';
 import { duplicateAssetName } from './assetMenuSelection';
 import { classifyExternalFile, parseDroppedCaptions } from './externalFileDrop';
 import { createImportContentIdentityHooks } from './importContentIdentity';
-import { mediaAssetRelinkPatch, uploadedMediaRelinkPatch } from './mediaAssetRelink';
+import { mediaAssetRelinkPatch, promoteImport, uploadedMediaRelinkPatch } from './mediaAssetRelink';
 import { importUploadedMedia } from './mobileImport';
 import { importAssetToPool, type ImportLifecycle, type StartAssetTranscription } from './poolImportRun';
 import { readProjectAssetDocuments } from './projectFile';
@@ -169,11 +169,11 @@ function timelineImportHooks(batch: DropBatch, context: DropContext, placeholder
       resolve(asset);
     },
     onUploaded: (info) => {
-      context.commands.relinkMediaAsset(info.id, uploadedMediaRelinkPatch(info));
+      promoteImport(context.commands, info.id, uploadedMediaRelinkPatch(info));
       context.startAssetTranscription(info, info.asrPath);
     },
     onReady: (asset, durationFps) => {
-      context.commands.relinkMediaAsset(asset.id, mediaAssetRelinkPatch(asset, durationFps));
+      promoteImport(context.commands, asset.id, mediaAssetRelinkPatch(asset, durationFps));
       if (asset.kind !== 'audio') refreshVisualAnalysis(asset);
       updatePlacedAsset(batch, asset, context);
     },

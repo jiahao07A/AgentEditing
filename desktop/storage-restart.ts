@@ -1,4 +1,16 @@
 import type { EventEmitter } from 'node:events';
+import type { StorageRelocation } from '../server/storage-relocation.ts';
+import { storageErrorCode } from '../server/data-dir.ts';
+
+/** Decide before loading the application bundle, which opens the selected database. */
+export function storageStartupDecision(
+  state: StorageRelocation['state'] | undefined,
+  error: unknown,
+): 'recover-commit' | 'restore-source' | 'continue' {
+  if (state === 'committing') return 'recover-commit';
+  if (state === 'queued' && storageErrorCode(error) === 'STORAGE_RELOCATION_RECOVERY_REQUIRED') return 'restore-source';
+  return 'continue';
+}
 
 interface QuitEvent { defaultPrevented: boolean }
 interface QuitApp extends EventEmitter { quit(): void; relaunch(): void }

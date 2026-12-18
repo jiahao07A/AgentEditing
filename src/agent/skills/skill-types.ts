@@ -13,5 +13,7 @@ export interface SkillDefinition {
   files: string[];
   /** Full contents of every skill file (SKILL.md + references/scripts/…), loaded without truncation. */
   fileContents?: Record<string, string>;
+  /** Profile-relative display path provided by the live server for a mirrored skill. */
+  skillDir?: string;
   source: SkillSource;
 }

@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { link, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { seedKeystore } from '../server/keystore.ts';
+import { ffmpegBin, ffprobeBin } from '../server/media-binaries.ts';
 import { resolveUploadFile } from '../server/media-dir.ts';
 import { mediaReferenceManifestPath } from '../server/media-references.ts';
 import {
+  createTransparentMovProxy,
   hasAlphaPixelFormat,
   importLocalMedia,
   isTransparentMovProbe,
@@ -204,6 +207,31 @@ try {
     'main must reject nested or traversal filenames',
   );
   assert.equal(mainImportCalls.length, 1, 'invalid IPC payloads must not reach the filesystem importer');
+
+  // A migrated WebM proxy can still share its bytes with the previous library.
+  const overlay = join(testRoot, '透明 叠层.mov');
+  execFileSync(ffmpegBin(), [
+    '-v', 'error', '-f', 'lavfi', '-i', 'color=c=red@0.5:s=160x90:d=0.2,format=argb',
+    '-c:v', 'qtrle', overlay,
+  ], { windowsHide: true });
+  const overlayBytes = await readFile(overlay);
+  const { storedName } = await importLocalMedia(overlay, 'overlay.mov');
+  const proxyName = storedName.replace(/\.mov$/, '.alpha.webm');
+  const current = join(uploadDirectory, proxyName);
+  const archived = join(testRoot, proxyName);
+  await writeFile(archived, 'previous library proxy');
+  await link(archived, current);
+  assert.deepEqual(await createTransparentMovProxy(storedName), { src: `/media/uploads/${proxyName}` });
+  assert.equal((await readFile(archived)).equals(Buffer.from('previous library proxy')), true,
+    'regenerating the alpha proxy must not overwrite a hard-linked archive');
+  assert.deepEqual(await readFile(overlay), overlayBytes, 'the transparent original must be unchanged');
+  const info = execFileSync(ffprobeBin(), [
+    '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=codec_name:stream_tags=alpha_mode',
+    '-of', 'json', current,
+  ], { encoding: 'utf8', windowsHide: true });
+  const [stream] = JSON.parse(info).streams;
+  assert.equal(stream.codec_name, 'vp9');
+  assert.equal(stream.tags.alpha_mode ?? stream.tags.ALPHA_MODE, '1');
 } finally {
   if (previousMediaDir === undefined) delete process.env.MEDIA_DIR;
   else process.env.MEDIA_DIR = previousMediaDir;

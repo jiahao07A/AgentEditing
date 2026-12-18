@@ -149,7 +149,8 @@ try {
     assert.match(failure.stdout, /stderr failure detail/);
   }
   const missingGit = spawnSync(process.execPath, [resolve('scripts/run-affected-verifies.mjs')], {
-    cwd: tmpdir(), encoding: 'utf8',
+    // TEMP may be inside the checkout. Do not let Git discover its parent.
+    cwd: temporary, encoding: 'utf8', env: { ...process.env, GIT_DIR: join(temporary, 'missing.git') },
   });
   assert.equal(missingGit.status, 1, 'Git failure must not become a successful empty selection');
 } finally {

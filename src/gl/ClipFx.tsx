@@ -241,7 +241,7 @@ export function ClipFx({ item, fit, width, height, frameOffset = 0, onPreviewSta
                 transparent={offthreadVideoTransparent(item.src!)} onVideoFrame={onOffthreadVideoFrame}
                 style={{ width: '100%', height: '100%', objectFit: fit }} />
             : <NonBlockingVideoBuffer>
-                <MediaVideo src={item.src!} trimBefore={trimBefore} playbackRate={item.playbackRate ?? 1} muted
+                <MediaVideo key={item.src} src={item.src!} trimBefore={trimBefore} playbackRate={item.playbackRate ?? 1} muted
                   headless={isRendering} onVideoFrame={onVideoFrame} style={{ width: '100%', height: '100%' }} objectFit={fit} />
               </NonBlockingVideoBuffer>}
       </AbsoluteFill>

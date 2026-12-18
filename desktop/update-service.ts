@@ -8,6 +8,7 @@ import type {
 export interface DesktopUpdateServiceOptions {
   readonly enabled: boolean;
   readonly currentVersion: string;
+  readonly manualOnly?: boolean;
 }
 
 export interface DesktopUpdateSupportContext {
@@ -41,6 +42,7 @@ export class DesktopUpdateService {
       phase: options.enabled ? 'idle' : 'unsupported',
       source: 'auto',
       currentVersion: options.currentVersion,
+      ...(!options.enabled && options.manualOnly ? { manualOnly: true } : {}),
     };
     if (options.enabled) this.configureUpdater();
   }
@@ -114,7 +116,8 @@ export class DesktopUpdateService {
 
   async check(source: DesktopUpdateCheckSource): Promise<DesktopUpdateState> {
     if (!this.options.enabled) return this.state;
-    if (['checking', 'downloading', 'installing'].includes(this.state.phase)) return this.state;
+    if (['checking', 'downloading', 'downloaded', 'installing'].includes(this.state.phase)) return this.state;
+    if (source === 'auto' && this.state.phase === 'error' && this.state.failedOperation !== 'check') return this.state;
     this.activeOperation = 'check';
     this.publish({
       phase: 'checking',
@@ -135,7 +138,9 @@ export class DesktopUpdateService {
       || (this.state.phase === 'error' && this.state.failedOperation === 'download');
     if (!this.options.enabled || !canDownload || !this.state.latestVersion) return this.state;
     this.activeOperation = 'download';
-    this.publish({ ...this.state, phase: 'downloading', percent: 0, failedOperation: undefined });
+    // Downloads and installs are always explicit, even when an automatic
+    // check discovered the release. Keep failures visible and retryable.
+    this.publish({ ...this.state, phase: 'downloading', source: 'manual', percent: 0, failedOperation: undefined });
     try {
       await this.updater.downloadUpdate();
       if (this.state.phase === 'downloading') this.fail('download');

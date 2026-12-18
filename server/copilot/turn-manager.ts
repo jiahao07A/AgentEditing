@@ -220,7 +220,7 @@ export function copilotSessionConfig(
     availableTools: new ToolSet().addCustom('*'),
     onPermissionRequest: () => ({
       kind: 'reject',
-      feedback: 'OpenChatCut only permits its own editing tools.',
+      feedback: 'AgentEditing only permits its own editing tools.',
     }),
     enableSessionStore: false,
   };

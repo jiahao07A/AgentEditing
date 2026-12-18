@@ -36,12 +36,17 @@ async function expectInvalid(paths, value, pattern) {
 }
 
 try {
+  const { scripts } = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
+  for (const entry of ['dev', 'desktop:dev']) {
+    assert.equal(scripts[entry + ':shared'], scripts[entry],
+      'legacy ' + entry + ':shared must launch the same isolated profile as ' + entry);
+  }
   const stablePaths = await fixturePaths('stable');
   const first = await loadOrCreateDevProfile({ ...stablePaths, randomId: () => UUID_A });
   const reused = await loadOrCreateDevProfile({ ...stablePaths, randomId: () => UUID_B });
   assert.equal(first.id, UUID_A);
   assert.deepEqual(reused, first);
-  assert.equal(first.rootDir, join(stablePaths.homeDir, '.openchatcut', 'dev-profiles', UUID_A));
+  assert.equal(first.rootDir, join(stablePaths.homeDir, '.agentediting', 'dev-profiles', UUID_A));
   assert.deepEqual(
     JSON.parse(await readFile(join(stablePaths.gitDir, DEV_PROFILE_METADATA), 'utf8')),
     { version: 1, profileId: UUID_A, repoRoot: stablePaths.repoRoot },
@@ -54,15 +59,34 @@ try {
   const childEnvironment = await profileChildEnvironment(first, {
     OPENAI_API_KEY: 'checkout-secret',
     UNRELATED: 'inherited',
+    AGENTEDITING_OPENCHATCUT_TOKEN: 'desktop-only',
+    OPENCHATCUT_MCP_TOKEN: 'desktop-only',
     OPENCHATCUT_DEV_PROFILE_ID: UUID_B,
+    OpenChatCut_Dev_Profile_Id: UUID_B,
+    OPENCHATCUT_DATA_DIR: join(stablePaths.homeDir, 'installed'),
+    OpenChatCut_Data_Dir: join(stablePaths.homeDir, 'other'),
+    OPENCHATCUT_SETTINGS_FILE: join(stablePaths.homeDir, 'installed', 'settings.env'),
+    OPENCHATCUT_SKILLS_DIR: join(stablePaths.homeDir, 'installed', 'skills'),
+    OpenChatCut_Run_Recovery_Db: join(stablePaths.homeDir, 'installed', 'run-recovery-v1.sqlite3'),
+    OpenChatCut_Mcp_Token: 'inherited',
+    AgentEditing_OpenChatCut_Token: 'inherited',
     ASSEMBLYAI_API_KEY: 'checkout-transcription-secret',
   });
   assert.equal(childEnvironment.OPENAI_API_KEY, 'profile#secret');
   assert.equal(childEnvironment.LLM_BASE_URL, 'https://example.test/$route');
   assert.equal(childEnvironment.UNRELATED, 'inherited');
+  assert.equal(childEnvironment.AGENTEDITING_OPENCHATCUT_TOKEN, undefined);
+  assert.equal(childEnvironment.OPENCHATCUT_MCP_TOKEN, undefined, 'development must not reuse the installed MCP identity');
   assert.equal(childEnvironment.ASSEMBLYAI_API_KEY, '',
     'an isolated empty-value tombstone must suppress an inherited checkout secret');
   assert.equal(childEnvironment.OPENCHATCUT_DEV_PROFILE_ID, UUID_A);
+  const profileKeys = Object.keys(childEnvironment).filter((name) =>
+    /^(?:OPENCHATCUT_(?:DEV_PROFILE_ID|DATA_DIR|SETTINGS_FILE|SKILLS_DIR|RUN_RECOVERY_DB|MCP_TOKEN)|AGENTEDITING_OPENCHATCUT_TOKEN)$/i.test(name));
+  assert.deepEqual(profileKeys, ['OPENCHATCUT_DEV_PROFILE_ID'],
+    'a checkout must not inherit installed paths or a case variant of the desktop identity');
+  await writeFile(first.keystorePath, 'OPENCHATCUT_MCP_TOKEN=profile-only\n');
+  const explicit = await profileChildEnvironment(first, { OPENCHATCUT_MCP_TOKEN: 'other' });
+  assert.equal(explicit.OPENCHATCUT_MCP_TOKEN, 'profile-only');
 
   const shellExecutable = join(fixture, 'headless-shell');
   await writeFile(shellExecutable, 'test shell', { mode: 0o755 });

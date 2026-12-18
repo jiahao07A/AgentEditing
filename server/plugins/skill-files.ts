@@ -1,4 +1,4 @@
-// /api/skills — user-visible skill files under ~/.openchatcut/skills/.
+// /api/skills — user-visible skill files under the active profile.
 // The kv-backed custom skills (project-store skills:custom) stay the runtime
 // source of truth; this plugin mirrors every write to SKILL.md files and
 // merges skills the user dropped into the directory by hand. Browser code
@@ -134,8 +134,9 @@ async function handleSkillsRequest(
       const kvWithFiles = await Promise.all(kv.map(async (skill) => {
         const dir = skillDirFor(root, skill.slug);
         const fileContents = dir ? await readSkillDirFiles(dir) : {};
+        const skillDir = fileContents['SKILL.md'] === undefined ? undefined : displaySkillPath(skill.slug);
         if (fileContents['SKILL.md'] === undefined && skill.body) fileContents['SKILL.md'] = skill.body;
-        return { ...skill, files: Object.keys(fileContents).sort(), fileContents };
+        return { ...skill, skillDir, files: Object.keys(fileContents).sort(), fileContents };
       }));
       // User-dropped files that are not in kv become ad-hoc custom skills.
       const discovered = files
@@ -149,6 +150,7 @@ async function handleSkillsRequest(
           summary: file.description,
           scenarios: [] as string[],
           body: file.body,
+          skillDir: displaySkillPath(file.slug),
           files: Object.keys(file.fileContents).sort(),
           fileContents: file.fileContents,
           source: 'custom' as const,

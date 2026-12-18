@@ -3,12 +3,14 @@ import { realpath, stat, unlink } from 'node:fs/promises';
 import { basename, dirname, extname, join } from 'node:path';
 import {
   h264EncoderAttempts,
+  h264KeyframeArgs,
   h264EncoderFallbackReason,
   h264EncodingArgs,
+  h264FilterChain,
+  h264GlobalArgs,
   isHardwareH264Encoder,
   probeEncoderQualityMode,
   resolveH264Encoder,
-  resolveHwDecodeArgs,
   type H264Encoder,
 } from './media-acceleration.ts';
 import { ffmpegBin, ffprobeBin } from './media-binaries.ts';
@@ -171,8 +173,6 @@ export interface ProbeMeta {
   longGop?: boolean;
 }
 
-// Interval between forced keyframes when the source GOP is too long to seek.
-const FORCED_KEYFRAME_INTERVAL_SECONDS = 1;
 // Whole-file keyframe scans decode one frame per GOP; long masters need more
 // than the plain probe budget.
 const KEYFRAME_SCAN_TIMEOUT_MS = 10 * 60_000;
@@ -205,21 +205,41 @@ async function probeKeyframes(
   }
 }
 
+interface ProbeOutput {
+  streams?: Array<Record<string, unknown>>;
+  format?: { duration?: string; bit_rate?: string; size?: string; format_name?: string };
+  frames?: Array<KeyframeSample & { stream_index: number }>;
+}
+
+async function readProbe(path: string, sample: boolean, signal?: AbortSignal): Promise<ProbeOutput> {
+  const { stdout } = await run(ffprobeBin(), [
+    '-v', 'error',
+    ...(sample ? [
+      '-threads', '1', '-skip_frame', 'nokey', '-read_intervals', `%+${GOP_SAMPLE_SECONDS}`,
+      '-show_frames', '-show_entries', 'frame=stream_index,best_effort_timestamp_time,width,height',
+    ] : []),
+    '-show_streams', '-show_format', '-of', 'json', path,
+  ], 30_000, signal);
+  return JSON.parse(stdout);
+}
+
 export async function probeVideo(path: string, signal?: AbortSignal): Promise<ProbeMeta> {
-  const { stdout } = await run(
-    ffprobeBin(),
-    [
-      '-v', 'error',
-      '-show_streams', '-show_format', '-of', 'json',
-      path,
-    ],
-    30_000,
-    signal,
-  );
-  const data = JSON.parse(stdout || '{}') as {
-    streams?: Array<Record<string, unknown>>;
-    format?: { duration?: string; bit_rate?: string; size?: string; format_name?: string };
-  };
+  // Keep audio headers, but only use frames belonging to the first video.
+  // Other containers may require a full scan or lack a reliable duration.
+  let data: ProbeOutput | undefined;
+  if (/\.(mp4|m4v|mov)$/i.test(path)) {
+    try {
+      const sample = await readProbe(path, true, signal);
+      const video = sample.streams?.find(s => s.codec_type === 'video');
+      if (video && Number(video.width) > 0 && Number(video.height) > 0
+        && Number(sample.format?.duration) > 0
+        && sample.frames?.some(frame => frame.stream_index === video.index)) data = sample;
+    } catch {
+      // A failed frame decode or oversized JSON must not hide readable headers.
+      throwIfNormalizationAborted(signal);
+    }
+  }
+  data ??= await readProbe(path, false, signal);
   const streams = Array.isArray(data.streams) ? data.streams : [];
   const video = streams.find((s) => s.codec_type === 'video');
   const audio = streams.find((s) => s.codec_type === 'audio');
@@ -246,7 +266,8 @@ export async function probeVideo(path: string, signal?: AbortSignal): Promise<Pr
   // samples the leading window for GOP length, like the preview probe.
   const wholeFile = isMatroskaFamily(String(data.format?.format_name ?? ''))
     || isTimebaseLikeFrameRate(avgFrameRate, nominalFrameRate);
-  const keyframes = await probeKeyframes(path, wholeFile, signal);
+  const sampled = !wholeFile && data.frames?.filter(frame => frame.stream_index === video.index);
+  const keyframes = sampled && sampled.length ? sampled : await probeKeyframes(path, wholeFile, signal);
   const summary = keyframes ? summarizeKeyframes(keyframes, rotation, duration, wholeFile) : undefined;
   const largest = summary?.largest
     && summary.largest.width * summary.largest.height > dimensions.width * dimensions.height
@@ -399,7 +420,9 @@ export async function encodeTranscodedVideo(
 ): Promise<void> {
   const {
     preferred,
-    resolveDecodeArgs = (encoder) => resolveHwDecodeArgs(ffmpeg, encoder),
+    // The normalization chain uses software scale/fps filters. Keep frames in
+    // system memory even when the encoder is QSV, NVENC or AMF.
+    resolveDecodeArgs = async () => [],
     runFfmpeg = (args) => run(ffmpeg, args, FFMPEG_TIMEOUT_MS, signal),
   } = runtime;
   const filters = [`scale=${options.targetW}:${options.targetH}:flags=lanczos`];
@@ -419,8 +442,9 @@ export async function encodeTranscodedVideo(
       // A mid-stream size change would otherwise rebuild the filter graph,
       // resetting the fps filter and dropping or duplicating frames around
       // the switch; scale adapts to new input sizes in place.
+      ...h264GlobalArgs(encoder),
       ...normalizeInputArgs(decodeArgs, input.inputPath, input.hasAudio, ['-reinit_filter', '0']),
-      '-vf', filters.join(','),
+      '-vf', h264FilterChain(encoder, filters),
       ...h264EncodingArgs({
         encoder,
         targetBitrate: options.targetBitrate,
@@ -431,9 +455,7 @@ export async function encodeTranscodedVideo(
       }),
       '-profile:v', 'high',
       ...(options.convertToCfr ? ['-fps_mode', 'cfr'] : []),
-      ...(options.forceKeyframes
-        ? ['-force_key_frames', `expr:gte(t,n_forced*${FORCED_KEYFRAME_INTERVAL_SECONDS})`]
-        : []),
+      ...(options.forceKeyframes ? h264KeyframeArgs(encoder, options.targetFps) : []),
       ...audioArgs, ...outputArgs,
     ];
     try {
@@ -466,7 +488,9 @@ export async function encodeNormalized(
   const audioArgs = !meta.hasAudio ? [] : streamPlan.transcodeAudio
     ? ['-c:a', 'aac', '-b:a', VIDEO_AUDIO_BITRATE]
     : ['-c:a', 'copy'];
-  const outputArgs = ['-avoid_negative_ts', 'make_zero', '-movflags', '+faststart', outputPath];
+  // Let the MP4 muxer account for B-frame decode delay and AAC priming.
+  // Forcing the first DTS to zero shifts the first displayed frame forward.
+  const outputArgs = ['-movflags', '+faststart', outputPath];
   if (!streamPlan.transcodeVideo) {
     throwIfNormalizationAborted(signal);
     await run(ffmpeg, [
@@ -475,7 +499,7 @@ export async function encodeNormalized(
     ], FFMPEG_TIMEOUT_MS, signal);
     return;
   }
-  // Only video transcoding needs an encoder or hardware decoder probe.
+  // A stream copy needs no encoder probe.
   const preferred = await resolveH264Encoder(ffmpeg);
   throwIfNormalizationAborted(signal);
   await encodeTranscodedVideo(

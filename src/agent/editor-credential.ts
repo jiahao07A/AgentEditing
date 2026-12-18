@@ -31,7 +31,10 @@ async function requestEditorBootstrap(signal?: AbortSignal): Promise<EditorBoots
     || !('mcpToken' in value) || typeof value.mcpToken !== 'string' || !value.mcpToken) {
     throw new Error('editor bootstrap returned invalid credentials');
   }
-  return { mcpToken: value.mcpToken };
+  return {
+    mcpToken: value.mcpToken,
+    ...('isolatedDev' in value && value.isolatedDev === true ? { isolatedDev: true } : {}),
+  };
 }
 
 export async function editorBootstrapInfo(signal?: AbortSignal): Promise<EditorBootstrapInfo> {

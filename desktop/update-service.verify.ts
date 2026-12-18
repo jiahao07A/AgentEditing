@@ -74,9 +74,11 @@ assert.equal(
 const unsupportedUpdater = new FakeUpdater();
 const unsupported = new DesktopUpdateService(unsupportedUpdater as unknown as AppUpdater, {
   enabled: false,
+  manualOnly: true,
   currentVersion: '0.1.9',
 });
 assert.equal(unsupported.getState().phase, 'unsupported');
+assert.equal((await unsupported.check('auto')).manualOnly, true, 'no automatic web fallback for a test build');
 await unsupported.check('manual');
 assert.equal(unsupportedUpdater.checkCalls, 0, 'development and smoke builds must not contact update servers');
 
@@ -101,6 +103,9 @@ const downloaded = await service.download();
 assert.equal(downloaded.phase, 'downloaded');
 assert.equal(downloaded.percent, 100);
 assert.equal(fake.downloadCalls, 1);
+assert.equal((await service.check('auto')).phase, 'downloaded',
+  'an automatic check after renderer recovery must preserve the pending install');
+assert.equal(fake.checkCalls, 1, 'the downloaded update must not be replaced');
 assert.ok(observed.includes('downloading'), 'download progress must be observable by the renderer');
 
 const installing = service.install();
@@ -114,9 +119,12 @@ const retryService = new DesktopUpdateService(retryFake as unknown as AppUpdater
   enabled: true,
   currentVersion: '0.1.9',
 });
-await retryService.check('manual');
+await retryService.check('auto');
 retryFake.failDownload = true;
-assert.equal((await retryService.download()).failedOperation, 'download');
+const downloadError = await retryService.download();
+assert.equal(downloadError.failedOperation, 'download');
+assert.equal(downloadError.source, 'manual',
+  'a user-requested download failure must be shown even after automatic discovery');
 retryFake.failDownload = false;
 assert.equal((await retryService.download()).phase, 'downloaded', 'a failed download must remain retryable');
 

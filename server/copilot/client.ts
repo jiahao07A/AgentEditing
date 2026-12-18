@@ -1,15 +1,15 @@
-import { homedir } from 'node:os';
+import { defaultRootDir } from '../runtime-profile.ts';
 import { join } from 'node:path';
 import { CopilotClient, RuntimeConnection, type ModelInfo } from '@github/copilot-sdk';
 import type { CopilotAccountSummary, CopilotAgentModel } from '../../shared/copilot-agent.ts';
 import { resolveCopilotCli } from './installation.ts';
 
 /**
- * Isolated Copilot home, mirroring `CODEX_HOME = ~/.openchatcut/codex`. Keeps
- * OpenChatCut's session state, config and logs out of the user's own
+ * Match the active Codex profile, keeping development sessions separate
+ * from the installed editor and all editor sessions separate from the user's
  * `~/.copilot` so an in-app run can never disturb their terminal CLI.
  */
-const COPILOT_HOME = join(homedir(), '.openchatcut', 'copilot');
+const COPILOT_HOME = join(defaultRootDir(), 'copilot');
 const RUNTIME_REQUEST_TIMEOUT_MS = 15_000;
 const MODEL_CACHE_TTL_MS = 5 * 60_000;
 

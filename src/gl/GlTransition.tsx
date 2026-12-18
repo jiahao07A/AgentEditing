@@ -124,7 +124,7 @@ function MediaSource({ item, trim, fit, elRef, decoder, onVideoFrame }: {
       transparent={offthreadVideoTransparent(item.src!)} onVideoFrame={onVideoFrame} style={style} />;
   }
   if (decoder === 'webcodecs') {
-    return <MediaVideo src={item.src!} trimBefore={trim} playbackRate={item.playbackRate ?? 1} muted headless onVideoFrame={onVideoFrame} />;
+    return <MediaVideo key={item.src} src={item.src!} trimBefore={trim} playbackRate={item.playbackRate ?? 1} muted headless onVideoFrame={onVideoFrame} />;
   }
   return <Video ref={elRef as React.MutableRefObject<HTMLVideoElement | null>} src={item.src!} trimBefore={trim} playbackRate={item.playbackRate ?? 1} muted style={style} />;
 }

@@ -4,7 +4,8 @@
 // are merged atomically (write-to-temp + rename) and never clobbered when the
 // existing content fails to parse.
 import { spawn } from 'node:child_process';
-import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, stat } from 'node:fs/promises';
+import { atomicWriteFile } from '../plugins/project-store-durable.ts';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { codexCommand } from '../codex/command.ts';
@@ -75,9 +76,7 @@ function displayPath(baseDir: string, file: string): string {
 
 async function writeAtomic(file: string, text: string): Promise<void> {
   await mkdir(path.dirname(file), { recursive: true });
-  const tmp = `${file}.occ-connect-tmp`;
-  await writeFile(tmp, text, 'utf8');
-  await rename(tmp, file);
+  await atomicWriteFile(file, text);
 }
 
 type MergeFailure = { ok: false; error: 'config-parse-error' | 'config-write-error'; detail?: string };
@@ -211,7 +210,7 @@ async function saveTokenToZshrc(token: string, baseDir: string, codexConfig: str
       await writeAtomic(zshrc, lines.join('\n'));
     } else {
       const suffix = text && !text.endsWith('\n') ? '\n' : '';
-      await writeAtomic(zshrc, `${text}${suffix}# OpenChatCut MCP token (added by OpenChatCut)\n${wanted}\n`);
+      await writeAtomic(zshrc, `${text}${suffix}# AgentEditing MCP token (added by AgentEditing)\n${wanted}\n`);
     }
   } catch (error) {
     return { ok: false, error: 'config-write-error', detail: error instanceof Error ? error.message : String(error) };

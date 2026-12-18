@@ -154,7 +154,7 @@ export function useEditorAgentEnvironment(options: EditorAgentEnvironmentOptions
   const docRef = useLiveRef(doc);
   const flushBeforeLeaveRef = useRef<() => Promise<boolean>>(async () => true);
   const playerRef = useRef<PlayerRef | null>(null);
-  const offlineMedia = useOfflineMedia(doc);
+  const offlineMedia = useOfflineMedia(doc, projectId);
   const creative = useCreativeMode(projectId);
   const previewStatuses = useSelectedPreviewStatuses(selectedItemId, selectedTransitionId);
   const clearPreviewStatuses = previewStatuses.setSelectedPreviewStatuses;

@@ -87,4 +87,27 @@ const again = await execTranscriptTool(
 assert.equal(again.ok, true);
 assert.equal(again.restored?.deletedWords, 0);
 
+// Growing the voice clip would have to move a locked picture in a sync pair.
+const synced = makeDraft(docFromTimeline({
+  fps: 30, width: 1920, height: 1080, selectedId: null, assets: [],
+  trackOrder: ['V1', 'A1'], tracks: { A1: { kind: 'audio' }, V1: { kind: 'video', locked: true } },
+  items: [
+    {
+      ...clip, durationInFrames: 270, deletedWordIdx: [0],
+      transcript: Array.from({ length: 10 }, (_, i) => ({ text: String(i), start: i * 1000, end: (i + 1) * 1000 })),
+      gapCapsMs: undefined, silenceFrames: undefined, transcriptPlayOrder: undefined,
+    },
+    { id: 'next', name: 'next', track: 'A1', kind: 'audio', startFrame: 270, durationInFrames: 60, src: '/next.wav' },
+    { id: 'pic', name: 'pic', track: 'V1', kind: 'video', startFrame: 270, durationInFrames: 60, src: '/pic.mp4' },
+  ],
+  linkGroups: [{ id: 'sync', mode: 'sync-lock', anchorItemId: 'next', itemIds: ['next', 'pic'] }],
+}));
+const refused = await execTranscriptTool('manage_transcript', { action: 'clear_edits', itemId: clip.id }, {
+  ...ctx, commands: synced.commands, getState: synced.getState, getDoc: synced.getDoc,
+}) as { ok?: boolean; error?: string };
+assert.equal(synced.takeActions().length, 0);
+assert.deepEqual(synced.getState().items[0]!.deletedWordIdx, [0]);
+assert.match(refused.error ?? '', /locked|blocked/i, 'never report a blocked restore as applied');
+assert.notEqual(refused.ok, true);
+
 console.log('transcript-clear-edits.verify: ok');

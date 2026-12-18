@@ -14,6 +14,7 @@ import {
 import { handleMcpRequest, mcpTools } from '../external-agent/mcp.ts';
 import { exportJianyingDraft } from '../external-agent/jianying-export.ts';
 import { CONNECT_CLIENTS, connectExternalClient } from '../external-agent/client-connect.ts';
+import { isIsolatedDevProfile } from '../runtime-profile.ts';
 import { claimBrowserProjectOwnership } from '../external-agent/project-edit-ownership.ts';
 import {
   EDITOR_BOOTSTRAP_HEADER,
@@ -115,12 +116,17 @@ export async function handleExternalAgentBridge(
   if (write && url.pathname === '/connect-client') {
     const body = await readBridgeJson(req);
     const client = body.client;
-    const token = externalMcpToken();
     if (typeof client !== 'string' || !CONNECT_CLIENTS.includes(client as (typeof CONNECT_CLIENTS)[number])) {
       sendBridgeJson(res, 400, { ok: false, error: 'invalid-client' });
       return;
     }
-    const result = await connectExternalClient(client, `${requestBaseUrl(req)}/api/external-mcp/mcp`, token);
+    // One-click setup edits global client settings and, for Codex, the user
+    // environment. A checkout must not replace the installed app's connection.
+    if (isIsolatedDevProfile()) {
+      sendBridgeJson(res, 403, { ok: false, error: 'isolated-dev' });
+      return;
+    }
+    const result = await connectExternalClient(client, `${requestBaseUrl(req)}/api/external-mcp/mcp`, externalMcpToken());
     sendBridgeJson(res, result.ok ? 200 : 500, result);
     return;
   }
@@ -138,7 +144,7 @@ export function externalAgentPlugin(): Plugin {
       });
       server.middlewares.use('/api/external-mcp/mcp', (req, res) => {
         if (!externalMcpAuthorized(req)) {
-          sendBridgeJson(res, 401, { error: 'invalid OpenChatCut MCP token' });
+          sendBridgeJson(res, 401, { error: 'invalid AgentEditing MCP token' });
           return;
         }
         void handleMcpRequest(req, res, requestBaseUrl(req)).catch((error) => {

@@ -1,3 +1,4 @@
+import { naturalOrder } from '../transcript/voiceTiming';
 import type { MediaAsset, MediaAssetRelinkPatch, TimelineItem, TimelineState, TrackId, TrackKind } from './types';
 import { defaultTrackId, timelineTrackIds, trackKind } from './types';
 import { remainingSourceFrames, sourceFramesToTimelineFrames, timelineFramesToSourceFrames } from './sourceLimit';
@@ -107,18 +108,21 @@ export function editedDuration(it: TimelineItem, deleted: Set<number>, fps: numb
   // word-flow window). No legit video edit shrinks footage from a word op: silence compression
   // and deletions are audio-domain only, and video audio is never segmented.
   if (it.kind !== 'audio') return it.durationInFrames;
-  return Math.max(1, editedFrames(it.transcript!, deleted, fps, itemEditOpts(it)) - (it.srcInFrame ?? 0));
+  return Math.max(1, Math.round((editedFrames(it.transcript!, deleted, fps, itemEditOpts(it)) - (it.srcInFrame ?? 0)) / (it.playbackRate ?? 1)));
 }
 
 /**
  * Starting from `fromFrame`, collect the following same-track connected chain
- * until the first gap. Legacy overlapping clips still count as connected so
+ * until the first gap. A growing edit also bridges gaps shorter than the
+ * growth, otherwise a shifted follower can collide with the next clip.
+ * Legacy overlapping clips still count as connected so
  * ripple edits can safely repair old project data.
  */
 export function contiguousFollowers(
   items: readonly TimelineItem[],
   track: TrackId,
   fromFrame: number,
+  growth = 0,
 ): Set<string> {
   const later = items
     .filter((it) => it.track === track && it.startFrame >= fromFrame)
@@ -126,7 +130,7 @@ export function contiguousFollowers(
   const ids = new Set<string>();
   let chainEnd = fromFrame;
   for (const it of later) {
-    if (it.startFrame > chainEnd) break;
+    if (it.startFrame > chainEnd && it.startFrame - chainEnd >= growth) break;
     ids.add(it.id);
     chainEnd = Math.max(chainEnd, it.startFrame + it.durationInFrames);
   }
@@ -146,14 +150,18 @@ export function retimePatchForItem(s: TimelineState, target: TimelineItem, actio
     ? target.durationInFrames
     : Math.round(action.durationInFrames));
   if (target.kind === 'audio' && hasOperationalTranscript(target)) {
-    const total = editedFrames(
+    const rate = target.playbackRate ?? 1;
+    let total = editedFrames(
       target.transcript,
       new Set(target.deletedWordIdx ?? []),
       s.fps,
       itemEditOpts(target),
     );
+    if (naturalOrder(target.transcriptPlayOrder, target.transcript.length)) {
+      total = Math.max(total, (target.srcInFrame ?? 0) + target.durationInFrames * rate);
+    }
     srcInFrame = Math.min(srcInFrame ?? 0, Math.max(0, total - 1));
-    durationInFrames = Math.min(durationInFrames, Math.max(1, total - srcInFrame));
+    durationInFrames = Math.min(durationInFrames, Math.max(1, Math.round((total - srcInFrame) / rate)));
   }
   const sourceLimit = remainingSourceFrames(target, srcInFrame ?? 0, s.assets);
   if (sourceLimit !== null) durationInFrames = Math.min(durationInFrames, sourceLimit);

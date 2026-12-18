@@ -6,13 +6,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { promisify } from 'node:util';
-import { seedKeystore } from '../keystore.ts';
-import { installGitHubSkill } from './skill-install.ts';
 import {
   MAX_FILE_BYTES, MAX_TOTAL_BYTES, publishSkillFiles, stageCloneSkillFiles, stageSkillFile,
 } from './skill-install-files.ts';
 
 const root = await mkdtemp(join(tmpdir(), 'occ-skill-install-check-'));
+process.env.HOME = process.env.USERPROFILE = root;
+delete process.env.OPENCHATCUT_DEV_PROFILE_ID;
+const { seedKeystore } = await import('../keystore.ts');
+const { installGitHubSkill } = await import('./skill-install.ts');
 const installed = join(root, 'installed');
 const originalFetch = globalThis.fetch;
 const skill = '---\nname: checked-skill\n---\n# Checked skill\n';
@@ -138,6 +140,8 @@ try {
   const result = await installGitHubSkill('fixtures/skill');
   assert.equal(result.source, 'api');
   assert.equal(result.slug, 'checked-skill');
+  assert.equal(result.installedAt, join('${OPENCHATCUT_SKILLS_DIR}', 'checked-skill'),
+    'show the override without copying the user’s absolute directory to the agent');
   assert.deepEqual(result.files, paths);
   assert.deepEqual(await readFile(join(installed, result.slug, paths[1]!)), contents[1]);
   assert.equal((await readFile(join(installed, result.slug, paths[2]!))).length, 0);

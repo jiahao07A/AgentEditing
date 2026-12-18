@@ -230,6 +230,8 @@ export interface TimelineItem extends TranscriptCarrier {
    * (variants / gapCaps stay valid). Playback concatenates ranges in this order.
    */
   transcriptPlayOrder?: number[];
+  /** Precise voice boundaries survive fractional speed, splits and text edits. */
+  agentVoiceBounds?: import('../transcript/voiceTiming').VoiceBounds;
   /**
    * AI Voice Isolation (isolate_voice / DeepFilterNet3).
    * `src` stays the original media; playback uses denoisedSrc for audio when set.

@@ -14,8 +14,9 @@
 // Both are asserted below, along with the cache/error behaviour that must not change.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { mkdtempSync } from 'node:fs';
-import { mkdir, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -24,6 +25,7 @@ import { once } from 'node:events';
 
 // The upload root comes from the runtime profile, resolved when media-dir loads.
 process.env.OPENCHATCUT_DATA_DIR = mkdtempSync(join(tmpdir(), 'derivative-queue-verify-'));
+process.env.OPENCHATCUT_DEV_PROFILE_ID = randomUUID(); // ignore any real MEDIA_DIR setting
 
 const { ffmpegBin } = await import('../server/media-binaries.ts');
 const { uploadDir } = await import('../server/media-dir.ts');
@@ -189,6 +191,40 @@ try {
 
   const missing = await waveform('/media/uploads/no-such-file.mp4');
   assert.equal(missing.status, 404);
+
+  // A relink can keep a path, size and timestamp. Only the source revision
+  // distinguishes the new clip from the already cached probe, proxy and poster.
+  const clip = join(uploads, 'verify-relink.avi');
+  const relink = async (format: string, revision: string) => {
+    const child = spawn(ffmpegBin(), [
+      '-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', format,
+      '-threads', '1', '-c:v', 'rawvideo', '-pix_fmt', 'yuv420p', clip,
+    ]);
+    const [code] = await once(child, 'close');
+    assert.equal(code, 0);
+    await utimes(clip, 1_700_000_000, 1_700_000_000);
+    const { size, mtimeMs } = await stat(clip);
+    const params = new URLSearchParams({ src: '/media/uploads/verify-relink.avi', sourceRevision: revision });
+    const response = await fetch(`${origin}/api/preview-proxy?${params}&force=1`);
+    assert.equal(response.status, 200);
+    const { source, proxy } = await response.json() as { source: { width: number }; proxy: { previewSrc: string } };
+    const video = await fetch(origin + proxy.previewSrc);
+    const poster = await fetch(`${origin}/api/media-poster?${params}`);
+    assert.equal(video.status, 200);
+    assert.equal(poster.status, 200);
+    return {
+      size, mtimeMs, width: source.width, url: proxy.previewSrc,
+      video: await video.arrayBuffer(), poster: await poster.arrayBuffer(),
+    };
+  };
+  const oldClip = await relink('color=red:s=64x32:r=4:d=1', 'source-v1-landscape');
+  const replacement = await relink('color=blue:s=32x64:r=4:d=1', 'source-v1-portrait');
+  assert.equal(oldClip.size, replacement.size);
+  assert.equal(oldClip.mtimeMs, replacement.mtimeMs);
+  assert.deepEqual([oldClip.width, replacement.width], [64, 32], 'relink must invalidate the probe');
+  assert.notEqual(oldClip.url, replacement.url, 'relink must invalidate the immutable URL');
+  assert.notDeepEqual(oldClip.video, replacement.video, 'relink must replace the preview');
+  assert.notDeepEqual(oldClip.poster, replacement.poster, 'relink must replace the poster');
 } finally {
   server.close();
   await rm(process.env.OPENCHATCUT_DATA_DIR!, { recursive: true, force: true });

@@ -1,5 +1,6 @@
 import { editedStreamFrames, itemEditOpts } from '../transcript/edit';
 import { hasOperationalTranscript } from '../transcript/types';
+import { hasVoiceEdits } from '../transcript/voiceTiming';
 import {
   sourceFramesToTimelineFrames,
   sourceWindowForTimelineRange,
@@ -59,7 +60,7 @@ function failure(itemId: string, code: SlipFailureCode, error: string): SlipFail
  * Plan a slip without mutating the timeline. The returned delta is expressed in
  * timeline frames. For continuous media, srcIn/sourceWindow are source-media
  * frames and playbackRate converts between domains. For word-driven audio they
- * are edited-stream frames and move 1:1 with timeline frames. Preview, reducer,
+ * are edited-stream frames and use the same rate conversion. Preview, reducer,
  * inspector, and agent commits all consume this one planner.
  */
 export function planSlip(
@@ -78,7 +79,7 @@ export function planSlip(
   if (!item.src) {
     return failure(itemId, 'source-unavailable', 'clip has no source media');
   }
-  const wordDriven = item.kind === 'audio' && hasOperationalTranscript(item);
+  const wordDriven = item.kind === 'audio' && hasOperationalTranscript(item) && hasVoiceEdits(item);
   let totalSourceFrames: number;
   let sourceSpan: number;
   if (wordDriven) {
@@ -88,7 +89,7 @@ export function planSlip(
       state.fps,
       itemEditOpts(item),
     );
-    sourceSpan = item.durationInFrames;
+    sourceSpan = timelineFramesToSourceFrames(item, item.durationInFrames);
     if (!(totalSourceFrames > 0) || !(sourceSpan > 0)) {
       return failure(itemId, 'no-source-handles', 'clip has no usable edited transcript stream');
     }
@@ -118,28 +119,14 @@ export function planSlip(
     return failure(itemId, 'invalid-delta', 'slip needs a finite deltaInFrames');
   }
   const requested = requestedDeltaInFrames;
-  const requestedSourceDelta = wordDriven
-    ? requested
-    : timelineFramesToSourceFrames(item, requested);
+  const requestedSourceDelta = timelineFramesToSourceFrames(item, requested);
   const srcInFrame = Math.max(0, Math.min(maxSrcInFrame, currentSrcInFrame + requestedSourceDelta));
   const appliedSourceDelta = srcInFrame - currentSrcInFrame;
-  const appliedDeltaInFrames = wordDriven
-    ? appliedSourceDelta
-    : sourceFramesToTimelineFrames(item, appliedSourceDelta);
-  const sourceWindow = wordDriven
-    ? { startFrame: srcInFrame, endFrame: srcInFrame + sourceSpan }
-    : sourceWindowForTimelineRange(
-        { ...item, srcInFrame },
-        0,
-        item.durationInFrames,
-      );
-  const minDeltaInFrames = wordDriven
-    ? -currentSrcInFrame
-    : sourceFramesToTimelineFrames(item, -currentSrcInFrame);
+  const appliedDeltaInFrames = sourceFramesToTimelineFrames(item, appliedSourceDelta);
+  const sourceWindow = sourceWindowForTimelineRange({ ...item, srcInFrame }, 0, item.durationInFrames);
+  const minDeltaInFrames = sourceFramesToTimelineFrames(item, -currentSrcInFrame);
   const maxSourceDelta = maxSrcInFrame - currentSrcInFrame;
-  const maxDeltaInFrames = wordDriven
-    ? maxSourceDelta
-    : sourceFramesToTimelineFrames(item, maxSourceDelta);
+  const maxDeltaInFrames = sourceFramesToTimelineFrames(item, maxSourceDelta);
 
   return {
     ok: true,
@@ -164,17 +151,9 @@ export function slipPreview(
   if (!plan.ok) return null;
   const item = state.items.find((candidate) => candidate.id === itemId);
   if (!item?.src || (item.kind !== 'video' && item.kind !== 'audio')) return null;
-  const wordDriven = item.kind === 'audio' && hasOperationalTranscript(item);
-  const visibleWindow = wordDriven
-    ? {
-        startFrame: plan.srcInFrame,
-        endFrame: plan.srcInFrame + Math.max(0, item.durationInFrames - 1),
-      }
-    : sourceWindowForTimelineRange(
-        { ...item, srcInFrame: plan.srcInFrame },
-        0,
-        Math.max(0, item.durationInFrames - 1),
-      );
+  const visibleWindow = sourceWindowForTimelineRange(
+    { ...item, srcInFrame: plan.srcInFrame }, 0, Math.max(0, item.durationInFrames - 1),
+  );
   return {
     itemId: item.id,
     itemName: item.name,

@@ -428,22 +428,14 @@ function createMediaRollbackToken(): string {
 }
 
 /**
- * Re-publish a cached blob to the same /media/uploads path (or best-effort same
- * name). Returns the path from the server (usually unchanged).
+ * Only restore to the original path. A failed range probe can mean a temporary
+ * network error, and a concurrent relink may have already populated the path.
  */
 export async function reuploadMediaBlob(rec: MediaBlobRecord): Promise<string> {
-  const { path } = await uploadMediaBlob(rec);
-  // If server minted a new name, re-key the cache.
-  if (path !== rec.src) {
-    await putMediaBlob(path, rec.blob, {
-      name: rec.name,
-      mime: rec.mime,
-      sourceRevision: rec.sourceRevision,
-      sourceSize: rec.sourceSize,
-      sourceModifiedAt: rec.sourceModifiedAt,
-    });
-    await deleteMediaBlob(rec.src);
-  }
+  const record = { ...rec, name: rec.src.slice(rec.src.lastIndexOf('/') + 1) };
+  if (uploadPathForRecord(record) !== rec.src) throw Error('Cannot safely restore this media path');
+  const { path, created } = await uploadMediaBlob(record, { ifAbsent: true });
+  if (path !== rec.src || !created) throw Error('Media target changed during recovery');
   return path;
 }
 
@@ -457,7 +449,7 @@ export interface EnsureMediaResult {
  * For each /media/uploads src: if disk is missing but IDB has the blob, re-upload.
  * Non-upload srcs are skipped. Best-effort; never throws.
  */
-export async function ensureMediaSrcs(srcs: string[]): Promise<EnsureMediaResult> {
+export async function ensureMediaSrcs(srcs: string[], canRestore?: (record: MediaBlobRecord) => boolean): Promise<EnsureMediaResult> {
   const result: EnsureMediaResult = { ok: [], restored: [], missing: [] };
   const unique = [...new Set(srcs.filter((s) => typeof s === 'string' && s.startsWith('/media/uploads/')))];
   for (const src of unique) {
@@ -467,7 +459,7 @@ export async function ensureMediaSrcs(srcs: string[]): Promise<EnsureMediaResult
         continue;
       }
       const rec = await getMediaBlob(src);
-      if (!rec) {
+      if (!rec || (canRestore && !canRestore(rec))) {
         result.missing.push(src);
         continue;
       }

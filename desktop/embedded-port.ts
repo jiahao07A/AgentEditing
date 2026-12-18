@@ -21,8 +21,8 @@ export interface EmbeddedPortLocation {
  *  state has no business following a sync service to another machine. */
 export function embeddedPortPath({ home = homedir(), profileId }: EmbeddedPortLocation = {}): string {
   const root = profileId
-    ? join(home, '.openchatcut', 'dev-profiles', profileId)
-    : join(home, '.openchatcut');
+    ? join(home, '.agentediting', 'dev-profiles', profileId)
+    : join(home, '.agentediting');
   return join(root, 'mcp-port');
 }
 
@@ -50,7 +50,7 @@ export function rememberPort(port: number, location: EmbeddedPortLocation = {}):
 }
 
 export interface ListenWithAffinityOptions extends EmbeddedPortLocation {
-  /** Overridable for tests; the real server always uses the documented port. */
+  /** The installed editor and isolated development use separate preferred ports. */
   readonly canonicalPort?: number;
   readonly log?: (message: string) => void;
 }

@@ -1,5 +1,5 @@
 import { createReadStream, createWriteStream } from 'node:fs';
-import { stat, unlink } from 'node:fs/promises';
+import { unlink } from 'node:fs/promises';
 import { pipeline } from 'node:stream/promises';
 import {
   createContentHashAccumulator,
@@ -14,25 +14,12 @@ export async function assembleHashedParts(
   await unlink(destination).catch(() => {});
   const output = createWriteStream(destination);
   const accumulator = createContentHashAccumulator();
-  let total = 0;
+  async function* chunks() {
+    for (const path of partPaths) yield* createReadStream(path);
+  }
   try {
-    for (const path of partPaths) {
-      const info = await stat(path);
-      if (info.size > Number.MAX_SAFE_INTEGER - total) {
-        throw new Error('multipart file exceeds safe byte accounting range');
-      }
-      total += info.size;
-      await pipeline(
-        createReadStream(path),
-        accumulator.createTransform(),
-        output,
-        { end: false },
-      );
-    }
-    await new Promise<void>((resolve, reject) => {
-      output.end(resolve);
-      output.on('error', reject);
-    });
+    // One pipeline owns the output and its listeners for the entire upload.
+    await pipeline(chunks(), accumulator.createTransform(), output);
   } catch (error) {
     output.destroy();
     await unlink(destination).catch(() => {});

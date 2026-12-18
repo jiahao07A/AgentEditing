@@ -55,7 +55,8 @@ await writeFileAsync(join(uploads, 'garbage.bin'), 'this is not media');
 
 try {
   // ── direct probe: raw ffprobe JSON that the tool's parser understands ──
-  const audioOnly = parseProbe(await probeMediaFile(tone));
+  const localProbe = await probeMediaFile(tone);
+  const audioOnly = parseProbe(localProbe);
   assert.equal(audioOnly.hasAudioTrack, true);
   assert.equal(audioOnly.hasVideoTrack, false, 'an mp3/wav has no video stream');
   assert.ok(audioOnly.durationSeconds && Math.abs(audioOnly.durationSeconds - 1) < 0.1, `duration ${audioOnly.durationSeconds}`);
@@ -100,7 +101,9 @@ try {
     assert.equal(ok.status, 200);
     assert.equal(ok.json.ok, true);
     assert.equal(parseProbe(ok.json.probe).hasAudioTrack, true);
-    assert.doesNotMatch(JSON.stringify(ok.json), /e2b|sandbox/i);
+    // Prove the endpoint returns the local ffprobe result. Its filename may
+    // legitimately contain "sandbox" when running from an isolated directory.
+    assert.deepEqual(ok.json, { ok: true, probe: localProbe });
 
     const video = await post({ source: '/media/uploads/clip.mp4' });
     assert.equal(video.status, 200);

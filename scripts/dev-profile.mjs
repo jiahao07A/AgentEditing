@@ -105,7 +105,7 @@ async function ensurePrivateDirectory(directory) {
 }
 
 async function ensureProfileDirectories(homeDir, profileId) {
-  const appRoot = join(homeDir, '.openchatcut');
+  const appRoot = join(homeDir, '.agentediting');
   const profilesRoot = join(appRoot, 'dev-profiles');
   const rootDir = join(profilesRoot, profileId);
   const directories = [
@@ -218,7 +218,21 @@ export async function profileChildEnvironment(
   ensureBrowserImpl,
 ) {
   const saved = await readProfileEnv(profile.keystorePath);
-  const environment = { ...baseEnvironment, ...saved, [DEV_PROFILE_ID_ENV]: profile.id };
+  const environment = { ...baseEnvironment, ...saved };
+  // Windows passes keys case-insensitively. A stale spelling must not win when
+  // spawning npm or Electron and redirect this checkout to an installed library.
+  const reserved = new Set([
+    DEV_PROFILE_ID_ENV, 'OPENCHATCUT_DATA_DIR', 'OPENCHATCUT_SETTINGS_FILE',
+    'OPENCHATCUT_PROJECT_STORE_AUTH_DIR', 'OPENCHATCUT_GENERATION_JOB_STORE', 'OPENCHATCUT_RUN_RECOVERY_DB',
+    'OPENCHATCUT_SKILLS_DIR', 'AGENTEDITING_OPENCHATCUT_TOKEN', 'OPENCHATCUT_MCP_TOKEN',
+  ]);
+  for (const name of Object.keys(environment)) {
+    if (reserved.has(name.toUpperCase())) delete environment[name];
+  }
+  environment[DEV_PROFILE_ID_ENV] = profile.id;
+  if (Object.hasOwn(saved, 'OPENCHATCUT_MCP_TOKEN')) {
+    environment.OPENCHATCUT_MCP_TOKEN = saved.OPENCHATCUT_MCP_TOKEN;
+  }
   if (!environment.CC_BROWSER_EXECUTABLE) {
     const shellPath = await resolveDevHeadlessShell(environment, ensureBrowserImpl);
     if (shellPath) environment.CC_BROWSER_EXECUTABLE = shellPath;
@@ -275,6 +289,20 @@ async function runVite(profile, args) {
 async function main() {
   const profile = await resolveDevProfile();
   const args = process.argv.slice(2);
+  if (args[0] === '--desktop') {
+    // A separate, runnable npm script for the final stage let callers bypass
+    // profile isolation and open the installed library. Keep all stages here.
+    for (const task of ['build', 'desktop:build:main']) {
+      const code = await runProfileCommand(profile, 'npm', ['run', task]);
+      if (code !== 0) {
+        process.exitCode = code;
+        return;
+      }
+    }
+    const { default: electron } = await import('electron');
+    process.exitCode = await runProfileCommand(profile, electron, ['desktop-dist/main.mjs', ...args.slice(1)]);
+    return;
+  }
   if (args[0] === '--exec') {
     const command = args[1];
     if (!command) throw new Error('--exec requires a command');

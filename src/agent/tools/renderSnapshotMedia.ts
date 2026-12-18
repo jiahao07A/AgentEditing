@@ -2,6 +2,7 @@ import type { ProjectDoc, TimelineState } from '../../editor/types';
 import { collectExportMediaPlan } from '../../export/exportMediaPlan';
 import { materializeBlobMedia } from '../../export/materializeBlobMedia';
 import { ensureMediaSrcs } from '../../persist/mediaBlobStore';
+import { matchesRecoveryRevision, mediaSources } from '../../media/recoverySources';
 
 export interface BrowserRenderSnapshotInput {
   state: TimelineState;
@@ -62,8 +63,15 @@ export async function prepareBrowserRenderSnapshots(
       .map((reference) => reference.source)
       .filter((source) => source.startsWith('/media/uploads/')),
   )];
-  await (options.ensureLocalMedia ?? ((sources: readonly string[]) => ensureMediaSrcs([...sources])))(localSources)
-    .catch(() => undefined);
+  if (options.ensureLocalMedia) {
+    await options.ensureLocalMedia(localSources).catch(() => undefined);
+  } else if (localSources.length) {
+    const revisions = mediaSources({
+      assets: [...(project?.assets ?? []), ...(state.assets ?? [])],
+      timelines: [...(project?.timelines ?? []), state],
+    });
+    await ensureMediaSrcs(localSources, rec => matchesRecoveryRevision(revisions.get(rec.src), rec.sourceRevision));
+  }
 
   const blobReferences = plan.references.filter((reference) => reference.source.startsWith('blob:'));
   if (!blobReferences.length) return {

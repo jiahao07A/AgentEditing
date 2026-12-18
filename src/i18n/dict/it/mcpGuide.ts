@@ -1,13 +1,17 @@
 // Italian translations for the external agent (MCP) guide.
 export default {
   '外部 Agent 接入 (MCP)': 'Accesso Agent esterno (MCP)',
-  'OpenChatCut 暴露一个 Streamable HTTP MCP 端点。Claude Code / Codex / Cursor 等外部 Agent 接入后,与内置 Agent 共用同一套编辑工具,可直接读写当前工程。': 'OpenChatCut espone un endpoint MCP HTTP streamable. Agent esterni come Claude Code, Codex e Cursor condividono gli stessi strumenti dell’Agent integrato e possono leggere/modificare il progetto corrente.',
+  'AgentEditing 暴露一个 Streamable HTTP MCP 端点。Claude Code / Codex / Cursor 等外部 Agent 接入后,与内置 Agent 共用同一套编辑工具,可直接读写当前工程。': 'AgentEditing espone un endpoint MCP HTTP streamable. Agent esterni come Claude Code, Codex e Cursor condividono gli stessi strumenti dell’Agent integrato e possono leggere/modificare il progetto corrente.',
   '端点地址': 'Endpoint',
   '内置 Agent 与外部 MCP': 'Agent integrato e MCP esterno',
   '内置 Agent 会先生成可预览的修改提案，由你应用或拒绝；外部 MCP 使用独立编辑会话，manual 模式等待审核，auto 模式在 review 时直接应用。两者都只通过 EditorCore 命令修改工程。': 'L’Agent integrato crea prima una proposta verificabile da applicare o rifiutare. MCP esterno usa una sessione separata: manual attende revisione, auto applica in review. Entrambi modificano solo tramite comandi EditorCore.',
   '连接本地模型': 'Collega un modello locale',
   '打开 设置 → Agent 模型 → Agent 大脑 → OpenAI，填写本地或兼容服务的 API URL 和模型；按服务选择 Responses API 或 Chat Completions API，再点“测试并读取模型”。仅在服务要求时填写 API Key。': 'Apri Impostazioni -> Modello Agent -> Cervello Agent -> OpenAI, inserisci URL API e modello del servizio locale/compatibile, scegli Responses API o Chat Completions, poi “Testa e leggi modelli”. Inserisci API Key solo se richiesta.',
   '复制到剪贴板': 'Copia negli appunti',
+  '开发版不会修改全局配置。请刷新编辑器，查看手动连接说明。': 'La versione di sviluppo non modifica le impostazioni globali. Ricarica la pagina per vedere le istruzioni.',
+  '开发版手动连接': 'Collega manualmente la versione di sviluppo',
+  '在客户端仅供本机使用的项目设置中新增名为 agentediting-dev 的 Streamable HTTP 服务，填写上方端点和下方请求头。保留安装版的 openchatcut 配置，不要改动全局环境变量或将令牌提交到 Git。': 'Nelle impostazioni locali del progetto nel client aggiungi un server Streamable HTTP chiamato agentediting-dev. Usa il relativo endpoint qui sopra e le intestazioni HTTP qui sotto. Mantieni la voce openchatcut della versione installata e le variabili di ambiente globali. Non salvare il token in Git.',
+  '显示开发版请求头，含私密令牌': 'Mostra le intestazioni HTTP della versione di sviluppo con il token privato',
   '正在读取 MCP 连接令牌…': 'Lettura token MCP...',
   '无法读取 MCP 连接令牌，请从受信任的编辑器窗口重试。': 'Impossibile leggere il token MCP. Riprova da una finestra editor attendibile.',
   'MCP 端点始终要求 Bearer 令牌。令牌在首次启动时生成并保存在本机，重启后保持不变，配置一次即可持续使用；OPENCHATCUT_MCP_TOKEN 环境变量可覆盖。令牌只在当前受信任编辑器会话中显示，不写入工程、聊天或浏览器存储。': 'L’endpoint MCP richiede sempre un token Bearer. Il token viene generato al primo avvio e resta su questo PC; dopo il riavvio non cambia, quindi basta configurarlo una volta. OPENCHATCUT_MCP_TOKEN puo sovrascriverlo. Il token viene mostrato solo nella sessione editor attendibile e non viene scritto nel progetto, nella chat o nello storage browser.',

@@ -1,4 +1,5 @@
 import type { MediaAsset, ProjectDoc, Timeline, TimelineItem, TimelineState } from './types';
+import { liftMediaFolder, removeMediaFolder } from './mediaFolderDeletion.js';
 import { activeTimeline } from './types';
 import { fitItemToDuration } from './clipFit';
 import { reconcileTransitions } from './transitionReconcile';
@@ -107,6 +108,8 @@ export function projectReduce(p: ProjectDoc, a: AnyAction): ProjectDoc {
         return { ...p, mediaFolders: p.mediaFolders.map((item) => item.id === a.id ? { ...item, name: a.name } : item) };
       }
       case 'pool.deleteFolder':
+        if (a.mode === 'remove') return removeMediaFolder(p, a.id, a.scope);
+        if (a.mode === 'lift') return liftMediaFolder(p, a.id);
         if (!p.mediaFolders.some((folder) => folder.id === a.id)) return p;
         if (p.assets.some((asset) => asset.folderId === a.id) || p.mediaFolders.some((folder) => folder.parentId === a.id)) return p;
         return { ...p, mediaFolders: p.mediaFolders.filter((folder) => folder.id !== a.id) };
@@ -175,6 +178,7 @@ export function projectReduce(p: ProjectDoc, a: AnyAction): ProjectDoc {
           sourceModifiedAt: a.sourceModifiedAt,
           sourceFilename: 'sourceFilename' in a ? a.sourceFilename : asset.sourceFilename,
           originalFilePath: 'originalFilePath' in a ? a.originalFilePath : asset.originalFilePath,
+          copySourceKey: a.copySourceKey,
           // Exact clocks belong to the old source bytes and must be re-probed.
           sourceTimecode: undefined,
           captureClock: undefined,

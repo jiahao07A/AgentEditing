@@ -92,8 +92,11 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
 async function settingsBody(restartRequired = false) {
   const profile = runtimeProfile();
   const status = keyStatus();
-  const configured = readDataDirPointer() ?? '';
-  const pending = isIsolatedDevProfile(profile) || process.env[DATA_DIR_ENV]?.trim() ? null : await readPendingRelocation();
+  // A dev checkout or pinned runtime has no relationship to the installed
+  // editor's storage pointer, even when that pointer is malformed.
+  const fixedRoot = isIsolatedDevProfile(profile) || Boolean(process.env[DATA_DIR_ENV]?.trim());
+  const configured = fixedRoot ? profile.rootDir : readDataDirPointer() ?? '';
+  const pending = fixedRoot ? null : await readPendingRelocation();
   return {
     ...status,
     keys: { ...status.keys, [DATA_DIR_ENV]: { configured: Boolean(configured), source: configured ? 'runtime' : 'none' } },

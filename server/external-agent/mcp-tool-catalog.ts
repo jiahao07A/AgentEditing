@@ -17,7 +17,7 @@ import type { McpSession } from './mcp.ts';
 
 const PROJECT_SELECTOR = {
   type: 'string',
-  description: 'OpenChatCut project id. It must match the project bound to this MCP transport session.',
+  description: 'AgentEditing project id. It must match the project bound to this MCP transport session.',
 };
 
 export function fullMcpTools(session?: McpSession): Tool[] {

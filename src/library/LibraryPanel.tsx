@@ -94,7 +94,7 @@ interface LibraryPanelProps {
   onUseMediaAI: (assets: MediaAsset[]) => void;
   onCreateMediaFolder: (name: string, parentId?: string) => string;
   onRenameMediaFolder: (id: string, name: string) => void;
-  onDeleteMediaFolder: (id: string) => void;
+  onDeleteMediaFolder: import('../editor/storeCommands').EditorCommands['deleteMediaFolder'];
   onMoveMediaAssets: (ids: string[], folderId?: string) => void;
   onRenameMediaAsset: (id: string, name: string) => void;
   onRenameMediaAssets: (entries: Array<{ id: string; name: string }>) => void;

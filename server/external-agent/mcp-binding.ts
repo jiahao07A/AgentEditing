@@ -42,12 +42,12 @@ function defaultBrowserProjectId(): string {
   if (!connected.length) {
     throw new ExternalEditorCallError(
       'rejected',
-      'No OpenChatCut editor is connected. Call target_project with an existing project id for offline editing, or open the editor.',
+      'No AgentEditing editor is connected. Call target_project with an existing project id for offline editing, or open the editor.',
     );
   }
   throw new ExternalEditorCallError(
     'rejected',
-    'Multiple OpenChatCut projects are open; call target_project with the intended project.',
+    'Multiple AgentEditing projects are open; call target_project with the intended project.',
   );
 }
 
@@ -74,7 +74,7 @@ function rebindToCurrentEditor(session: McpBindingSession): EditorBinding | null
 }
 
 function editorReplacedMessage(projectId: string): string {
-  return `The OpenChatCut editor for project ${projectId} reloaded or changed, so this MCP session was re-bound to it automatically. `
+  return `The AgentEditing editor for project ${projectId} reloaded or changed, so this MCP session was re-bound to it automatically. `
     + 'Edit sessions started before that are now orphaned: call list_edit_sessions, then recover_edit_session '
     + 'with action "resume" (or "discard"), and retry this call.';
 }
@@ -160,7 +160,7 @@ export function bindBrowserForCall(
   }
   const binding = editorBinding(projectId);
   if (!binding || !editorBindingMatches(binding)) {
-    throw new ExternalEditorCallError('rejected', `Project ${projectId} is not open in a connected OpenChatCut editor.`);
+    throw new ExternalEditorCallError('rejected', `Project ${projectId} is not open in a connected AgentEditing editor.`);
   }
   session.binding = binding;
   return binding;
@@ -184,7 +184,7 @@ export async function targetMcpProject(
   if (session.binding) {
     const browser = editorBinding(projectId);
     if (!browser || !editorBindingMatches(browser)) {
-      throw new ExternalEditorCallError('rejected', `Project ${projectId} is not open in a connected OpenChatCut editor.`);
+      throw new ExternalEditorCallError('rejected', `Project ${projectId} is not open in a connected AgentEditing editor.`);
     }
     if (session.id) orphanStaleEditorSessions(session.id, browser);
     session.binding = browser;

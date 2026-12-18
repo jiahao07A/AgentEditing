@@ -105,6 +105,8 @@ try {
   // it (ENOTEMPTY under the parallel suite).
   const { persistJobs } = await import('./generation-job-store.ts');
   await persistJobs().catch(() => undefined);
+  (await import('../storage/fulltext-search.ts')).resetSearchForTests();
+  (await import('../storage/sqlite-store.ts')).closeSqliteProjectStore();
   await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   process.env = oldEnv;
 }

@@ -11,7 +11,7 @@ import {
   runtimeAssetFailure,
 } from './runtime-preflight.ts';
 
-const resourcesPath = join('C:', 'Program Files', 'OpenChatCut', 'resources');
+const resourcesPath = join('C:', 'Program Files', 'AgentEditing', 'resources');
 const ffmpegPath = join(resourcesPath, 'app.asar.unpacked', 'node_modules', 'ffmpeg-static', 'ffmpeg.exe');
 
 const windows = packagedRuntimeAssetChecks({ resourcesPath, platform: 'win32', ffmpegPath });
@@ -68,7 +68,7 @@ for (const path of [join(resourcesPath, 'dist', 'index.html'), join(resourcesPat
 }
 assert.match(failure, /杀毒软件/, 'the message names the usual cause in Chinese');
 assert.match(failure, /antivirus/, 'and in English');
-assert.match(failure, /Reinstall OpenChatCut/, 'and tells the user what to do');
+assert.match(failure, /Reinstall AgentEditing/, 'and tells the user what to do');
 
 // Issue #262: a directory satisfies existsSync, so the old check passed it through to
 // the Windows mirror, which copied it as ffmpeg.exe and died with EPERM. A directory

@@ -34,9 +34,9 @@ assert.deepEqual(
   'inline CJK tokens share one flex run without synthetic word gaps',
 );
 assert.deepEqual(
-  buildCaptionWordRuns(words(['OpenChatCut', '让', '剪辑', '更', '简单', 'today']), false)
+  buildCaptionWordRuns(words(['AgentEditing', '让', '剪辑', '更', '简单', 'today']), false)
     .map((run) => run.words.map((word) => word.text)),
-  [['OpenChatCut'], ['让', '剪辑', '更', '简单'], ['today']],
+  [['AgentEditing'], ['让', '剪辑', '更', '简单'], ['today']],
   'mixed-script captions preserve spacing only at script boundaries',
 );
 assert.equal(

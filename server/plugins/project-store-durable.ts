@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { open, rename, rm } from 'node:fs/promises';
 import { dirname } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 
 interface DurableHandle {
   writeFile?: (data: string | Uint8Array) => Promise<void>;
@@ -23,7 +24,20 @@ const DEFAULT_ATOMIC_OPERATIONS: AtomicWriteOperations = {
       close: async () => handle.close(),
     };
   },
-  rename,
+  async rename(source, target) {
+    // Windows scanners and readers may briefly deny replacement. Retry the
+    // atomic rename only, keeping the previous file intact on every failure.
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await rename(source, target);
+        return;
+      } catch (error) {
+        if (process.platform !== 'win32' || attempt >= 5 ||
+            !['EPERM', 'EACCES', 'EBUSY'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
+        await delay(20 * (attempt + 1));
+      }
+    }
+  },
   rm,
 };
 

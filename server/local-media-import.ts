@@ -1,12 +1,12 @@
+import { hashImportFile } from './import-hash.ts';
 import { randomUUID } from 'node:crypto';
-import { stat } from 'node:fs/promises';
+import { rename, stat, unlink } from 'node:fs/promises';
 import { basename, extname, join } from 'node:path';
 import { ffmpegBin, ffprobeBin } from './media-binaries.ts';
 import { ffmpegThreadArgs, spawnMediaProcess } from './media-process.ts';
 import { resolveUploadFile, uploadDir } from './media-dir.ts';
 import { registerMediaReference } from './media-references.ts';
 import { normalizeSha256Hash } from '../shared/content-hash.ts';
-import { sha256File } from '../shared/node-content-hash.ts';
 import {
   normalizationAbortError,
   throwIfNormalizationAborted,
@@ -31,7 +31,7 @@ export interface LocalMediaImportDependencies {
 
 const DEFAULT_LOCAL_MEDIA_IMPORT_DEPENDENCIES: LocalMediaImportDependencies = {
   stat: (path) => stat(path),
-  hashFile: sha256File,
+  hashFile: hashImportFile,
   registerReference: registerMediaReference,
 };
 
@@ -143,7 +143,17 @@ export async function createTransparentMovProxy(
   if (!isTransparentMovProbe(probe.streams?.[0])) return null;
 
   const proxyName = `${basename(storedName, '.mov')}.alpha.webm`;
-  const destination = join(uploadDir(), proxyName);
-  await run(ffmpegBin(), transparentMovProxyArgs(source, destination), 60 * 60_000, signal);
+  // A migrated proxy can be hard-linked to the archived library. Only replace
+  // our directory entry after FFmpeg has finished writing a fresh file.
+  const directory = uploadDir();
+  const temporary = join(directory, `.${randomUUID()}.tmp.webm`);
+  try {
+    await run(ffmpegBin(), transparentMovProxyArgs(source, temporary), 60 * 60_000, signal);
+    throwIfNormalizationAborted(signal);
+    await rename(temporary, join(directory, proxyName));
+  } catch (error) {
+    await unlink(temporary).catch(() => {});
+    throw error;
+  }
   return { src: `/media/uploads/${proxyName}` };
 }

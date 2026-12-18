@@ -4,6 +4,7 @@
 // npx tsx src/editor/transcriptEditTiming.verify.ts
 import assert from 'node:assert/strict';
 import { reduce } from './reduce';
+import { transcriptSegments } from '../export/fcpxml';
 import { mediaWindowWords } from '../transcript/edit';
 import { sourceSpanForSpeed } from './sourceLimit';
 import type { TimelineItem, TimelineState } from './types';
@@ -66,13 +67,15 @@ const captionText = (it: TimelineItem): string =>
   assert.deepEqual(byId(reduce(out, { type: 'clearEdits', id: 'v' }), 'v').deletedWordIdx, [], 'clear_edits clears the deletions');
 }
 {
-  // Audio is the word-driven path and must stay byte-identical: same clip, audio track.
+  // A word edit removes the selected span but never the three untranscribed tail frames.
   const s = stateOf([item({ id: 'a', track: 'A1', kind: 'audio', transcript: words(10) })]);
-  assert.equal(byId(reduce(s, { type: 'toggleWord', id: 'a', idx: 2 }), 'a').durationInFrames, 264,
-    'audio word delete still shrinks (unchanged)');
+  const edited = byId(reduce(s, { type: 'toggleWord', id: 'a', idx: 2 }), 'a');
+  assert.equal(edited.durationInFrames, 267);
+  assert.deepEqual(transcriptSegments(edited, fps)?.map(seg => [seg.srcStartFrame, seg.srcEndFrame]),
+    [[0, 57], [90, 300]], 'remove the selected word with its adjacent gaps and preserve the original end');
   const cleaned = reduce(stateOf([item({ id: 'a', track: 'A1', kind: 'audio', transcript: words(10) })]),
     { type: 'cleanScript', id: 'a', removeFillers: false, silenceFrames: 4 });
-  assert.ok(byId(cleaned, 'a').durationInFrames < 300, 'audio clean_script with a silence cap still shrinks (unchanged)');
+  assert.equal(byId(cleaned, 'a').durationInFrames, 300, 'three-frame gaps do not exceed a four-frame cap');
 }
 
 // ── BUG 2: split of a clip with deleted words keeps both halves' captions ───
@@ -102,9 +105,14 @@ const captionText = (it: TimelineItem): string =>
     { type: 'toggleWord', id: 'a', idx: 1 });
   assert.equal(byId(s, 'a').durationInFrames, 84, 'audio edit state: 117 → 84 after deleting b');
   const split = reduce(s, { type: 'split', id: 'a', atFrame: 40, newId: 'a2' });
-  assert.equal(txt(byId(split, 'a')), 'a,b,c', 'audio left half unchanged');
-  assert.equal(txt(byId(split, 'a2')), 'd', 'audio right half unchanged — the edited-stream mapping is kept');
-  assert.equal(byId(split, 'a2').srcInFrame, 0, 'word-driven right half still restarts its own word stream');
+  // Keep stable word indices for later restore and compare actual playback on each side.
+  const left = byId(split, 'a'), right = byId(split, 'a2');
+  assert.equal(left.durationInFrames, 40);
+  assert.equal(right.durationInFrames, 44);
+  assert.deepEqual(transcriptSegments(left, fps)?.map(seg => [seg.srcStartFrame, seg.srcEndFrame]),
+    [[0, 27], [60, 73]], 'left plays a and the first 13 frames of c');
+  assert.deepEqual(transcriptSegments(right, fps)?.map(seg => [seg.srcStartFrame, seg.srcEndFrame]),
+    [[73, 117]], 'right resumes in c without replaying a or the deleted word');
 }
 
 // ── BUG 3: a speed change must round-trip to the original cut ───────────────

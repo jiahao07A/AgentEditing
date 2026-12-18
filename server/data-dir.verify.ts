@@ -37,7 +37,7 @@ try {
 
   // 2. Pointer file: fixed location outside the movable root, written 0600, read back
   // expanded, and cleared by an empty value (twice in a row must not throw).
-  assert.equal(dataDirPointerPath(home), join(home, '.openchatcut', 'data-dir.json'));
+  assert.equal(dataDirPointerPath(home), join(home, '.agentediting', 'data-dir.json'));
   assert.equal(readDataDirPointer(home), null);
   const chosen = join(fixture, 'chosen');
   await writeDataDirPointer(chosen, home);
@@ -142,7 +142,7 @@ try {
     join(destination, 'media', 'uploads'),
   );
   assert.equal(
-    relocatedMediaDestination(null, join(fixture, 'home', '.openchatcut'), defaultUploads),
+    relocatedMediaDestination(null, join(fixture, 'home', '.agentediting'), defaultUploads),
     defaultUploads,
   );
 

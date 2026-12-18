@@ -27,8 +27,10 @@ import { codexTurnManager } from '../codex/turn-manager.ts';
 
 const JSON_BODY_LIMIT = 4 * 1024 * 1024;
 const TOOL_RESULT_BODY_LIMIT = 32 * 1024 * 1024;
-const MODEL_LIST_TIMEOUT_MS = 6_000;
-const ACCOUNT_READ_TIMEOUT_MS = 8_000;
+// On a cold login Codex may refresh its catalog before answering account/read.
+// A slow read must not tear down the shared process or cancel unrelated turns.
+const MODEL_LIST_TIMEOUT_MS = 20_000;
+const ACCOUNT_READ_TIMEOUT_MS = 30_000;
 const OFFICIAL_LOGIN_HOSTS = ['openai.com', 'chatgpt.com'] as const;
 
 class HttpError extends Error {
@@ -140,7 +142,16 @@ function accountSummary(value: unknown): CodexAccountSummary | null {
   };
 }
 
-async function codexStatus(): Promise<CodexAgentStatus> {
+export async function readCodexAccount(client: CodexAppServerClient): Promise<CodexAccountSummary | null> {
+  const response = object(await client.request(
+    'account/read',
+    { refreshToken: false },
+    { timeoutMs: ACCOUNT_READ_TIMEOUT_MS },
+  ));
+  return accountSummary(response?.account);
+}
+
+async function codexStatus(syncLogin = false): Promise<CodexAgentStatus> {
   const installation = await inspectCodexInstallation();
   if (!installation.installed) {
     activeClient?.stop();
@@ -160,24 +171,35 @@ async function codexStatus(): Promise<CodexAgentStatus> {
   }
   try {
     const { client } = await requireClient();
-    const response = object(await client.request(
-      'account/read',
-      { refreshToken: false },
-      { timeoutMs: ACCOUNT_READ_TIMEOUT_MS, restartOnTimeout: true },
-    ));
+    if (syncLogin) {
+      if (codexTurnManager.busy || client.loginPending) {
+        throw new HttpError(409, '请等待 Codex 任务或登录完成后再刷新。');
+      }
+      try {
+        client.refreshSystemLogin();
+      } catch {
+        throw new HttpError(409, '无法同步 Codex 登录，请确认账号切换完成后重试。');
+      }
+    }
+    const account = await readCodexAccount(client);
     return {
       installed: true,
       version: installation.version,
-      account: accountSummary(response?.account),
+      account,
       loginPending: client.loginPending,
     };
-  } catch {
+  } catch (error) {
+    if (error instanceof HttpError && syncLogin) throw error;
     return {
       installed: true,
       version: installation.version,
       account: null,
       loginPending: activeClient?.loginPending ?? false,
-      error: 'Codex app-server is unavailable. Restart OpenChatCut and try again.',
+      error: error instanceof CodexTimeoutError
+        ? error.method === 'initialize'
+          ? 'Codex 启动超时，请稍后刷新状态。'
+          : '读取 Codex 账号超时，请检查网络或代理后再次刷新状态。'
+        : 'Codex 服务暂时不可用，请重新刷新状态。',
     };
   }
 }
@@ -235,7 +257,7 @@ async function codexModels(): Promise<CodexAgentModelsResponse> {
     const response = await client.request(
       'model/list',
       { limit: 100, includeHidden: false },
-      { timeoutMs: MODEL_LIST_TIMEOUT_MS, restartOnTimeout: true },
+      { timeoutMs: MODEL_LIST_TIMEOUT_MS },
     );
     return { models: mapCodexModels(response) };
   } catch (error) {
@@ -405,6 +427,10 @@ function routePath(req: IncomingMessage): string {
 async function handleCodexRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
   const path = routePath(req);
   if (path === '/status' && req.method === 'GET') return sendJson(res, 200, await codexStatus());
+  if (path === '/status' && req.method === 'POST') {
+    await readJson(req);
+    return sendJson(res, 200, await codexStatus(true));
+  }
   if (path === '/models' && req.method === 'GET') return sendJson(res, 200, await codexModels());
   if (path === '/login/start' && req.method === 'POST') return sendJson(res, 200, await startLogin(await readJson(req)));
   if (path === '/login/cancel' && req.method === 'POST') {

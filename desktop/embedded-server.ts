@@ -26,8 +26,14 @@ export interface EmbeddedServer {
   origin: string;
 }
 
-async function seedFromEnvLocal(): Promise<void> {
-  const text = await readFile(resolve(process.cwd(), '.env.local'), 'utf8').catch(() => '');
+async function seedProfileSettings(): Promise<void> {
+  const profile = runtimeProfile();
+  // Match Vite: an isolated checkout may bootstrap from .env.local only
+  // until it saves its own settings. Later launches must read what setKeys wrote.
+  const text = await readFile(profile.keystorePath, 'utf8').catch((error: NodeJS.ErrnoException) => {
+    if (profile.mode !== 'isolated-dev' || error.code !== 'ENOENT' || process.env.CC_SMOKE === '1') return '';
+    return readFile(resolve(process.cwd(), '.env.local'), 'utf8').catch(() => '');
+  });
   seedDesktopEnv(text);
 }
 
@@ -75,7 +81,7 @@ export function mountAssemblyAiProxy(
 export async function startEmbeddedServer(distDir: string): Promise<EmbeddedServer> {
   // Product files (fonts, voice samples, LUTs, …) live in resources/dist when packaged.
   registerProductAssetRoot(distDir);
-  await seedFromEnvLocal();
+  await seedProfileSettings();
 
   const app = createMiniConnect((err) => {
     console.error('[embedded-server]', err instanceof Error ? err.message : err);
@@ -107,14 +113,11 @@ export async function startEmbeddedServer(distDir: string): Promise<EmbeddedServ
   app.use('/media/uploads', uploadsMiddleware());
   app.use(distStaticMiddleware(distDir));
 
-  // Port policy: canonical 5199 first (the documented external-MCP address),
-  // then the fallback used last time it was busy, then a fresh random port that
-  // becomes the remembered one. See listenWithAffinity for why the fallback has
-  // to be stable: a random port per launch silently broke registered agents.
+  // Reserve 5199 for the installed editor even when the dev checkout starts first.
   const profile = runtimeProfile();
   const port = await listenWithAffinity(
     server,
-    profile.mode === 'isolated-dev' ? { profileId: profile.id } : {},
+    profile.mode === 'isolated-dev' ? { profileId: profile.id, canonicalPort: 5200 } : {},
   );
   return { server, port, origin: `http://127.0.0.1:${port}` };
 }

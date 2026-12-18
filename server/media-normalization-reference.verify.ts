@@ -5,14 +5,7 @@ import { access, appendFile, copyFile, mkdir, mkdtemp, readFile, readdir, rename
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { createServer, type ViteDevServer } from 'vite';
-import { ffmpegBin, ffprobeBin } from './media-binaries.ts';
-import { normalizeMediaFile, previewNormalizeMediaFile } from './media-normalization-runner.ts';
 import { sha256File } from '../shared/node-content-hash.ts';
-import { registerMediaReference } from './media-references.ts';
-import { uploadDir } from './media-dir.ts';
-import { isIsolatedDevProfile } from './runtime-profile.ts';
-import { normalizeMediaPlugin } from './plugins/normalize-media.ts';
-import { writeNormalizeCacheRecord } from './media-normalization-cache.ts';
 
 const run = promisify(execFile);
 const root = await mkdtemp(join(tmpdir(), 'openchatcut-normalize-reference-'));
@@ -21,6 +14,19 @@ const output = join(root, 'managed', 'normalized.mp4');
 let server: ViteDevServer | undefined;
 
 try {
+  // The HTTP route captures the active upload directory at import time. Give
+  // it its own disposable profile even if npm test runs inside a dev checkout.
+  process.env.HOME = process.env.USERPROFILE = root;
+  process.env.OPENCHATCUT_DEV_PROFILE_ID = '57b7a882-52e2-421d-8418-3ac2293ed475';
+  process.env.OPENCHATCUT_DATA_DIR = join(root, 'isolated');
+  const { uploadDir } = await import('./media-dir.ts');
+  const managed = uploadDir();
+  assert.equal(managed, join(root, 'isolated', 'media', 'uploads'));
+  const { ffmpegBin, ffprobeBin } = await import('./media-binaries.ts');
+  const { normalizeMediaFile, previewNormalizeMediaFile } = await import('./media-normalization-runner.ts');
+  const { registerMediaReference } = await import('./media-references.ts');
+  const { normalizeMediaPlugin } = await import('./plugins/normalize-media.ts');
+  const { writeNormalizeCacheRecord } = await import('./media-normalization-cache.ts');
   await mkdir(join(root, 'managed'), { recursive: true });
   await run(ffmpegBin(), [
     '-y', '-f', 'lavfi', '-i', 'color=c=red:s=160x90:d=0.2',
@@ -41,14 +47,6 @@ try {
   assert.equal(await sha256File(source), sourceHash, 'normalization must never replace an external source');
   await assert.doesNotReject(access(output));
 
-  if (!isIsolatedDevProfile()) {
-    // The reference route writes into the active upload directory; without an
-    // isolated profile this verify would touch the developer's real store.
-    await rm(root, { recursive: true, force: true });
-    console.log('media-normalization-reference.verify: skipped (requires an isolated dev profile)');
-    process.exit(0);
-  }
-  const managed = uploadDir();
   await mkdir(managed, { recursive: true });
   const pcmSource = join(root, 'camera-original.mov');
   await run(ffmpegBin(), [
@@ -187,7 +185,7 @@ try {
   const identityRecordPath = join(root, `.${basename(identityOutput)}.normalization.json`);
   const identityRecord = JSON.parse(await readFile(identityRecordPath, 'utf8'));
   const identityKey = JSON.parse(identityRecord.key);
-  assert.equal(identityKey.version, 3);
+  assert.equal(identityKey.version, 4);
   assert.equal(identityRecord.version, 3);
   for (const [path, record] of [[identitySource, identityKey], [identityOutput, identityRecord]] as const) {
     const info = await stat(path, { bigint: true });
@@ -195,6 +193,10 @@ try {
       assert.equal(record[field], String(info[field]), `${field} must retain the exact bigint value`);
     }
   }
+  const oldTimingKey = JSON.stringify({ ...identityKey, version: 3 });
+  await writeFile(identityRecordPath, JSON.stringify({ ...identityRecord, key: oldTimingKey }));
+  assert.equal((await previewNormalizeMediaFile(identityOptions)).reused, false,
+    'do not reuse outputs whose first DTS was forced to zero');
   await writeFile(identityRecordPath, JSON.stringify({ ...identityRecord, version: 2 }));
   assert.equal((await previewNormalizeMediaFile(identityOptions)).reused, false, 'old sidecars must be misses');
   await writeFile(identityRecordPath, JSON.stringify({ ...identityRecord, ino: String(BigInt(identityRecord.ino) + 1n) }));

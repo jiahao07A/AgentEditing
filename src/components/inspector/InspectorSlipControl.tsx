@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { SlipPlan, SlipResult } from '../../editor/slip';
+import { timelineFramesToSourceFrames } from '../../editor/sourceLimit';
 import type { TimelineItem } from '../../editor/types';
 import { useT } from '../../i18n/locale';
 import { Icon } from '../icons';
@@ -34,11 +35,8 @@ export function InspectorSlipControl({ item, plan, onSlip }: InspectorSlipContro
   const sourceFrame = (value: number) => value.toFixed(Number.isInteger(value) ? 0 : 2);
   const canEarlier = plan.minDeltaInFrames < -1e-6;
   const canLater = plan.maxDeltaInFrames > 1e-6;
-  const sourceStep = plan.sourceDomain === 'edited-stream'
-    ? 1
-    : Math.max(0.01, item.playbackRate ?? 1);
-  const sourceOutFrame = Math.max(plan.sourceWindow.startFrame, plan.sourceWindow.endFrame - sourceStep);
-  const displayedRate = plan.sourceDomain === 'edited-stream' ? 1 : (item.playbackRate ?? 1);
+  const displayedRate = timelineFramesToSourceFrames(item, 1);
+  const sourceOutFrame = Math.max(plan.sourceWindow.startFrame, plan.sourceWindow.endFrame - displayedRate);
 
   return (
     <div className="cc-insp-stack">

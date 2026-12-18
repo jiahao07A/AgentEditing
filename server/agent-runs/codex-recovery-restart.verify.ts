@@ -28,7 +28,7 @@ const call = (callId, tool, args) => send({id:'dynamic-'+callId,method:'item/too
 createInterface({input:process.stdin}).on('line', raw => {
   const message = JSON.parse(raw);
   if (message.method === 'initialize') {
-    if (process.env.CODEX_HOME !== join(__dirname,'.openchatcut','codex')) process.exit(81);
+    if (process.env.CODEX_HOME !== join(__dirname,'.agentediting','codex')) process.exit(81);
     send({id:message.id,result:{serverInfo:{name:'fake-recovery-codex'}}});
   } else if (message.method === 'initialized') {
     return;

@@ -12,7 +12,7 @@ import type { AspectFit, CssTransitionType, GlslTransitionType, ProjectDoc, Time
 import { sourceFrameAt } from './sourceLimit';
 import { nestedSequenceFrom, resolveTimelineRenderPlan, SequenceGraphError, type SequenceGraphLimits } from './sequenceGraph';
 import { PreviewTransitionIn } from './transitionPreview.tsx';
-import { previewTransitionType } from './transitionPreview';
+import { previewTransitionType } from './transitionPreview.ts';
 import { TimelineReadinessGate } from './TimelineReadinessGate';
 import { timelineReadinessKey } from './timelineReadinessKey';
 import { isBackgroundFillActive } from './backgroundFill';

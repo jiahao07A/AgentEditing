@@ -13,7 +13,7 @@ const call = (id, name, args) => send({ id: 'dynamic-' + id, method: 'item/tool/
 createInterface({ input: process.stdin }).on('line', raw => {
   const message = JSON.parse(raw);
   if (message.method === 'initialize') {
-    if (process.env.CODEX_HOME !== join(__dirname, '.openchatcut', 'codex')) fail(81, 'profile leaked');
+    if (process.env.CODEX_HOME !== join(__dirname, '.agentediting', 'codex')) fail(81, 'profile leaked');
     if (process.env.OPENAI_API_KEY || process.env.CODEX_ACCESS_TOKEN) fail(82, 'external key leaked');
     send({ id: message.id, result: { serverInfo: { name: 'continuation-fixture' } } });
   } else if (message.method === 'initialized') {

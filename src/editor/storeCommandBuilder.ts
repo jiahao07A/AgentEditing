@@ -140,7 +140,13 @@ export function buildCommands(dispatch: ProjectDispatch, getDoc: () => ProjectDo
         return id;
       },
       renameMediaFolder: (id, name) => dispatch({ type: 'pool.renameFolder', id, name }),
-      deleteMediaFolder: (id) => dispatch({ type: 'pool.deleteFolder', id }),
+      deleteMediaFolder: (id, deletion) => {
+        const action = { type: 'pool.deleteFolder' as const, id, ...deletion };
+        const doc = getDoc();
+        if (projectReduce(doc, action) === doc) return false;
+        dispatch(action);
+        return true;
+      },
       moveMediaAssets: (ids, folderId) => dispatch({ type: 'pool.moveAssets', ids, folderId }),
       renameMediaAsset: (id, name) => dispatch({ type: 'pool.updateAsset', id, patch: { name } }),
       renameMediaAssets: (entries) => dispatch({

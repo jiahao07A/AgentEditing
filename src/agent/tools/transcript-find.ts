@@ -1,6 +1,6 @@
 import type { AgentContext } from '../context';
 import { resolveTrackId, trackAlias, type TimelineItem, type TimelineState } from '../../editor/types';
-import { itemEditOpts, itemWindow, keptSegments, type EditOpts } from '../../transcript/edit';
+import { projectedClipWords } from '../../transcript/edit';
 import { hasOperationalTranscript, msToFrame, type TranscriptWord } from '../../transcript/types';
 
 // find_transcript — Parameter surface: query (required) + asset / track / fuzzy /
@@ -22,9 +22,9 @@ export function normalize(s: string): string {
 }
 
 /** Locate a phrase in a word list; returns the first covering [start, start+count) run. */
-export function findPhrase(words: TranscriptWord[], query: string): { start: number; count: number } | null {
+export function* phraseMatches(words: TranscriptWord[], query: string) {
   const q = normalize(query);
-  if (!q) return null;
+  if (!q) return;
   let joined = '';
   const charWord: number[] = [];
   words.forEach((w, i) => {
@@ -33,12 +33,17 @@ export function findPhrase(words: TranscriptWord[], query: string): { start: num
     if (joined) { joined += ' '; charWord.push(-1); }
     for (const ch of t) { joined += ch; charWord.push(i); }
   });
-  const pos = joined.indexOf(q);
-  if (pos < 0) return null;
-  const s = charWord[pos];
-  const e = charWord[pos + q.length - 1];
-  if (s === undefined || e === undefined || s < 0 || e < 0) return null;
-  return { start: s, count: e - s + 1 };
+  for (let pos = joined.indexOf(q); pos >= 0; pos = joined.indexOf(q, pos + 1)) {
+    const stop = pos + q.length;
+    const s = charWord[pos], e = charWord[stop - 1];
+    if (s === undefined || e === undefined || s < 0 || e < 0) continue;
+    yield { start: s, count: e - s + 1, complete: charWord[pos - 1] !== s && charWord[stop] !== e };
+  }
+}
+
+export function findPhrase(words: TranscriptWord[], query: string): { start: number; count: number } | null {
+  const first = phraseMatches(words, query).next().value;
+  return first ? { start: first.start, count: first.count } : null;
 }
 
 // ── word → timeline frame mapping (the same set of keptSegments mathematics as the TimelineComposition playback layer)──
@@ -46,22 +51,13 @@ export function findPhrase(words: TranscriptWord[], query: string): { start: num
 /** Word-level frame mapping of a clip: gi → timeline {fromFrame,toFrame}; deleted/compressed words → null. */
 export function makeWordFrameMapper(item: TimelineItem, fps: number): (gi: number) => { fromFrame: number; toFrame: number } | null {
   if (!hasOperationalTranscript(item)) return () => null;
-  const words = item.transcript ?? [];
-  const deleted = new Set(item.deletedWordIdx ?? []);
-  // The trimmed words no longer produce frame bits (consistent with the playback layer)
-  const opts: EditOpts = { ...itemEditOpts(item), window: itemWindow(item) };
-  const segs = keptSegments(words, deleted, fps, item.startFrame, opts);
+  const { words, indices } = projectedClipWords(item, fps);
+  const byIndex = new Map(indices.map((gi, i) => [gi, words[i]]));
   return (gi: number) => {
-    const w = words[gi];
-    if (!w || deleted.has(gi)) return null;
-    const wS = msToFrame(w.start, fps);
-    const wE = msToFrame(w.end, fps);
-    const seg = segs.find((s) => wS >= s.srcStartFrame && wS < s.srcEndFrame)
-      ?? segs.find((s) => wS <= s.srcEndFrame && wE >= s.srcStartFrame);
-    if (!seg) return null;
-    const fromFrame = seg.fromFrame + (Math.max(wS, seg.srcStartFrame) - seg.srcStartFrame);
-    const toFrame = seg.fromFrame + (Math.min(wE, seg.srcEndFrame) - seg.srcStartFrame);
-    return { fromFrame, toFrame: Math.max(fromFrame, toFrame) };
+    const word = byIndex.get(gi);
+    if (!word) return null;
+    const fromFrame = msToFrame(word.start, fps);
+    return { fromFrame, toFrame: Math.max(fromFrame, msToFrame(word.end, fps)) };
   };
 }
 

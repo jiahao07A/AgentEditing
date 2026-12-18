@@ -1,8 +1,0 @@
-.local/
-.agents/skills/openchatcut/
-.env*
-media/
-projects/
-exports/
-*.log
-*.tmp

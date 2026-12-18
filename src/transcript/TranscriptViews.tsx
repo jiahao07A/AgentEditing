@@ -80,6 +80,7 @@ export function ParagraphView({ groups, deleted, editMode, onWord }: ViewProps) 
 }
 
 interface ScriptViewProps {
+  readOnly?: boolean;
   words: TranscriptWord[];
   deleted: Set<number>;
   editMode: boolean;
@@ -98,7 +99,7 @@ interface ScriptViewProps {
 /** Script view with draggable speaker blocks and gap rows. */
 export function ScriptView({
   words, deleted, editMode, fps, gapCapsMs, silenceFrames, playOrder, minDisplayMs,
-  onWord, onDeleteGap, onCapGap, onReorderSpeech,
+  onWord, onDeleteGap, onCapGap, onReorderSpeech, readOnly,
 }: ScriptViewProps) {
   const t = useT();
   // Rebuilding rows walks every word; hover/drag state updates below must not
@@ -189,20 +190,21 @@ export function ScriptView({
           );
         }
         const displayMs = row.removed ? 0 : row.appliedMs;
-        const open = adjustGi === row.afterWordGi;
+        const open = !readOnly && adjustGi === row.afterWordGi;
         return (
           <div key={`g-${row.afterWordGi}`} className={`cc-tx-gap-wrap${row.removed ? ' removed' : ''}`}>
             <div className="cc-tx-gap" role="group" aria-label={t('气口 {clock}', { clock: formatGapClock(row.gapMs) })}>
               <button
                 type="button"
                 className="cc-tx-gap-main"
+                disabled={readOnly}
                 onClick={() => setAdjustGi(open ? null : row.afterWordGi)}
                 title={t('点击调整气口时长')}
               >
                 Gap: {formatGapClock(displayMs || (row.removed ? 0 : row.gapMs))}
                 {row.removed ? t(' · 已删除') : ''}
               </button>
-              {!row.removed ? (
+              {readOnly ? null : !row.removed ? (
                 <button
                   type="button"
                   className="cc-tx-gap-del"

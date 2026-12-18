@@ -55,7 +55,7 @@ export interface EditorCommands {
   }) => AddSequenceResult;
   createMediaFolder: (name: string, parentId?: string) => string;
   renameMediaFolder: (id: string, name: string) => void;
-  deleteMediaFolder: (id: string) => void;
+  deleteMediaFolder: (id: string, deletion?: import('./mediaFolderDeletion').FolderDeletion) => boolean | void;
   moveMediaAssets: (ids: string[], folderId?: string) => void;
   renameMediaAsset: (id: string, name: string) => void;
   renameMediaAssets: (entries: Array<{ id: string; name: string }>) => void;

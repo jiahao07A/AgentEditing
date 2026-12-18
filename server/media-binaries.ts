@@ -74,7 +74,7 @@ export function resolveBinaryOverride(
   const pathExists = options.exists ?? existsSync;
   const guidance = variable === appVariable
     ? `Set ${appVariable} to the ${executable} executable itself, or unset it to use the bundled build.`
-    : `Set ${appVariable} to the ${executable} executable itself to override OpenChatCut alone, or unset ${variable}.`;
+    : `Set ${appVariable} to the ${executable} executable itself to override AgentEditing alone, or unset ${variable}.`;
   if (isFile(candidate)) return candidate;
   if (pathExists(candidate)) {
     const nested = join(candidate, executable);
@@ -93,7 +93,7 @@ const notedGenericOverrides = new Set<string>();
 function noteGenericOverride(variable: string, appVariable: string, resolved: string): void {
   if (notedGenericOverrides.has(variable)) return;
   notedGenericOverrides.add(variable);
-  console.warn(`[media-binaries] honoring ${variable}=${resolved}; set ${appVariable} to override OpenChatCut only.`);
+  console.warn(`[media-binaries] honoring ${variable}=${resolved}; set ${appVariable} to override AgentEditing only.`);
 }
 
 /**

@@ -3,7 +3,7 @@ import type { PlayerRef } from '@remotion/player';
 import type { TimelineItem, TrackId } from '../editor/types';
 import { emitSelectionRef, transcriptRefFromDomSelection, useSelectionRefMode } from '../agent/selection-refs';
 import { useTranscript } from './useTranscript';
-import { wordTimelineFrame } from './edit';
+import { projectedClipWords, wordTimelineFrame } from './edit';
 import { preferredTranscriptionProvider } from './provider';
 import { hasOperationalTranscript, type TranscriptWord } from './types';
 import { analyzeSilences } from './segment';
@@ -71,11 +71,15 @@ export function TranscriptPanel({
   }, [track, trackOptions, defaultId]);
 
   const activeTrack = trackOptions.find((t) => t.id === track) ?? null;
+  const locked = activeTrack?.locked === true;
   const busy = status === 'uploading' || status === 'processing';
 
   const allClips = useMemo(() => (track ? mediaOnTrack(items, track) : []), [items, track]);
   const speechClips = useMemo(() => allClips.filter((c) => !isLikelyNonSpeech(c)), [allClips]);
   const clips = includeMusic ? allClips : (speechClips.length ? speechClips : allClips);
+  const visibleOrders = useMemo(() => new Map(clips
+    .filter((clip) => clip.kind === 'audio' && hasOperationalTranscript(clip))
+    .map((clip) => [clip.id, projectedClipWords(clip, fps).indices])), [clips, fps]);
   const skippedMusic = includeMusic ? 0 : allClips.length - clips.length;
 
   const transcribed = clips.filter((c) => (c.transcript?.length ?? 0) > 0);
@@ -85,7 +89,7 @@ export function TranscriptPanel({
     || clips[0]
     || null;
 
-  const editable = hasOperationalTranscript(focusItem);
+  const editable = !locked && hasOperationalTranscript(focusItem);
   /** any clip on the track already has words (not only the focused chip) */
   const trackHasWords = transcribed.length > 0;
   const focusDeleted = new Set(focusItem?.deletedWordIdx ?? []);
@@ -115,7 +119,7 @@ export function TranscriptPanel({
   };
 
   const transcribeTrack = async () => {
-    if (!clips.length) return;
+    if (locked || !clips.length) return;
     const jobs = clips.map((c) => ({ path: c.src!, itemId: c.id, label: clipLabel(c) }));
     reset();
     try {
@@ -134,7 +138,7 @@ export function TranscriptPanel({
   }, [clips, showAllSections, focusItem]);
 
   const applyPause = () => {
-    if (!hasOperationalTranscript(focusItem)) return;
+    if (locked || !hasOperationalTranscript(focusItem)) return;
     const w = focusItem.transcript;
     const { count, savedMs } = analyzeSilences(w, compressSec * 1000);
     const fillers = w.filter((x) => /^[\s]*([uU][hm]+|[eE]r+m?|嗯|呃|啊|唔|额)[\s.,]*$/.test(x.text)).length;
@@ -161,8 +165,8 @@ export function TranscriptPanel({
           type="button"
           onClick={() => setEditMode((v) => !v)}
           disabled={!editable}
-          title={editable ? t('点词删除 = 剪掉那段音频') : t('先转写该轨音频')}
-          className={`cc-tx-btn${editMode ? ' active' : ''}`}
+          title={locked ? t('请先解锁轨道') : editable ? t('点词删除 = 剪掉那段音频') : t('先转写该轨音频')}
+          className={`cc-tx-btn${editMode && editable ? ' active' : ''}`}
         >
           <Icon name="pencil" size={13} />{t('编辑')}
         </button>
@@ -190,7 +194,7 @@ export function TranscriptPanel({
           <Icon name="captions" size={13} />{t('字幕样式')}
         </button>
         <span className="cc-tx-spacer" />
-        {pauseOpen && (
+        {pauseOpen && editable && (
           <div className="cc-tx-popover">
             <div className="cc-tx-muted" style={{ marginBottom: 6 }}>{t('停顿时长')}</div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -235,6 +239,7 @@ export function TranscriptPanel({
         )}
       </div>
 
+      {locked && <div className="cc-tx-editbar">{t('轨道已锁定')}</div>}
       {editMode && editable && focusItem && (
         <div className="cc-tx-editbar">
           <span>{t('点词删除/恢复（当前段）。已删')} <b>{focusDeleted.size}</b> {t('词')}</span>
@@ -285,7 +290,7 @@ export function TranscriptPanel({
                 {t('该轨只有背景音乐类素材。打开「包含疑似背景音乐」或换到配音轨。')}
               </p>
             ) : (
-              <button type="button" onClick={() => void transcribeTrack()} disabled={busy} className="cc-tx-btn primary lg">
+              <button type="button" onClick={() => void transcribeTrack()} disabled={locked || busy} className="cc-tx-btn primary lg">
                 {busy ? (progressNote ?? t('转写中…')) : t('转写 {alias}（{n} 段）', { alias: activeTrack?.alias ?? '', n: clips.length })}
               </button>
             )}
@@ -304,7 +309,7 @@ export function TranscriptPanel({
                     aria-label={t('跳转到片段')}
                   >
                     {clips.map((c, i) => {
-                      const n = c.transcript?.length ?? 0;
+                      const n = visibleOrders.get(c.id)?.length ?? c.transcript?.length ?? 0;
                       return (
                         <option key={c.id} value={c.id}>
                           {i + 1}/{clips.length} · {clipLabel(c, 40)}{n ? t(' · {n}词', { n }) : t(' · 未转写')}{c.transcriptStale ? t(' · 已失效') : ''}
@@ -335,7 +340,7 @@ export function TranscriptPanel({
                       ›
                     </button>
                   </div>
-                  <button type="button" className="cc-tx-btn sm" disabled={busy} onClick={() => void transcribeTrack()}>
+                  <button type="button" className="cc-tx-btn sm" disabled={locked || busy} onClick={() => void transcribeTrack()}>
                     {busy ? '…' : t('重新转写')}
                   </button>
                 </div>
@@ -354,12 +359,14 @@ export function TranscriptPanel({
             <div className="cc-tx-sections">
               {sectionsToShow.map((c) => {
                 const cWords = c.transcript ?? [];
+                const visibleOrder = visibleOrders.get(c.id);
+                const visibleCount = visibleOrder?.length ?? cWords.length;
                 const cDel = new Set(c.deletedWordIdx ?? []);
                 const active = focusItem?.id === c.id;
                 const operational = hasOperationalTranscript(c);
                 const idx = clips.findIndex((x) => x.id === c.id);
                 const minDisplayMs = view === 'paragraph' ? 400 : 250;
-                const canDragClip = clips.length > 1 && !!track;
+                const canDragClip = !locked && clips.length > 1 && !!track;
                 return (
                   <section
                     key={c.id}
@@ -390,7 +397,7 @@ export function TranscriptPanel({
                       const fromId = dragClipFrom.current;
                       dragClipFrom.current = null;
                       setDragOverClipId(null);
-                      if (!fromId || !track || fromId === c.id) return;
+                      if (locked || !fromId || !track || fromId === c.id) return;
                       const ids = clips.map((x) => x.id);
                       const from = ids.indexOf(fromId);
                       const to = ids.indexOf(c.id);
@@ -415,31 +422,35 @@ export function TranscriptPanel({
                       </span>
                       <span className="cc-tx-muted">
                         {(c.durationInFrames / fps).toFixed(1)}s
-                        {cWords.length ? t(' · {n} 词', { n: cWords.length }) : t(' · 未转写')}
+                        {cWords.length ? t(' · {n} 词', { n: visibleCount }) : t(' · 未转写')}
                         {c.transcriptStale ? t(' · 转写已失效，仅供查看') : c.transcriptPlayOrder?.length ? t(' · 已重排语段') : ''}
                       </span>
                     </header>
-                    {!cWords.length ? (
-                      <div className="cc-tx-muted" style={{ padding: '4px 0 8px' }}>{t('尚未转写此段')}</div>
+                    {!visibleCount ? (
+                      <div className="cc-tx-muted" style={{ padding: '4px 0 8px' }}>{cWords.length ? t('此段没有可播放的转写词') : t('尚未转写此段')}</div>
                     ) : (
                       <ScriptView
                         words={cWords}
                         deleted={cDel}
-                        editMode={editMode && active && operational}
+                        readOnly={locked || !operational}
+                        editMode={editMode && active && operational && !locked}
                         fps={fps}
                         gapCapsMs={c.gapCapsMs}
                         silenceFrames={c.silenceFrames}
-                        playOrder={c.transcriptPlayOrder}
+                        playOrder={visibleOrder ?? c.transcriptPlayOrder}
                         minDisplayMs={minDisplayMs}
                         onWord={(w) => {
                           if (pickMode) return; // selection mode: words are for drag-select, not seek/delete
                           if (!operational) return;
                           setFocusItemId(c.id);
-                          if (editMode) onToggleWord(c.id, w.gi);
+                          if (editMode && active && !locked) onToggleWord(c.id, w.gi);
                           // Project the SOURCE word through the same math the
                           // render layer uses — naive startFrame+msToFrame is
                           // wrong on split/trimmed/edited/rate-stretched clips.
-                          else playerRef.current?.seekTo(wordTimelineFrame(c, w, fps) ?? c.startFrame);
+                          else {
+                            const frame = wordTimelineFrame(c, w, fps);
+                            if (frame != null || c.kind !== 'audio') playerRef.current?.seekTo(frame ?? c.startFrame);
+                          }
                         }}
                         onDeleteGap={(afterGi) => {
                           if (!operational) return;
@@ -451,8 +462,7 @@ export function TranscriptPanel({
                           setFocusItemId(c.id);
                           onSetGapCap(c.id, afterGi, maxMs);
                         }}
-                        onReorderSpeech={(order) => {
-                          if (!operational) return;
+                        onReorderSpeech={locked || !operational ? undefined : (order) => {
                           setFocusItemId(c.id);
                           onSetTranscriptPlayOrder(c.id, order);
                         }}

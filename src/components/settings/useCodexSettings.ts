@@ -20,7 +20,7 @@ interface RemoteStatusState {
 
 interface RemoteStatusControl {
   readonly state: RemoteStatusState;
-  readonly refresh: (silent?: boolean) => Promise<CodexAgentStatus | null>;
+  readonly refresh: (silent?: boolean, syncLogin?: boolean) => Promise<CodexAgentStatus | null>;
 }
 
 export interface CodexSettingsController {
@@ -61,16 +61,17 @@ function useMountedRef(): RefObject<boolean> {
 function useCodexStatusControl(): RemoteStatusControl {
   const mounted = useMountedRef();
   const [state, setState] = useState<RemoteStatusState>({ status: null, loading: true, error: null });
-  const refresh = useCallback(async (silent = false): Promise<CodexAgentStatus | null> => {
+  const refresh = useCallback(async (silent = false, syncLogin = false): Promise<CodexAgentStatus | null> => {
     if (!silent) setState((current) => ({ ...current, loading: true, error: null }));
     try {
-      const status = await fetchCodexStatus();
+      const status = await fetchCodexStatus(syncLogin);
       if (mounted.current) setState({ status, loading: false, error: null });
       return status;
-    } catch {
+    } catch (error) {
       if (mounted.current) {
         setState((current) => ({
-          ...current, loading: false, error: t('无法连接 Codex 服务，请确认开发服务正在运行。'),
+          ...current, loading: false, error: syncLogin && error instanceof Error
+            ? error.message : t('无法连接 Codex 服务，请确认开发服务正在运行。'),
         }));
       }
       return null;
@@ -221,7 +222,14 @@ export function useCodexSettings(savedModel?: string, savedReasoningEffort?: str
     modelBusy: models.busy,
     modelError: models.error,
     models: models.models,
-    refresh: remote.refresh,
+    refresh: async () => {
+      const status = await remote.refresh(false, true);
+      if (status?.account?.type === 'chatgpt' && remote.state.status?.account?.type === 'chatgpt') {
+        models.reset();
+        await models.discoverModels();
+      }
+      return status;
+    },
     startLogin: login.startLogin,
     cancelLogin: login.cancelLogin,
     logout: logout.logout,

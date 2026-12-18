@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
-import { mkdir, readdir, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 
@@ -23,19 +23,38 @@ export function mediaReferenceManifestPath(directory: string, name: string): str
   return join(directory, MEDIA_REFERENCE_DIRECTORY, `${name}.json`);
 }
 
+function parseReference(text: string): MediaReferenceRecord | null {
+  const value = JSON.parse(text) as Partial<MediaReferenceRecord>;
+  if (value.version !== REFERENCE_VERSION || typeof value.sourcePath !== 'string') return null;
+  if (!isAbsolute(value.sourcePath)) return null;
+  return {
+    version: REFERENCE_VERSION,
+    sourcePath: value.sourcePath,
+    createdAt: typeof value.createdAt === 'string' ? value.createdAt : '',
+  };
+}
+
+// Batch inspection must not block Electron's event loop on each manifest.
+export async function resolveMediaReferenceAsync(directory: string, name: string) {
+  const manifest = mediaReferenceManifestPath(directory, name);
+  try {
+    const info = await stat(manifest);
+    if (!info.isFile() || info.size > MAX_MANIFEST_BYTES) return null;
+    const record = parseReference(await readFile(manifest, 'utf8'));
+    if (!record) return null;
+    const canonical = await realpath(record.sourcePath);
+    return (await stat(canonical)).isFile() ? canonical : null;
+  } catch {
+    return null;
+  }
+}
+
 function readMediaReference(directory: string, name: string): MediaReferenceRecord | null {
   const manifest = mediaReferenceManifestPath(directory, name);
   try {
     const info = statSync(manifest);
     if (!info.isFile() || info.size > MAX_MANIFEST_BYTES) return null;
-    const value = JSON.parse(readFileSync(manifest, 'utf8')) as Partial<MediaReferenceRecord>;
-    if (value.version !== REFERENCE_VERSION || typeof value.sourcePath !== 'string') return null;
-    if (!isAbsolute(value.sourcePath)) return null;
-    return {
-      version: REFERENCE_VERSION,
-      sourcePath: value.sourcePath,
-      createdAt: typeof value.createdAt === 'string' ? value.createdAt : '',
-    };
+    return parseReference(readFileSync(manifest, 'utf8'));
   } catch {
     return null;
   }

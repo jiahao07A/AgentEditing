@@ -1,6 +1,26 @@
 // EN dictionary (field fragmentation, key = Chinese original text). Data files are exempt from the upper limit of row count.
 // Override: components/settings/* + shortcuts/ShortcutsDialog + media/MediaCleanupDialog.
 export default {
+  '素材导入': 'Media import',
+  '并发与存储': 'Concurrency and storage',
+  '设置文件和目录导入的并发与存储方式。': 'Choose concurrency and storage for imported files and folders.',
+  '总并发上限': 'Maximum simultaneous imports',
+  '视频并发上限': 'Maximum simultaneous videos',
+  '默认存储方式': 'Default storage',
+  '优先引用原片': 'Prefer original files',
+  '仅引用原片': 'Reference only',
+  '复制到工程': 'Copy to project',
+  '恢复导入默认值': 'Restore import defaults',
+  '导入文件或文件夹': 'Import files or folders',
+  '导入文件夹': 'Import a folder',
+  '此段没有可播放的转写词': 'No transcript words play in this clip',
+  '{count} 项': '{count} items',
+  '修改自动保存在本机，下次打开导入窗口时生效。': 'Changes are saved locally and apply when you next open the import window.',
+  '已保存在本机，下次打开导入窗口时生效。': 'Saved locally. Reopen the import window to apply.',
+  '无法保存，请检查本地存储权限。': 'Cannot save. Check your local storage permissions.',
+  '视频占用总名额。相同大小的文件依次处理。预览卡顿时可降低视频并发。': 'Videos count toward the total. Files of the same size run in sequence. Reduce video concurrency if playback stutters.',
+  '引用不会复制原片，请保留原片位置。仅引用模式下，无法建立引用的文件会报告失败。': 'References rely on the originals remaining in place. Reference-only mode reports any failed references.',
+  '浏览器只能上传副本。需要直接引用原片时，请使用桌面版。': 'The browser uploads copies. Use the desktop app to reference local originals.',
   '当前版本号：{version}': 'Current version: {version}',
   '检查更新': 'Check for updates',
   '检查中…': 'Checking…',
@@ -152,7 +172,7 @@ export default {
   '停用': 'Off',
   '本地模型（whisper）': 'Local model (Whisper)',
   '转写在本机完成：免费、离线、素材不出本机。模型需先下载，下载与删除在 本地模型 → 本地转写 页（点下方按钮前往）。自动选择设备优势后端：WebGPU 不可用时回退 CPU。本地转写不含说话人分离（全部归为同一位说话人）。':
-    'Transcription runs on this machine: free, offline, and private. Models must be downloaded first; download or delete them on the Local models → Local transcription page (use the button below). OpenChatCut selects the best available backend and falls back to CPU when WebGPU is unavailable. Local transcription does not support speaker diarization.',
+    'Transcription runs on this machine: free, offline, and private. Models must be downloaded first; download or delete them on the Local models → Local transcription page (use the button below). AgentEditing selects the best available backend and falls back to CPU when WebGPU is unavailable. Local transcription does not support speaker diarization.',
   '下载 / 管理本地模型': 'Download / manage local models',
 
   // ──Page Note/Field Note──
@@ -211,8 +231,8 @@ export default {
   'Codex 模型': 'Codex model',
   'Copilot 模型': 'Copilot model',
   'Copilot 默认模型': 'Copilot default model',
-  '使用 GitHub Copilot 订阅：官方 Copilot CLI 管理登录与凭据（终端运行 copilot login），OpenChatCut 通过 Copilot SDK 直接驱动编辑工具，不会读取或显示凭据。会话状态隔离在 ~/.openchatcut/copilot，不影响你自己的 ~/.copilot。':
-    'Use a GitHub Copilot subscription: the official Copilot CLI manages sign-in and credentials (run `copilot login` in a terminal). OpenChatCut drives the editing tools directly through the Copilot SDK and never reads or displays credentials. Session state is isolated in ~/.openchatcut/copilot and does not affect your own ~/.copilot.',
+  '使用 GitHub Copilot 订阅：官方 Copilot CLI 管理登录与凭据（终端运行 copilot login），AgentEditing 通过 Copilot SDK 直接驱动编辑工具，不会读取或显示凭据。会话状态隔离在 ~/.agentediting/copilot，不影响你自己的 ~/.copilot。':
+    'Use a GitHub Copilot subscription: the official Copilot CLI manages sign-in and credentials (run `copilot login` in a terminal). AgentEditing drives the editing tools directly through the Copilot SDK and never reads or displays credentials. Session state is isolated in ~/.agentediting/copilot and does not affect your own ~/.copilot.',
   '登录后可读取当前订阅可用的模型，也可以手动填写模型 ID。仅支持工具调用的模型可用于编辑。':
     'After signing in, load the models available to this subscription or enter a model ID manually. Only tool-calling models can be used for editing.',
   'Codex 默认模型': 'Codex default model',
@@ -221,8 +241,7 @@ export default {
   '模型默认（{name}）': 'Model default ({name})',
   '读取模型后显示当前模型支持的档位；留空使用该模型的默认值。':
     'Load models to see the effort levels supported by the current model. Leave this unset to use the model default.',
-  '使用 ChatGPT 订阅登录，由官方 Codex CLI 管理凭据、续期与退出。OpenChatCut 不会读取或显示 OAuth 凭据。':
-    'Sign in with a ChatGPT subscription. The official Codex CLI manages credentials, renewal, and logout; OpenChatCut never reads or displays OAuth credentials.',
+  '切换 ChatGPT 账号后，点击「刷新状态」会将系统 Codex 的不同账号同步到 AgentEditing，替换当前 ChatGPT 登录。凭据仅在本机复制，不会显示在界面上。': 'After switching ChatGPT accounts, click Refresh status to replace the current login with the system Codex account if it differs. Credentials are copied locally and never displayed.',
   '登录后可读取当前账号可用的模型，也可以手动填写模型 ID。':
     'After signing in, load the models available to this account or enter a model ID manually.',
   '状态未知': 'Status unknown',
@@ -298,10 +317,10 @@ export default {
   'Codex 返回了无效的验证地址。': 'Codex returned an invalid verification URL.',
   '复制失败': 'Copy failed',
   // ── Claude Code account (TODO: not yet translated for it/ru/zh locales) ──
-  '内置 Agent 可使用 Anthropic API Key，也可以在下方「Anthropic · Claude Code」页用 Claude 订阅登录（无需 API Key）。独立运行的 Claude Code 会话也可以通过「外部 Agent 接入 (MCP)」驱动 OpenChatCut。':
-    'The built-in Agent can use an Anthropic API key, or sign in with a Claude subscription on the “Anthropic · Claude Code” page below (no API key needed). A standalone Claude Code session can also drive OpenChatCut through “External agents (MCP)”.',
-  '使用 Claude 订阅登录，由官方 Claude Code CLI 管理凭据、续期与退出，OpenChatCut 不会读取或显示 OAuth 凭据。在终端运行 claude auth login（或 claude setup-token 获取长期令牌）完成登录后，点击“重新检测”。':
-    'Sign in with a Claude subscription. The official Claude Code CLI manages credentials, renewal, and logout; OpenChatCut never reads or displays OAuth credentials. Run claude auth login (or claude setup-token for a long-lived token) in a terminal, then click “Recheck”.',
+  '内置 Agent 可使用 Anthropic API Key，也可以在下方「Anthropic · Claude Code」页用 Claude 订阅登录（无需 API Key）。独立运行的 Claude Code 会话也可以通过「外部 Agent 接入 (MCP)」驱动 AgentEditing。':
+    'The built-in Agent can use an Anthropic API key, or sign in with a Claude subscription on the “Anthropic · Claude Code” page below (no API key needed). A standalone Claude Code session can also drive AgentEditing through “External agents (MCP)”.',
+  '使用 Claude 订阅登录，由官方 Claude Code CLI 管理凭据、续期与退出，AgentEditing 不会读取或显示 OAuth 凭据。在终端运行 claude auth login（或 claude setup-token 获取长期令牌）完成登录后，点击“重新检测”。':
+    'Sign in with a Claude subscription. The official Claude Code CLI manages credentials, renewal, and logout; AgentEditing never reads or displays OAuth credentials. Run claude auth login (or claude setup-token for a long-lived token) in a terminal, then click “Recheck”.',
   'Claude Code 模型': 'Claude Code model',
   'Claude Code 默认模型': 'Claude Code default model',
   '登录后可从可用模型中选择，也可以手动填写别名（如 sonnet / opus / haiku）。':
@@ -337,8 +356,8 @@ export default {
     'Sign in with the official Grok CLI in a terminal first, then import the login here:',
   '订阅（SuperGrok 或 X Premium+）登录成功后，grok login 会把会话写入本机。':
     'After signing in with your subscription (SuperGrok or X Premium+), grok login stores the session locally.',
-  '使用 SuperGrok 或 X Premium+ 订阅登录：官方 Grok CLI 管理登录与凭据（终端运行 grok login），OpenChatCut 导入会话并自动续期，不会读取或显示 OAuth 凭据。':
-    'Sign in with your SuperGrok or X Premium+ subscription: the official Grok CLI owns login and credentials (run grok login in a terminal); OpenChatCut imports the session and refreshes it automatically, and never reads or displays OAuth credentials.',
+  '使用 SuperGrok 或 X Premium+ 订阅登录：官方 Grok CLI 管理登录与凭据（终端运行 grok login），AgentEditing 导入会话并自动续期，不会读取或显示 OAuth 凭据。':
+    'Sign in with your SuperGrok or X Premium+ subscription: the official Grok CLI owns login and credentials (run grok login in a terminal); AgentEditing imports the session and refreshes it automatically, and never reads or displays OAuth credentials.',
   'xAI · Grok (订阅登录)': 'xAI · Grok (Subscription sign-in)',
   '使用 xAI 订阅会话（SuperGrok / X Premium+，优先）或 LLM_XAI_API_KEY 生成图片。文生图：最多 4 张，1K / 2K。':
     'Generates images with your xAI subscription session (SuperGrok / X Premium+, preferred) or LLM_XAI_API_KEY. Text-to-image: up to 4 images, 1K / 2K.',
@@ -504,8 +523,13 @@ export default {
   '写入配置文件失败。': 'Failed to write the config file.',
   '执行 codex mcp add 失败。': 'Running codex mcp add failed.',
   '已在 Codex 注册，但令牌未能保存为 Windows 用户环境变量，连接未完成。': 'Registered with Codex, but the token could not be saved as a Windows user environment variable, so the connection is incomplete.',
-  'OpenChatCut 暴露一个 Streamable HTTP MCP 端点。Claude Code / Codex / Cursor 等外部 Agent 接入后,与内置 Agent 共用同一套编辑工具,可直接读写当前工程。':
-    'OpenChatCut exposes a Streamable HTTP MCP endpoint. External agents such as Claude Code, Codex, and Cursor share the same editing tools as the built-in agent and can read and edit the current project directly.',
+  '开发版不会修改全局配置。请刷新编辑器，查看手动连接说明。': 'The development build leaves global settings unchanged. Reload the editor for manual setup instructions.',
+  '开发版手动连接': 'Connect the development build manually',
+  '在客户端仅供本机使用的项目设置中新增名为 agentediting-dev 的 Streamable HTTP 服务，填写上方端点和下方请求头。保留安装版的 openchatcut 配置，不要改动全局环境变量或将令牌提交到 Git。':
+    'In your client’s local project settings, add a Streamable HTTP server named agentediting-dev. Use the endpoint above and the request header below. Keep the installed app’s openchatcut entry and global environment variables unchanged. Never commit the token to Git.',
+  '显示开发版请求头，含私密令牌': 'Show the development request header, including the private token',
+  'AgentEditing 暴露一个 Streamable HTTP MCP 端点。Claude Code / Codex / Cursor 等外部 Agent 接入后,与内置 Agent 共用同一套编辑工具,可直接读写当前工程。':
+    'AgentEditing exposes a Streamable HTTP MCP endpoint. External agents such as Claude Code, Codex, and Cursor share the same editing tools as the built-in agent and can read and edit the current project directly.',
   '端点地址': 'Endpoint',
   '内置 Agent 与外部 MCP': 'Built-in Agent vs external MCP',
   '内置 Agent 会先生成可预览的修改提案，由你应用或拒绝；外部 MCP 使用独立编辑会话，manual 模式等待审核，auto 模式在 review 时直接应用。两者都只通过 EditorCore 命令修改工程。':

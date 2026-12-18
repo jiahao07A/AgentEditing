@@ -100,8 +100,8 @@ function postJson(body?: unknown, signal?: AbortSignal): RequestInit {
   };
 }
 
-export function fetchCodexStatus(): Promise<CodexAgentStatus> {
-  return requestJson<CodexAgentStatus>('/api/codex/status');
+export function fetchCodexStatus(syncLogin = false): Promise<CodexAgentStatus> {
+  return requestJson<CodexAgentStatus>('/api/codex/status', syncLogin ? postJson({}) : undefined);
 }
 
 export function fetchCodexModels(): Promise<CodexAgentModelsResponse> {

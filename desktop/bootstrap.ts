@@ -16,8 +16,11 @@
 // work inside the application bundle no longer happens before the first tick.
 import { app, dialog } from 'electron';
 import { RUNTIME_ASSET_ADVICE } from './runtime-preflight.ts';
+import { storageStartupDecision } from './storage-restart.ts';
+import { prepareDesktopEnvironment } from './runtime-profile.ts';
 import { join } from 'node:path';
-import { homedir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
+import { mkdirSync, mkdtempSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 
 // Remotion renders export frames inside this process (main + headless tabs).
@@ -26,6 +29,15 @@ import { setTimeout as delay } from 'node:timers/promises';
 app.commandLine.appendSwitch('js-flags', '--max-old-space-size=6144');
 
 async function start(): Promise<void> {
+  const smokeHome = process.env.CC_SMOKE === '1' ? mkdtempSync(join(tmpdir(), 'agentediting-smoke-')) : undefined;
+  prepareDesktopEnvironment(app.isPackaged, process.env, smokeHome);
+  if (smokeHome) {
+    // Chromium and the singleton both need their own location before app ready.
+    const userData = join(smokeHome, 'electron-user-data');
+    mkdirSync(userData, { recursive: true });
+    app.setPath('userData', userData);
+    app.setPath('sessionData', userData);
+  }
   // Do this before app-main imports runtime-profile.ts and opens any database.
   // Isolated development and explicitly pinned roots never consume a user's task.
   if (process.env.CC_SMOKE !== '1' && !process.env.OPENCHATCUT_DEV_PROFILE_ID?.trim() && !process.env.OPENCHATCUT_DATA_DIR?.trim()) {
@@ -42,14 +54,16 @@ async function start(): Promise<void> {
       try {
         await runPendingStorageRelocation(join(app.isPackaged ? app.getPath('userData') : process.cwd(), '.env.local'), home);
       } catch (error) {
-        const unresolvedCommit = (await readPendingRelocation(home))?.state === 'committing';
+        const decision = storageStartupDecision((await readPendingRelocation(home))?.state, error);
         dialog.showErrorBox('工程迁移未完成 / Storage relocation incomplete', [
           error instanceof Error ? error.message : String(error), '',
-          unresolvedCommit
-            ? '目录切换尚未恢复，已停止启动以保护数据。 / Directory recovery is incomplete. Startup stopped to protect your data.'
-            : '将继续使用原工程目录，请检查存储设置。 / Continuing with the original storage. Check Storage settings.',
+          {
+            'recover-commit': '目录切换尚未恢复，已停止启动以保护数据。 / Directory recovery is incomplete. Startup stopped to protect your data.',
+            'restore-source': '已停止启动。请恢复原工程库和素材目录后再打开应用。 / Startup stopped. Restore the original library and media directories before reopening the app.',
+            continue: '将继续使用原工程目录，请检查存储设置。 / Continuing with the original storage. Check Storage settings.',
+          }[decision],
         ].join('\n'));
-        if (unresolvedCommit) { app.exit(1); return; }
+        if (decision !== 'continue') { app.exit(1); return; }
       }
     }
   }
@@ -64,7 +78,7 @@ try { await start(); } catch (error) {
   console.error('[desktop] failed to load the application bundle:', detail);
   if (process.env.CC_SMOKE !== '1') {
     try {
-      dialog.showErrorBox('OpenChatCut 启动失败 / failed to start', [
+      dialog.showErrorBox('AgentEditing 启动失败 / failed to start', [
         '无法加载程序主体 / could not load the application bundle:',
         '',
         error instanceof Error ? error.message : String(error),

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import type { ProjectDoc, Timeline } from '../../editor/types';
 import { collectExportMediaPlan } from '../../export/exportMediaPlan';
 import { prepareBrowserRenderSnapshots } from './renderSnapshotMedia';
+import { putMediaBlob, resetMediaBlobMemory } from '../../persist/mediaBlobStore';
 
 const blobA = 'blob:http://localhost/preview-a';
 const blobB = 'blob:http://localhost/preview-b';
@@ -28,6 +29,29 @@ const project = {
 } as unknown as ProjectDoc;
 
 const uploaded: string[] = [];
+{
+  const src = '/media/uploads/guard-fixture.bin';
+  const original = globalThis.fetch;
+  const posts: string[] = [];
+  try {
+    resetMediaBlobMemory();
+    await putMediaBlob(src, new Blob(['old-a']), { name: 'guard-fixture.bin', sourceRevision: 'a' });
+    globalThis.fetch = async (url, init) => {
+      if (init?.method !== 'POST') return new Response(null, { status: 404 });
+      posts.push(String(url));
+      return Response.json({ path: src, created: true });
+    };
+    for (const sourceRevision of ['b', 'a']) {
+      const state = { ...timeline, items: [{ ...timeline.items[0]!, src, sourceRevision }] };
+      await prepareBrowserRenderSnapshots({ state, project: { ...project, timelines: [state] } });
+      assert.equal(posts.length, sourceRevision === 'a' ? 1 : 0);
+    }
+    assert.match(posts[0]!, /ifAbsent=1/);
+  } finally {
+    globalThis.fetch = original;
+    resetMediaBlobMemory();
+  }
+}
 const deleted: string[] = [];
 const prepared = await prepareBrowserRenderSnapshots({
   state: timeline,

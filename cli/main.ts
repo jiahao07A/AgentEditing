@@ -6,7 +6,7 @@ import { CliError, EXIT_FAILURE, EXIT_OK, EXIT_USAGE, UsageError } from './error
 import { writeStderr, writeStdout } from './output.ts';
 import { applyGlobalOptions } from './profile.ts';
 
-const USAGE = `occ — OpenChatCut command line
+const USAGE = `occ — AgentEditing command line
 
 Usage
   occ project list [--all] [--json]
@@ -29,7 +29,7 @@ Usage
 
 Global flags
   --project <id|prefix|name>   project to act on (default: most recently updated)
-  --data-dir <path>            use a specific OpenChatCut library instead of the active profile
+  --data-dir <path>            use a specific AgentEditing library instead of the active profile
   --json                       machine-readable output on stdout
   --help                       this text
 

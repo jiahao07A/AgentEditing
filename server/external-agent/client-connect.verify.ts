@@ -44,10 +44,17 @@ async function main(): Promise<void> {
       JSON.stringify({ mcpServers: { other: { command: 'other' } } }, null, 2),
     );
     const again = await connectExternalClient('cursor', ENDPOINT, TOKEN, { baseDir: home });
-    assert.equal(again.ok, true);
+    assert.deepEqual(again, { ok: true, paths: ['~/.cursor/mcp.json'] });
     const merged = JSON.parse(await readFile(path.join(home, '.cursor/mcp.json'), 'utf8'));
     assert.equal(merged.mcpServers.other.command, 'other', 'existing server preserved');
     assert.equal(merged.mcpServers.openchatcut.url, ENDPOINT, 'openchatcut rewritten');
+
+    // A second connect button press while the first is saving must not steal
+    // the first writer's temporary file, or drop the user's other MCP servers.
+    const simultaneous = await Promise.all(Array.from({ length: 4 }, () =>
+      connectExternalClient('cursor', ENDPOINT, TOKEN, { baseDir: home })));
+    for (const response of simultaneous) assert.deepEqual(response, again);
+    assert.deepEqual(JSON.parse(await readFile(path.join(home, '.cursor/mcp.json'), 'utf8')), merged);
 
     // 3. Invalid JSON is refused without touching the file.
     await writeFile(path.join(home, '.cursor/mcp.json'), '{broken');
@@ -100,7 +107,7 @@ async function main(): Promise<void> {
     assert.equal(qoderInternational.theme, 'dark', 'unrelated settings preserved');
     for (const file of ['.qoder/settings.json', '.qoder-cn/settings.json']) {
       const config = JSON.parse(await readFile(path.join(home, file), 'utf8'));
-      assert.equal(config.mcpServers.openchatcut.url, ENDPOINT, `${file} points at OpenChatCut`);
+      assert.equal(config.mcpServers.openchatcut.url, ENDPOINT, `${file} points at AgentEditing`);
       assert.equal(config.mcpServers.openchatcut.headers.Authorization, 'Bearer tok_QOD2', `${file} refreshed`);
     }
 
@@ -112,17 +119,23 @@ async function main(): Promise<void> {
     const stub = path.join(stubDir, 'codex-stub');
     await writeFile(stub, '#!/bin/sh\necho "$@" >> "$CODEX_HOME/stub-args"\nexit 0\n');
     await chmod(stub, 0o755);
-    const codex = await connectExternalClient('codex', ENDPOINT, TOKEN, { baseDir: home, codexBin: stub });
+    // This case verifies the Unix config. Windows uses the recorded
+    // command runner below instead of trying to execute a POSIX shebang.
+    const unixStub = recordingRunner();
+    const unixOptions = { baseDir: home, platform: 'linux' as const, codexBin: stub,
+      ...(process.platform === 'win32' ? { runCommand: unixStub.run } : {}) };
+    const codex = await connectExternalClient('codex', ENDPOINT, TOKEN, unixOptions);
     assert.equal(codex.ok, true);
     if (codex.ok) assert.deepEqual(codex.paths, ['~/.codex/config.toml', '~/.zshrc']);
-    const stubArgs = (await readFile(path.join(home, '.codex/stub-args'), 'utf8')).trim();
+    const stubArgs = process.platform === 'win32' ? unixStub.calls[0]!.args.join(' ')
+      : (await readFile(path.join(home, '.codex/stub-args'), 'utf8')).trim();
     assert.equal(
       stubArgs,
       `mcp add openchatcut --url ${ENDPOINT} --bearer-token-env-var OPENCHATCUT_MCP_TOKEN`,
     );
     const zshrcFirst = await readFile(path.join(home, '.zshrc'), 'utf8');
-    assert.match(zshrcFirst, /# OpenChatCut MCP token \(added by OpenChatCut\)\nexport OPENCHATCUT_MCP_TOKEN='tok_AbC123-_xyz'\n$/);
-    const rotated = await connectExternalClient('codex', ENDPOINT, 'tok_NEW456', { baseDir: home, codexBin: stub });
+    assert.match(zshrcFirst, /# AgentEditing MCP token \(added by AgentEditing\)\nexport OPENCHATCUT_MCP_TOKEN='tok_AbC123-_xyz'\n$/);
+    const rotated = await connectExternalClient('codex', ENDPOINT, 'tok_NEW456', unixOptions);
     assert.equal(rotated.ok, true);
     const zshrcSecond = await readFile(path.join(home, '.zshrc'), 'utf8');
     assert.match(zshrcSecond, /export OPENCHATCUT_MCP_TOKEN='tok_NEW456'/);
@@ -132,7 +145,10 @@ async function main(): Promise<void> {
     const failStub = path.join(stubDir, 'codex-fail');
     await writeFile(failStub, '#!/bin/sh\necho boom >&2\nexit 3\n');
     await chmod(failStub, 0o755);
-    const codexFail = await connectExternalClient('codex', ENDPOINT, TOKEN, { baseDir: home, codexBin: failStub });
+    const codexFail = await connectExternalClient('codex', ENDPOINT, TOKEN, {
+      ...unixOptions, codexBin: failStub,
+      ...(process.platform === 'win32' ? { runCommand: recordingRunner(() => ({ code: 3, stderr: 'boom' })).run } : {}),
+    });
     assert.equal(codexFail.ok, false);
     if (!codexFail.ok) {
       assert.equal(codexFail.error, 'codex-cli-failed');

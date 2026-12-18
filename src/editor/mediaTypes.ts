@@ -35,6 +35,8 @@ export interface MediaAsset extends TranscriptCarrier {
   readonly sourceFilename?: string;
   /** Desktop-only absolute source path used for NLE relinking; absent on web/mobile/generated media. */
   readonly originalFilePath?: string;
+  /** Desktop copy prefilter only. Never use this metadata fingerprint for relinking or content identity. */
+  readonly copySourceKey?: string;
   kind: MediaAssetKind;
   src: string; // same-origin path under /media/uploads
   durationInFrames: number;
@@ -84,6 +86,7 @@ export interface MediaAssetRelinkPatch {
   sourceModifiedAt?: number;
   sourceFilename?: string;
   originalFilePath?: string;
+  copySourceKey?: string;
 }
 
 /** Observable outcome of an atomic media relink command. */

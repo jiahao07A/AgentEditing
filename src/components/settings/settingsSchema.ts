@@ -1,10 +1,6 @@
 import { FAL_MODELS } from '../../../shared/fal-models';
-// Set the information architecture of the panel (first-level classification → second-level capability group → third-level provider page → fields) and pure display logic.
-// Three columns: Left tree = Category → Capability; Middle column = Vendor list under this capability; Right column = Configuration page of the selected vendor.
-// Agent LLM saves independent API URLs, API Keys and models for each vendor; the capability to generate classes can be additionally provided
-// Default provider route. Layout/interaction is in SettingsDialog.tsx, vendor icons are in vendorIcons.tsx.
-// Security invariant: the secret field only has a Boolean status, and the value will never be backfilled; the model/routing field is a non-secret configuration,
-// The current value is echoed through the models channel of GET /api/keys (server-side NON_SECRET_NAMES whitelist).
+// Categories contain groups, provider pages and fields. Secret fields expose only
+// a configured flag. The models channel returns allowlisted non-secret values.
 import { t } from '../../i18n/locale';
 import {
   isLocalLlmProvider,
@@ -260,6 +256,8 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategory[] = [
   {
     key: 'assets', title: '素材 · 转写', icon: 'folder',
     groups: [
+      { key: 'agent-import', title: '素材导入', hint: '设置文件和目录导入的并发与存储方式。',
+        vendors: [{ key: 'agent-import/local', vendor: 'localdisk', title: '并发与存储', fields: [] }] },
       { key: 'stock', title: '在线图库', hint: 'search_stock_media · 搜索可商用图片 / 视频素材。',
         vendors: [
           { key: 'stock/pexels', vendor: 'pexels', title: 'Pexels', fields: [secret('PEXELS_API_KEY', 'API Key')] },
@@ -406,6 +404,7 @@ export function vendorConfigured(
   copilotStatus?: CopilotAgentStatus | null,
   claudeCodeStatus?: ClaudeCodeAgentStatus | null,
 ): boolean {
+  if (page.key === 'agent-import/local') return true;
   if (page.connection === 'codex') {
     return Boolean(codexStatus?.installed && codexStatus.account?.type === 'chatgpt');
   }
@@ -435,6 +434,7 @@ export function groupConfigured(
   copilotStatus?: CopilotAgentStatus | null,
   claudeCodeStatus?: ClaudeCodeAgentStatus | null,
 ): boolean {
+  if (group.key === 'agent-import') return true;
   if (group.key === 'llm' || group.key === 'proxy') {
     return group.vendors.some((page) =>
       vendorConfigured(status, page, codexStatus, copilotStatus, claudeCodeStatus));

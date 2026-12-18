@@ -1,4 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { copyFile, mkdir, mkdtemp, readFile, rm, chmod } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -7,11 +9,12 @@ import type { CodexLoginMode } from '../../shared/codex-agent.ts';
 import { catalogSupportsToolSearch } from './tool-discovery.ts';
 import { isSupportedCodexVersion } from './installation.ts';
 import { codexCommand } from './command.ts';
+import { defaultRootDir } from '../runtime-profile.ts';
 
 const INITIALIZE_TIMEOUT_MS = 10_000;
 const MAX_REQUEST_TIMEOUT_MS = 60_000;
 const MAX_PROTOCOL_LINE_BYTES = 8 * 1024 * 1024;
-const CODEX_HOME = join(homedir(), '.openchatcut', 'codex');
+const CODEX_HOME = join(defaultRootDir(), 'codex');
 /** System Codex home that OpenChatCut's isolated CODEX_HOME inherits credentials from. */
 const SYSTEM_CODEX_HOME = join(homedir(), '.codex');
 export const CODEX_DISABLED_FEATURES = [
@@ -235,6 +238,45 @@ export class CodexAppServerClient {
     if (child) this.resetProcess(child, new CodexProcessError(message));
   }
 
+  // Only an explicit settings action may replace an existing isolated login.
+  // Keep the busy check, file replacement and restart in one event-loop turn.
+  refreshSystemLogin(): void {
+    if (this.loginPending || this.startPromise || this.pending.size) {
+      throw new Error('Codex is busy');
+    }
+    const readAuth = (home: string) => {
+      try {
+        const content = readFileSync(join(home, 'auth.json'), 'utf8');
+        const auth = record(JSON.parse(content.replace(/^\uFEFF/, '')));
+        return { content, tokens: record(auth?.tokens), mode: auth?.auth_mode };
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+        throw error;
+      }
+    };
+    const source = readAuth(SYSTEM_CODEX_HOME);
+    if (!source || (source.mode && source.mode !== 'chatgpt')) return;
+    const tokens = source.tokens;
+    if (!tokens) throw new Error('Incomplete Codex login');
+    for (const key of ['account_id', 'id_token', 'access_token', 'refresh_token']) {
+      const value = tokens[key];
+      if (typeof value !== 'string' || !value.trim()) throw new Error('Incomplete Codex login');
+    }
+    const current = readAuth(CODEX_HOME);
+    // Preserve locally renewed credentials and non-ChatGPT logins.
+    if (current && (!current.tokens || current.tokens.account_id === tokens.account_id)) return;
+    mkdirSync(CODEX_HOME, { recursive: true, mode: 0o700 });
+    const temporary = join(CODEX_HOME, `auth-${randomUUID()}.tmp`);
+    try {
+      writeFileSync(temporary, source.content, { flag: 'wx', mode: 0o600 });
+      renameSync(temporary, join(CODEX_HOME, 'auth.json'));
+    } catch (error) {
+      try { unlinkSync(temporary); } catch { /* No temporary file was created. */ }
+      throw error;
+    }
+    this.restart();
+  }
+
   stop(): void {
     this.restart('Codex app-server stopped.');
   }
@@ -299,7 +341,7 @@ export class CodexAppServerClient {
     this.attachProcess(child);
     try {
       await this.rawRequest('initialize', {
-        clientInfo: { name: 'openchatcut', title: 'OpenChatCut', version: '1' },
+        clientInfo: { name: 'openchatcut', title: 'AgentEditing', version: '1' },
         capabilities: { experimentalApi: true, requestAttestation: false },
       }, { timeoutMs: INITIALIZE_TIMEOUT_MS, restartOnTimeout: true });
       this.writeMessage({ method: 'initialized' });
@@ -379,7 +421,7 @@ export class CodexAppServerClient {
       return;
     }
     if (method === 'execCommandApproval' || method === 'applyPatchApproval') {
-      this.writeMessage({ id, result: { decision: { denied: { rejection: 'Use the OpenChatCut proposal review.' } } } });
+      this.writeMessage({ id, result: { decision: { denied: { rejection: 'Use the AgentEditing proposal review.' } } } });
       return;
     }
     const request = this.serverRequest(id, method, params);
@@ -387,11 +429,11 @@ export class CodexAppServerClient {
       try {
         if (handler(request)) return;
       } catch {
-        request.reject(-32603, 'OpenChatCut could not handle this request.');
+        request.reject(-32603, 'AgentEditing could not handle this request.');
         return;
       }
     }
-    request.reject(-32601, 'Method not supported by OpenChatCut.');
+    request.reject(-32601, 'Method not supported by AgentEditing.');
   }
 
   private serverRequest(id: number | string, method: string, params: Record<string, unknown>): CodexServerRequest {

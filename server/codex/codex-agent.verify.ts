@@ -1,14 +1,21 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { CodexTurnStreamEvent } from '../../shared/codex-agent.ts';
-import { CODEX_DISABLED_FEATURES, CodexAppServerClient } from './app-server.ts';
 import { codexCommand } from './command.ts';
-import { CodexTurnManager } from './turn-manager.ts';
-import { mapCodexModels, parseCodexTurnRequest } from '../plugins/codex-agent.ts';
-import { KEY_NAMES, seedKeystore } from '../keystore.ts';
+
+// Resolve the server only after assigning a disposable user home. A fake
+// process must never load or seed an installed client's session files.
+const directory = await mkdtemp(join(tmpdir(), 'openchatcut-codex-verify-'));
+const profileId = 'db74d7b0-1664-46c8-82fc-471c9aef9f46';
+process.env.HOME = process.env.USERPROFILE = directory;
+process.env.OPENCHATCUT_DEV_PROFILE_ID = profileId;
+const { CODEX_DISABLED_FEATURES, CodexAppServerClient } = await import('./app-server.ts');
+const { CodexTurnManager } = await import('./turn-manager.ts');
+const { mapCodexModels, parseCodexTurnRequest, readCodexAccount } = await import('../plugins/codex-agent.ts');
+const { KEY_NAMES, seedKeystore } = await import('../keystore.ts');
 
 seedKeystore({
   ...Object.fromEntries(KEY_NAMES.map((name) => [name, ''])),
@@ -40,8 +47,14 @@ assert.match(windowsShim.args[3], /\^"model=name\^&danger\^""$/);
 
 const FAKE_APP_SERVER = String.raw`
 import { createInterface } from 'node:readline';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+const email = JSON.parse(readFileSync(join(process.env.CODEX_HOME, 'auth.json'), 'utf8')).tokens.account_id;
 
 
+if (process.env.CODEX_HOME !== ${JSON.stringify(join(directory, '.agentediting', 'dev-profiles', profileId, 'codex'))}) {
+  throw new Error('Codex used the wrong session directory');
+}
 const requiredFeatureArgs = ${JSON.stringify(CODEX_DISABLED_FEATURES.map((feature) => `features.${feature}=false`))};
 if (requiredFeatureArgs.some((arg) => !process.argv.includes(arg))) process.exit(71);
 if (!process.argv.includes('features.code_mode_host=true')) process.exit(71);
@@ -96,7 +109,9 @@ lines.on('line', (line) => {
   }
   if (message.method === 'initialized') return;
   if (message.method === 'account/read') {
-    send({ id: message.id, result: { account: { type: 'chatgpt', email: 'test@example.com', planType: 'pro' } } });
+    const reply = () => send({ id: message.id, result: { account: { type: 'chatgpt', email, planType: 'pro' } } });
+    if (email === 'second@example.com') setTimeout(reply, 8500);
+    else reply();
     return;
   }
   if (message.method === 'account/login/start') {
@@ -206,7 +221,6 @@ lines.on('line', (line) => {
 });
 `;
 
-const directory = await mkdtemp(join(tmpdir(), 'openchatcut-codex-verify-'));
 const scriptPath = join(directory, 'fake-app-server.mjs');
 const previousOpenAiKey = process.env.OPENAI_API_KEY;
 const previousAccessToken = process.env.CODEX_ACCESS_TOKEN;
@@ -237,10 +251,38 @@ assert.deepEqual(mapCodexModels({
   ],
 }]);
 try {
+  const systemHome = join(directory, '.codex');
+  await mkdir(systemHome);
+  const switchTo = (id: string) => writeFile(join(systemHome, 'auth.json'),
+    JSON.stringify({ tokens: { account_id: id, access_token: 'fixture', refresh_token: 'fixture', id_token: 'fixture' } }));
+  await switchTo('test@example.com');
   const account = await client.request('account/read', { refreshToken: false });
   assert.deepEqual(account, {
     account: { type: 'chatgpt', email: 'test@example.com', planType: 'pro' },
   });
+
+  await switchTo('second@example.com');
+  assert.deepEqual(await client.request('account/read', { refreshToken: false }), account);
+  client.refreshSystemLogin();
+  // Cold account reads can queue behind Codex's own model catalog refresh.
+  assert.deepEqual(await readCodexAccount(client), {
+    type: 'chatgpt', email: 'second@example.com', planType: 'pro',
+  });
+
+  let restarts = 0;
+  const unsubscribe = client.onExit(() => { restarts += 1; });
+  client.refreshSystemLogin();
+  assert.equal(restarts, 0, 'same account keeps the running session');
+  await writeFile(join(systemHome, 'auth.json'), '{"tokens":');
+  assert.throws(() => client.refreshSystemLogin());
+  await writeFile(join(systemHome, 'auth.json'), '{"tokens":{"account_id":"partial"}}');
+  assert.throws(() => client.refreshSystemLogin());
+  assert.equal(restarts, 0);
+  await switchTo('test@example.com');
+  client.refreshSystemLogin();
+  assert.equal(restarts, 1);
+  unsubscribe();
+  assert.deepEqual(await client.request('account/read', { refreshToken: false }), account);
 
   const login = await client.startLogin('chatgpt');
   assert.deepEqual(login, {
@@ -251,6 +293,7 @@ try {
 
   await client.startLogin('chatgptDeviceCode');
   assert.equal(client.loginPending, true, 'device login remains pending until cancelled');
+  assert.throws(() => client.refreshSystemLogin(), /busy/);
   await client.cancelPendingLogins();
   assert.equal(client.loginPending, false, 'cancel-all clears pending login state across UI mounts');
 
@@ -262,7 +305,7 @@ try {
   const manager = new CodexTurnManager();
   const request = {
     requestId: 'request-1',
-    system: 'Use OpenChatCut tools.',
+    system: 'Use AgentEditing tools.',
     prompt: 'Read the current project.',
     projectId: 'project-1',
     model: 'gpt-5.4',
@@ -300,7 +343,7 @@ try {
     callId: 'rejected:request-1:1',
     name: 'google_drive_search',
     args: { query: 'private files' },
-    result: { error: 'This OpenChatCut tool call is unavailable. It was not part of this request (stale tool list, duplicate call, or malformed id). Tell the user to open the project and retry; if it persists, start a new run.' },
+    result: { error: 'This AgentEditing tool call is unavailable. It was not part of this request (stale tool list, duplicate call, or malformed id). Tell the user to open the project and retry; if it persists, start a new run.' },
     success: false,
   });
   assert.deepEqual(events.find((event) => event.type === 'context-usage'), {

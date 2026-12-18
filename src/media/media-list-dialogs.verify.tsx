@@ -145,6 +145,15 @@ try {
     prompt: null, folderDelete: null, assetDelete: { ids: assets.map((a) => a.id), names: assets.map((a) => a.name), usedCount: 23 },
     onDeleteAssets: (ids: string[]) => deleted.push(ids), onCloseAssetDelete: () => closes++,
   };
+  const folderDialog = renderToStaticMarkup(createElement(MediaPoolDialogs, {
+    ...dialogProps, assetDelete: null, folderDelete: { id: 'root', name: '素材', scope: {
+      folderIds: ['root', 'child'], assetIds: ['a', 'b'], usedIds: ['a'],
+    } },
+  }));
+  assert.match(folderDialog, /仅删除文件夹/);
+  assert.match(folderDialog, /删除文件夹及其内容/);
+  assert.match(folderDialog, /1 个素材正在使用/);
+  assert.match(folderDialog, /不会删除磁盘上的原始文件/);
   const deletionTree = expand(createElement(MediaPoolDialogs, dialogProps));
   const deletion = renderToStaticMarkup(createElement(MediaPoolDialogs, dialogProps));
   assert.equal((deletion.match(/<li>/g) ?? []).length, 500);

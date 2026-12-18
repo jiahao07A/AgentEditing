@@ -1,5 +1,4 @@
 import type { MediaNormalizationStatus } from './upload';
-import type { DirectoryScanProgress } from '../../shared/directory-scan';
 import type { DirectoryWatchProgressEvent } from '../../shared/directory-import';
 import {
   useCallback,
@@ -37,7 +36,6 @@ interface MediaPoolToolbarProps {
   busy: boolean;
   uploadRatio: number | null;
   normalizationStatus?: MediaNormalizationStatus | null;
-  scanProgress?: DirectoryScanProgress | null;
   watchProgress?: DirectoryWatchProgressEvent | null;
   onCancelImport?: () => void;
   canAddSolid: boolean;
@@ -144,7 +142,8 @@ export function MediaPoolToolbar(props: MediaPoolToolbarProps) {
         <input aria-label={t('搜索素材')} value={props.query} onChange={(event) => props.onQueryChange(event.target.value)} placeholder={t('搜索')} />
       </label>
       <SemanticSearchControls scopeId={props.scopeId} assets={props.assets} onResultsChange={props.onSemanticResults} openRequest={props.semanticOpenRequest} />
-      <button className="cc-media-icon cc-tip" aria-label={t('上传素材')} data-tip={t('上传素材')} disabled={props.busy} onClick={props.onUpload}><Icon name="upload" size={19} /></button>
+      <button className="cc-media-icon cc-tip" aria-label={t('导入文件或文件夹')} data-tip={t('导入文件或文件夹')} aria-haspopup="dialog" disabled={props.busy} onClick={props.onUpload}><Icon name="upload" size={19} /></button>
+        {props.onPickFolder && <button type="button" className="cc-media-icon cc-tip" aria-label={t('导入文件夹')} data-tip={t('导入文件夹')} disabled={props.busy} onClick={props.onPickFolder}><Icon name="folderPlus" size={19} /></button>}
       {props.busy && !props.watchBusy && props.onCancelImport && <button className="cc-media-icon cc-tip" aria-label={t('取消导入（已开始的文件将完成处理）')} data-tip={t('取消导入（已开始的文件将完成处理）')} onClick={props.onCancelImport}><Icon name="x" size={16} /></button>}
       {props.busy && props.uploadRatio != null && <span className="cc-media-upload-pct" title={t('上传中')}>{Math.round(props.uploadRatio * 100)}%</span>}
       <button className="cc-media-icon cc-tip" aria-label={t(mediaViewToggleLabel(props.view))} data-tip={t(mediaViewToggleLabel(props.view))} onClick={props.onViewChange}><Icon name={props.view === 'grid' ? 'list' : 'grid'} size={19} /></button>
@@ -152,9 +151,8 @@ export function MediaPoolToolbar(props: MediaPoolToolbarProps) {
       <FilterMenu {...props} lifecycle={lifecycle} />
       <ActionsMenu {...props} lifecycle={lifecycle} />
     </div>
-    {(props.normalizationStatus || props.scanProgress || props.watchProgress) && <div className="cc-media-status" role="status">
+    {(props.normalizationStatus || props.watchProgress) && <div className="cc-media-status" role="status">
       {props.normalizationStatus && <span title={props.normalizationStatus.message}>{props.normalizationStatus.message}</span>}
-      {props.scanProgress && <span>{t('已扫描 {n} 个条目，发现 {m} 个媒体文件', { n: props.scanProgress.scannedEntries, m: props.scanProgress.mediaFiles })}</span>}
       {props.watchProgress && <span>{props.watchProgress.phase === 'scanning'
         ? t('已扫描 {n} 个条目，发现 {m} 个媒体文件', { n: props.watchProgress.scannedEntries, m: props.watchProgress.mediaFiles })
         : t('已处理 {n}/{total} 个媒体文件', { n: props.watchProgress.completedFiles, total: props.watchProgress.totalFiles })}</span>}

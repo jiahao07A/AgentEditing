@@ -101,7 +101,7 @@ function buildMg(pack: InstalledPack): TimelineState {
     0,
     false,
   );
-  if (!applied) throw new Error('MG template was rejected by OpenChatCut');
+  if (!applied) throw new Error('MG template was rejected by AgentEditing');
   return draft.getState();
 }
 
@@ -158,7 +158,7 @@ function buildVisual(
     resourcePayload(pack, category),
     item,
   );
-  if (!applied) throw new Error(notice || `${category} was rejected by OpenChatCut`);
+  if (!applied) throw new Error(notice || `${category} was rejected by AgentEditing`);
   if (category === 'transition') {
     const transition = draft.getState().transitions?.find(
       (candidate) => candidate.incomingItemId === itemId,

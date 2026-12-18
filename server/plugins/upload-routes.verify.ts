@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
-import { mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
+import { link, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { Readable } from 'node:stream';
@@ -11,22 +11,10 @@ import {
   type S3Client,
 } from '@aws-sdk/client-s3';
 import { createServer, type Plugin, type ViteDevServer } from 'vite';
-import { seedKeystore } from '../keystore.ts';
-import { resolveOrHydrateUploadFile } from '../media-dir.ts';
-import {
-  configuredUploadMaxBytes,
-  DEFAULT_UPLOAD_MAX_BYTES,
-  getUploadObjectToFile,
-  type R2Config,
-} from '../r2.ts';
-import { importUploadUrl, mintImportToken, type ImportTokenScope } from '../external-agent/import-token.ts';
-import { uploadMultipartPlugin } from './upload-multipart.ts';
-import {
-  directR2UploadAllowed,
-  maxUploadBytes,
-  registerUploadRoutes,
-  type UploadRouteDependencies,
-} from './upload-routes.ts';
+import { registerMediaReference } from '../media-references.ts';
+import type { R2Config } from '../r2.ts';
+import type { ImportTokenScope } from '../external-agent/import-token.ts';
+import type { UploadRouteDependencies } from './upload-routes.ts';
 import {
   abortMultipart,
   chunkedHandoffPost,
@@ -39,7 +27,8 @@ import {
 const CAP = 8;
 const OLD_DEFAULT_BYTES = 10 * 1024 ** 3;
 const DECLARED_LARGE_BYTES = OLD_DEFAULT_BYTES + 1;
-const ENV_NAMES = ['MEDIA_DIR', 'UPLOAD_MAX_BYTES', 'UPLOAD_MULTIPART_MAX_BYTES'] as const;
+const ENV_NAMES = ['MEDIA_DIR', 'UPLOAD_MAX_BYTES', 'UPLOAD_MULTIPART_MAX_BYTES',
+  'OPENCHATCUT_DATA_DIR', 'OPENCHATCUT_DEV_PROFILE_ID'] as const;
 type EnvName = (typeof ENV_NAMES)[number];
 const previousEnv = Object.fromEntries(
   ENV_NAMES.map((name) => [name, process.env[name]]),
@@ -65,6 +54,16 @@ async function assertMissing(path: string, message: string): Promise<void> {
 
 
 const directory = await mkdtemp(join(tmpdir(), 'openchatcut-upload-routes-'));
+// Runtime profiles are cached at import time. DELETE searches every read root,
+// so the fallback as well as the writable media directory must be disposable.
+delete process.env.OPENCHATCUT_DEV_PROFILE_ID;
+process.env.OPENCHATCUT_DATA_DIR = join(directory, 'profile');
+const { seedKeystore } = await import('../keystore.ts');
+const { resolveOrHydrateUploadFile, uploadReadDirs } = await import('../media-dir.ts');
+const { configuredUploadMaxBytes, DEFAULT_UPLOAD_MAX_BYTES, getUploadObjectToFile } = await import('../r2.ts');
+const { importUploadUrl, mintImportToken } = await import('../external-agent/import-token.ts');
+const { uploadMultipartPlugin } = await import('./upload-multipart.ts');
+const { directR2UploadAllowed, maxUploadBytes, registerUploadRoutes } = await import('./upload-routes.ts');
 const r2Config: R2Config = {
   accountId: 'test-account',
   accessKeyId: 'test-access-key',
@@ -157,15 +156,8 @@ try {
   }
   process.env.UPLOAD_MAX_BYTES = String(CAP);
   process.env.UPLOAD_MULTIPART_MAX_BYTES = String(12 * 1024 ** 3);
-  seedKeystore({
-    MEDIA_DIR: directory,
-    R2_ACCOUNT_ID: r2Config.accountId,
-    R2_ACCESS_KEY_ID: r2Config.accessKeyId,
-    R2_SECRET_ACCESS_KEY: r2Config.secretAccessKey,
-    R2_BUCKET: r2Config.bucket,
-    R2_ENABLED: '1',
-    R2_PRESIGN: '1',
-  });
+  seedKeystore({ MEDIA_DIR: directory, R2_ENABLED: '0' });
+  assert.deepEqual(uploadReadDirs(), [directory, join(directory, 'profile', 'media', 'uploads')]);
 
   assert.equal(configuredUploadMaxBytes(), CAP);
   assert.equal(maxUploadBytes(), CAP);
@@ -199,6 +191,37 @@ try {
   });
   assert.equal(ordinaryUi.status, 200, await ordinaryUi.text());
   assert.equal(await readFile(join(directory, 'ordinary-ui.bin'), 'utf8'), 'ui');
+
+  // Re-importing a project must recognize a matching local reference without
+  // publishing another copy or overwriting its external media.
+  const original = join(directory, 'source.mov');
+  const linkedId = randomUUID();
+  const linkedName = `${linkedId}.mov`;
+  await writeFile(original, 'original');
+  await registerMediaReference(directory, linkedName, original);
+  const uploadUrl = `${origin}/upload?name=file.mov&assetId=${linkedId}`;
+  const deleteUrl = `${origin}/upload?name=${linkedName}`;
+  const existing = await jsonResponse(await editorFetch(`${uploadUrl}&ifAbsent=1`, {
+    method: 'POST', body: 'other',
+  }));
+  assert.equal(existing.created, false);
+  assert.equal(existing.contentHash, createHash('sha256').update('original').digest('hex'));
+  await assertMissing(join(directory, linkedName), 'an existing reference does not need a local copy');
+  const removed = await jsonResponse(await editorFetch(deleteUrl, { method: 'DELETE' }));
+  assert.equal(removed.removed, 1);
+  assert.equal(await readFile(original, 'utf8'), 'original');
+
+  // Replacing a managed hardlink must detach it and leave the archive intact.
+  const managed = join(directory, linkedName);
+  await link(original, managed);
+  await jsonResponse(await editorFetch(uploadUrl, { method: 'POST', body: 'new' }));
+  assert.equal(await readFile(managed, 'utf8'), 'new');
+  assert.equal(await readFile(original, 'utf8'), 'original');
+  await jsonResponse(await editorFetch(deleteUrl, { method: 'DELETE' }));
+  await link(original, managed);
+  await jsonResponse(await editorFetch(deleteUrl, { method: 'DELETE' }));
+  await assertMissing(managed, 'deleting a managed hardlink removes only the library name');
+  assert.equal(await readFile(original, 'utf8'), 'original');
 
   const handoffScope: ImportTokenScope = {
     sessionId: 'sess-upload-route',
@@ -305,6 +328,16 @@ try {
   assert.equal(declaredRaw.status, 413, await declaredRaw.text());
   await assertMissing(join(directory, 'raw-declared.bin'), 'declared raw overflow must not publish a file');
 
+  // Only the presign-policy check needs R2 enabled. Ordinary writes stay offline.
+  seedKeystore({
+    MEDIA_DIR: directory,
+    R2_ACCOUNT_ID: r2Config.accountId,
+    R2_ACCESS_KEY_ID: r2Config.accessKeyId,
+    R2_SECRET_ACCESS_KEY: r2Config.secretAccessKey,
+    R2_BUCKET: r2Config.bucket,
+    R2_ENABLED: '1',
+    R2_PRESIGN: '1',
+  });
   const presign = await jsonResponse(await editorFetch(`${origin}/upload/presign`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },

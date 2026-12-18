@@ -23,7 +23,9 @@ const CONCURRENCY = Math.max(1, Math.min(8, Math.floor(Number(process.env.TEST_C
 
 const run = (command) => new Promise((resolve) => {
   exec(command, { maxBuffer: 8 * 1024 * 1024 }, (error, stdout, stderr) => {
-    resolve({ command, error, output: [stdout.slice(-1200), stderr.slice(-1200)].filter(Boolean).join('\n') });
+    // The last lines of a renderer stack often omit the error itself.
+    const details = stderr.length > 4800 ? stderr.slice(0, 2400) + '\n…\n' + stderr.slice(-2400) : stderr;
+    resolve({ command, error, output: [stdout.slice(-1200), details].filter(Boolean).join('\n') });
   });
 });
 

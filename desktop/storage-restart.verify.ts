@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { createStorageRestartGuard, onAcceptedShutdown, relaunchAfterAcceptedQuit } from './storage-restart.ts';
+import { StorageError } from '../server/data-dir.ts';
+import { createStorageRestartGuard, onAcceptedShutdown, relaunchAfterAcceptedQuit, storageStartupDecision } from './storage-restart.ts';
+
+const missing = new StorageError('STORAGE_RELOCATION_RECOVERY_REQUIRED', 'missing source');
+assert.equal(storageStartupDecision('queued', missing), 'restore-source',
+  'a disconnected source must not let startup create a fresh, empty project database');
+assert.equal(storageStartupDecision('committing', new Error('incomplete')), 'recover-commit');
+assert.equal(storageStartupDecision('failed', missing), 'continue', 'a rolled-back migration may reopen the original library');
 
 class App extends EventEmitter {
   relaunches = 0;

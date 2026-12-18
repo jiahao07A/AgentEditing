@@ -1,14 +1,16 @@
 import assert from 'node:assert/strict';
-import { access, mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { access, mkdtemp, mkdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   checkMediaDir,
   resolveUploadFile,
   syncLegacyUploads,
+  syncUploadDirectories,
   uploadDir,
   uploadReadDirs,
 } from './media-dir.ts';
+import { registerMediaReference } from './media-references.ts';
 import { resolveRuntimeProfile } from './runtime-profile.ts';
 import { assertProfileSensitiveSettingsPatch } from './plugins/settings.ts';
 
@@ -35,6 +37,16 @@ try {
   await mkdir(profileB.mediaDir, { recursive: true });
   await writeFile(join(defaultProfile.mediaDir, name), 'global');
   await writeFile(join(profileB.mediaDir, name), 'profile-b');
+
+  // Startup synchronization must not shadow a reference in the selected
+  // library with same-named bytes from the fallback directory.
+  const original = join(fixture, 'camera-original.mp4');
+  await writeFile(original, 'original');
+  await registerMediaReference(customDir, name, original);
+  assert.equal(resolveUploadFile(name, defaultProfile, customDir), await realpath(original));
+  assert.equal(await syncUploadDirectories(defaultProfile.mediaDir, customDir, () => undefined), 0);
+  assert.equal(resolveUploadFile(name, defaultProfile, customDir), await realpath(original));
+  await assert.rejects(access(join(customDir, name)));
 
   assert.equal(uploadDir(profileA, customDir), profileA.mediaDir);
   assert.deepEqual(uploadReadDirs(profileA, customDir), [profileA.mediaDir]);

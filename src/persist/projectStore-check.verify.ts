@@ -1,7 +1,7 @@
 // Runnable check for the ordered ProjectDoc migration chain + project-wide media assets:
 // `npx tsx src/persist/projectStore.check.ts`. Wired into verify:persist (npm pretest).
 import assert from 'node:assert';
-import { projectReduce } from '../editor/reduce';
+import { historyReduce, projectReduce, type History } from '../editor/reduce';
 import { makeDraft } from '../editor/store';
 import { activeEditorState, type MediaAsset, type Timeline } from '../editor/types';
 import { CURRENT_PROJECT_VERSION } from '../../shared/project-version';
@@ -81,6 +81,38 @@ const folder = { id: 'bin_a', name: 'B-roll' };
 const organized = projectReduce(projectReduce(switched, { type: 'pool.createFolder', folder }), { type: 'pool.moveAssets', ids: ['asset_a'], folderId: folder.id });
 assert.strictEqual(organized.assets.find((asset) => asset.id === 'asset_a')?.folderId, folder.id);
 assert.strictEqual(projectReduce(organized, { type: 'pool.deleteFolder', id: folder.id }), organized, 'non-empty folder cannot be deleted');
+const nested = {
+  ...organized,
+  mediaFolders: [folder, { id: 'child', name: 'Shots', parentId: folder.id }, { id: 'other', name: 'Shots' }],
+  assets: organized.assets.map(asset => asset.id === assetB.id ? { ...asset, folderId: 'child' } : asset),
+};
+const history: History = { present: nested, past: [], future: [] };
+const lifted = historyReduce(history, { type: 'pool.deleteFolder', id: folder.id, mode: 'lift' });
+assert.deepEqual(lifted.present.mediaFolders.map(f => [f.name, f.parentId]), [['Shots (2)', undefined], ['Shots', undefined]]);
+assert.equal(lifted.present.assets[0].folderId, undefined);
+assert.equal(lifted.present.assets[1].folderId, 'child');
+assert.strictEqual(historyReduce(lifted, { type: 'undo' }).present, nested);
+
+const placed = makeDraft(nested);
+placed.commands.addMediaItem(nested.assets[0], { startFrame: 0 });
+const beforeDelete = placed.getDoc();
+const removal = { type: 'pool.deleteFolder', id: folder.id, mode: 'remove',
+  scope: { folderIds: [folder.id, 'child'], assetIds: [assetA.id, assetB.id], usedIds: [assetA.id] } } as const;
+const removed = historyReduce({ ...history, present: beforeDelete }, removal);
+assert.deepEqual(removed.present.assets.map(a => a.id), [assetC.id]);
+assert.deepEqual(removed.present.mediaFolders.map(f => f.id), ['other']);
+assert.ok(removed.present.timelines.every(tl => tl.items.length === 0));
+assert.strictEqual(historyReduce(removed, { type: 'undo' }).present, beforeDelete);
+assert.strictEqual(projectReduce(beforeDelete, { ...removal, scope: { ...removal.scope, usedIds: [] } }), beforeDelete);
+const lockedDoc = { ...beforeDelete, timelines: beforeDelete.timelines.map(tl => tl.items.length
+  ? { ...tl, tracks: { [tl.items[0].track]: { kind: 'video' as const, locked: true } } } : tl) };
+assert.strictEqual(projectReduce(lockedDoc, removal), lockedDoc);
+const restoredFolder = historyReduce(removed, { type: 'undo' });
+assert.strictEqual(historyReduce(restoredFolder, { type: 'redo' }).present, removed.present);
+assert.deepEqual(migrateProjectDoc(removed.present)?.assets.map(asset => asset.id), [assetC.id]);
+const changed = { ...beforeDelete, assets: beforeDelete.assets.map(asset =>
+  asset.id === assetC.id ? { ...asset, folderId: 'child' } : asset) };
+assert.strictEqual(projectReduce(changed, removal), changed, 'never remove assets added after confirmation');
 const favorited = projectReduce(organized, { type: 'pool.updateAsset', id: 'asset_a', patch: { favorite: true, name: 'Hero' } });
 const favoritedAsset = favorited.assets.find((asset) => asset.id === 'asset_a');
 assert.ok(favoritedAsset, 'favorited asset exists');

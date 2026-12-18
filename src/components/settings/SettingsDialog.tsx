@@ -1,3 +1,4 @@
+import { ImportPreferencesPane } from './ImportPreferencesPane';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { theme } from '../../theme';
 import { t, useT } from '../../i18n/locale';
@@ -9,11 +10,11 @@ import { applyAgentModelStatus } from '../../agent/model-selection';
 import {
   TRANSCRIPTION_DIARIZATION_KEY,
   TRANSCRIPTION_LANGUAGE_KEY,
+  setAutoTranscribeIngest,
   setPreferredTranscriptionProvider,
 } from '../../transcript/provider';
 import { isTranscriptionProviderId } from '../../transcript/types';
 import { isAsrModelTier } from '../../../shared/asr-models';
-import { setAutoTranscribeIngest } from '../../transcript/provider';
 import { FieldRow, ON, VendorPane, WARN, type FieldCtx } from './settingsVendorPane';
 import { useCodexSettings } from './useCodexSettings';
 import { useClaudeCodeSettings } from './useClaudeCodeSettings';
@@ -46,9 +47,7 @@ import {
   routeBox, sidebar, sidebarNote, treeScroll, vendorCol,
 } from './SettingsDialog.styles';
 
-// Global settings modal, three columns: left = "Classification → Capability" two-level collapsible tree (capability row = status indicator + name);
-// Center = list of providers under the current capability (generating four capabilities with a "default provider" route select at the top);
-// Right = Select the provider's configuration page (header = icon + name + configuration status, body = fields).
+// The three panes select a capability, a provider and its configuration.
 // The key value only flows to the dev server via POST /api/keys (stored in memory + .env.local, already gitignore),
 // Server-side injection; GET only returns Boolean for secret, never backfills. The model/routing field is a non-secret configuration and the current value is
 // Echoed through GET's models channel.
@@ -349,7 +348,9 @@ export function SettingsDialog({ onClose, initialVendor }: { onClose: () => void
             claudeCodeStatus={claudeCodeStatus}
             activeGroup={group.key} onSelect={selectGroup} />
           <VendorList group={group} activeVendor={page.key} onSelectVendor={selectVendor} ctx={ctx} />
-          <VendorPane page={page} hint={group.hint} ctx={ctx} />
+          {page.key === 'agent-import/local'
+            ? <ImportPreferencesPane />
+            : <VendorPane page={page} hint={group.hint} ctx={ctx} />}
         </div>
         <FooterBar reveal={reveal} onReveal={setReveal} message={message}
           dirty={dirty} saving={saving} onClose={requestClose} onSave={() => { void save(); }} />

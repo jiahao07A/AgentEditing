@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import type { ProjectDoc } from '../editor/types';
 import { CURRENT_PROJECT_VERSION } from '../../shared/project-version';
 import {
+  completedImportSnapshot,
   createProject,
   deleteProject,
   hasProjectHistory,
@@ -12,6 +13,7 @@ import {
   renameProject,
   resetProjectStoreMemory,
   saveChat,
+  saveProject,
   updateProjectMeta,
 } from './projectStore';
 import {
@@ -436,6 +438,42 @@ assert.equal(
   const unreadable = await loadProjectForEditing(meta.id);
   assert.equal(unreadable.status, 'unreadable',
     'a stored-but-unmigratable document must NOT read as missing/empty');
+  await purgeProject(meta.id);
+}
+
+{
+  const initial = versionDoc('Stable');
+  const meta = await createProject('Fast import', initial);
+  const pending: ProjectDoc = { ...initial, assets: [
+    { id: 'fast', name: 'fast.png', kind: 'image', src: 'blob:fast', durationInFrames: 30 },
+  ] };
+  assert.equal((await saveProject(meta.id, pending)).status, 'failed');
+  const reopened = await loadProjectForEditing(meta.id);
+  assert.ok(reopened.status === 'ok' && reopened.doc.assets.length === 0);
+  await assert.rejects(saveVersion(meta.id, 'Pending', pending));
+  assert.equal(await saveAutomaticVersion(meta.id, 'Pending', pending), null);
+  const stable = { ...pending, assets: [{ ...pending.assets[0], src: '/media/uploads/fast.png' }] };
+  const mixed = { ...stable, assets: [...stable.assets, { ...pending.assets[0], id: 'next' }] };
+  const partial = completedImportSnapshot(mixed);
+  assert.ok(partial);
+  assert.equal((await saveProject(meta.id, partial)).status, 'saved');
+  const progress = await loadProjectForEditing(meta.id);
+  assert.ok(progress.status === 'ok');
+  assert.deepEqual(progress.doc.assets.map(asset => asset.id), ['fast']);
+  assert.equal(mixed.assets.length, 2);
+  assert.equal(completedImportSnapshot(pending), null);
+  const checkpoint = await saveAutomaticVersion(meta.id, '自动保存', mixed, { includeCompletedImports: true });
+  assert.deepEqual(checkpoint?.doc.assets.map(asset => asset.id), ['fast']);
+  assert.equal((await saveProject(meta.id, stable)).status, 'saved');
+  const ready = await loadProjectForEditing(meta.id);
+  assert.ok(ready.status === 'ok' && ready.doc.assets[0].src === '/media/uploads/fast.png');
+  const graphics: ProjectDoc = { ...initial, assets: (['svg', 'gif'] as const).map(kind => ({
+    id: kind, kind, src: '/media/uploads/art.' + kind, name: 'art.' + kind, durationInFrames: 30,
+  })) };
+  assert.equal((await saveProject(meta.id, graphics)).status, 'saved');
+  const graphicsReloaded = await loadProjectForEditing(meta.id);
+  assert.ok(graphicsReloaded.status === 'ok');
+  assert.deepEqual(graphicsReloaded.doc.assets.map(asset => asset.kind), ['svg', 'gif']);
   await purgeProject(meta.id);
 }
 

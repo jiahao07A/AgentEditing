@@ -28,6 +28,16 @@ public/whisper-cli
 .claude
 .codex
 .agents
+AGENTS.md
+CLAUDE.md
+rtk
+.omx
+.local
+.omx-state-locks
+.omx-state-locks.identity.json
+.omx-config.json
+Omx.ps1
+scripts/*Omx*
 .idea
 .vscode
 .DS_Store

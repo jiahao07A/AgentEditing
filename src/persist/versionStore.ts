@@ -1,6 +1,6 @@
 // Version history (/api/versions): List of named snapshots saved by project, reused during recovery
 // migrateProjectDoc verification. Share native server KV with projectStore.
-import { migrateProjectDoc } from './projectStore';
+import { completedImportSnapshot, hasTemporaryMedia, migrateProjectDoc } from './projectStore';
 import { kvGet as idbGet, kvSet as idbSet } from './sharedKv';
 import { partitionRecords, withPreservedRecords } from './recordPartition';
 import type { ProjectDoc } from '../editor/types';
@@ -88,6 +88,7 @@ async function persistVersion(
   doc: ProjectDoc,
   automatic: boolean,
 ): Promise<ProjectVersion> {
+  if (hasTemporaryMedia(doc)) throw new Error('素材尚未导入完成，请稍后重试。');
   const version: ProjectVersion = {
     id: newId(),
     name: name.trim() || (automatic ? '自动保存' : '未命名版本'),
@@ -117,8 +118,17 @@ export function saveAutomaticVersion(
   projectId: string,
   name: string,
   doc: ProjectDoc,
+  options?: { includeCompletedImports: boolean },
 ): Promise<ProjectVersion | null> {
   return serializeMutation(projectId, async () => {
+    // Keep completed imports in periodic snapshots during long batches.
+    // Never strip an asset referenced by the timeline or an Agent rollback point.
+    if (hasTemporaryMedia(doc)) {
+      if (!options?.includeCompletedImports) return null;
+      const snapshot = completedImportSnapshot(doc);
+      if (!snapshot) return null;
+      doc = snapshot;
+    }
     const latest = (await readAll(projectId)).sort((a, b) => b.createdAt - a.createdAt)[0];
     if (latest && sameDocument(latest.doc, doc)) return null;
     return persistVersion(projectId, name, doc, true);

@@ -6,6 +6,7 @@ import type { SkillFile } from './plugin-skills';
 import type { SkillDefinition } from './skill-types';
 
 const expectedCreativeSlugs = [
+  'voiceover-broll',
   'livestream-to-clips',
   'long-video-to-shorts',
   'multi-clips-to-reels',
@@ -46,7 +47,10 @@ try {
     normalizeStoredCustomSkill: (value: unknown) => CustomSkill | undefined;
   };
 
-  assert.equal(pluginFiles.PLUGIN_SKILLS.length, 30);
+  assert.equal(pluginFiles.PLUGIN_SKILLS.length, 31);
+  const voiceover = pluginFiles.PLUGIN_SKILLS.find(({ slug }) => slug === 'voiceover-broll');
+  assert.match(voiceover?.body ?? '', /保留.*口播/);
+  assert.match(voiceover?.body ?? '', /静音/);
   assert.deepEqual(catalog.CREATIVE_SKILLS.map((skill) => skill.slug), expectedCreativeSlugs);
   for (const skill of pluginFiles.PLUGIN_SKILLS) {
     for (const match of skill.body.matchAll(/\]\((?:\.\/)?([^)\s#?]+\.md)(?:[?#][^)]*)?\)/g)) {

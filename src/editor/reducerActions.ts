@@ -122,7 +122,7 @@ export type ProjectAction =
   | { type: 'tl.setDoc'; doc: ProjectDoc }
   | { type: 'pool.createFolder'; folder: MediaFolder }
   | { type: 'pool.renameFolder'; id: string; name: string }
-  | { type: 'pool.deleteFolder'; id: string }
+  | ({ type: 'pool.deleteFolder'; id: string } & ({ mode?: undefined } | import('./mediaFolderDeletion').FolderDeletion))
   | { type: 'pool.moveAssets'; ids: string[]; folderId?: string }
   | { type: 'pool.updateAsset'; id: string; patch: Partial<Pick<MediaAsset, 'name' | 'favorite' | 'code' | 'props' | 'sourceTimecode' | 'captureClock'>> }
   | { type: 'pool.setTranscription'; id: string; patch: Partial<Pick<MediaAsset, 'transcript' | 'transcriptSourceRevision' | 'transcriptStale' | 'transcribeStatus' | 'transcribeError'>> }

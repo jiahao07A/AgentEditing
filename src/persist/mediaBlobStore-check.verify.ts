@@ -2,6 +2,7 @@
 import assert from 'node:assert';
 import {
   deleteMediaBlob,
+  ensureMediaSrcs,
   getMediaBlob,
   putMediaBlob,
   resetMediaBlobMemory,
@@ -25,6 +26,28 @@ assert.strictEqual(rec!.src, src);
 assert.strictEqual(rec!.bytes, 4);
 assert.strictEqual(rec!.name, 'test.bin');
 assert.strictEqual(rec!.blob.size, 4);
+
+const originalFetch = globalThis.fetch;
+try {
+  const requests: string[] = [];
+  globalThis.fetch = async (url, init) => {
+    if (init?.method !== 'POST') return new Response(null, { status: 503 });
+    requests.push(String(url));
+    return Response.json({ path: src, created: false });
+  };
+  await ensureMediaSrcs([src], () => false);
+  assert.equal(requests.length, 0);
+  const conflict = await ensureMediaSrcs([src]);
+  assert.equal(requests.length, 1);
+  assert.equal(new URL(requests[0]!, 'http://localhost').searchParams.get('ifAbsent'), '1');
+  assert.deepEqual(conflict.restored, []);
+  assert.ok(await getMediaBlob(src));
+  globalThis.fetch = async (_, init) => init?.method === 'POST'
+    ? Response.json({ path: src, created: true }) : new Response(null, { status: 404 });
+  assert.deepEqual((await ensureMediaSrcs([src])).restored, [src]);
+} finally {
+  globalThis.fetch = originalFetch;
+}
 
 // Non-upload paths are ignored
 await putMediaBlob('/static/foo.png', blob);

@@ -176,12 +176,12 @@ try {
   });
   assert.deepEqual(ipcRequest, { operation: 'entry', key: 'projects' });
 
-  // Editor bootstrap only returns the MCP token (no editor credential).
+  // Bootstrapping the connection guide retains the development isolation flag.
   const { editorBootstrapInfo, invalidateEditorBootstrapInfo } = await loadEditorCredential();
   let credentialCalls = 0;
   const credentials = [
     { mcpToken: 'mcp-token-one' },
-    { mcpToken: 'mcp-token-two' },
+    { mcpToken: 'mcp-token-two', isolatedDev: true },
   ];
   globals.window = {
     openChatCutDesktop: {
@@ -190,6 +190,7 @@ try {
     },
   };
   const firstBootstrap = await editorBootstrapInfo();
+  assert.deepEqual(firstBootstrap, credentials[0], 'installed editors need no development flag');
   assert.deepEqual(await editorBootstrapInfo(), firstBootstrap);
   assert.equal(credentialCalls, 1, 'bootstrap info should remain cached normally');
   invalidateEditorBootstrapInfo();

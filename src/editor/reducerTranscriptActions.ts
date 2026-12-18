@@ -1,16 +1,19 @@
 import type { TimelineItem, TimelineState } from './types';
 import { hasOperationalTranscript } from '../transcript/types';
 import { newTranscriptGeneration } from '../transcript/identity';
+import { naturalOrder } from '../transcript/voiceTiming';
+import { editVoiceWindow, isChronologicalAudio, transcriptSourceIn } from './voiceEdits';
 import { fillerIndices } from '../transcript/edit';
 import type { Action } from './reducerActions';
-import { editedDuration } from './reducerTimelineHelpers';
+import { contiguousFollowers, editedDuration, lockedItem } from './reducerTimelineHelpers';
+import { applyRippleShifts } from './linkGroups';
 
 /**
  * Transcript-driven length change for a word-driven clip. Growing the clip's right edge
  * pushes every same-track item the new edge would overlap (contiguous followers and any
  * clip starting inside the grown range) by the delta, so a lengthening edit (un-deleting
  * a word, clearing edits, widening a gap cap) is never silently discarded by the overlap
- * guard. Items past the new end keep their position, so a user gap stays a boundary.
+ * guard. A gap that absorbs the growth keeps following items in place.
  * Shrinking leaves the vacated space as a gap, byte-identical to the pre-existing behaviour.
  */
 function withEditedDuration(
@@ -20,28 +23,31 @@ function withEditedDuration(
   patch: { deletedWordIdx?: number[]; silenceFrames?: number; gapCapsMs?: Record<string, number>; cutPadFrames?: number; transcriptPlayOrder?: number[] } = {},
 ): TimelineState {
   const target = s.items.find((it) => it.id === id);
-  if (!target) return s;
-  const durationInFrames = editedDuration({ ...target, ...patch }, deleted, s.fps);
+  if (!hasOperationalTranscript(target) || s.tracks?.[target.track]?.locked) return s;
+  const next = { ...target, ...patch };
+  const voice = target.kind === 'audio' ? editVoiceWindow(target, deleted, s.fps, next) : undefined;
+  const durationInFrames = voice?.durationInFrames ?? editedDuration(next, deleted, s.fps);
   const oldEnd = target.startFrame + target.durationInFrames;
   const newEnd = target.startFrame + durationInFrames;
   const delta = newEnd - oldEnd;
-  const pushed = delta > 0
-    ? new Set(s.items
-      .filter((it) => it.id !== id && it.track === target.track && it.startFrame >= oldEnd && it.startFrame < newEnd)
-      .map((it) => it.id))
-    : null;
-  return {
+  const edited = {
     ...s,
-    items: s.items.map((it) => {
-      if (it.id === id) return { ...it, ...patch, durationInFrames };
-      return pushed?.has(it.id) ? { ...it, startFrame: it.startFrame + delta } : it;
-    }),
+    items: s.items.map((it) => it.id === id ? { ...it, ...patch, ...voice, durationInFrames } : it),
   };
+  if (delta <= 0) return edited;
+  const pushed = contiguousFollowers(s.items, target.track, oldEnd, delta);
+  if (!pushed.size) return edited;
+  const shifts = new Map([...pushed].map((itemId) => [itemId, delta]));
+  return applyRippleShifts(edited, shifts, new Set([id])) ?? s;
 }
 
 export function applyTranscriptAction(s: TimelineState, a: Action): TimelineState | undefined {
   switch (a.type) {
-    case 'setItemTranscript':
+    case 'setItemTranscript': {
+      const item = s.items.find(it => it.id === a.id);
+      if (!item || lockedItem(s, a.id)) return s;
+      const srcInFrame = transcriptSourceIn(item, s.fps);
+      if (srcInFrame === null) return s;
       return {
         ...s,
         items: s.items.map((it) =>
@@ -49,8 +55,9 @@ export function applyTranscriptAction(s: TimelineState, a: Action): TimelineStat
             ? {
                 ...it,
                 ...newTranscriptGeneration(a.words),
+                agentVoiceBounds: undefined,
                 transcriptStale: false,
-                srcInFrame: it.transcriptStale === true ? 0 : it.srcInFrame,
+                srcInFrame,
                 deletedWordIdx: [],
                 silenceFrames: undefined,
                 gapCapsMs: undefined,
@@ -61,7 +68,9 @@ export function applyTranscriptAction(s: TimelineState, a: Action): TimelineStat
             : it,
         ),
       };
+    }
     case 'setItemVariants':
+      if (lockedItem(s, a.id)) return s;
       // Replace the item's text-only transcript variants. Purely additive metadata:
       // it touches neither transcript words, timings, nor durationInFrames.
       return hasOperationalTranscript(s.items.find((it) => it.id === a.id))
@@ -80,6 +89,7 @@ export function applyTranscriptAction(s: TimelineState, a: Action): TimelineStat
       if (!hasOperationalTranscript(it)) return s;
       const del = new Set(it.deletedWordIdx ?? []);
       for (const idx of a.idxs) if (idx >= 0 && idx < it.transcript!.length) del.add(idx);
+      if (del.size === (it.deletedWordIdx?.length ?? 0)) return s;
       return withEditedDuration(s, a.id, del, { deletedWordIdx: [...del] });
     }
     case 'cleanScript': {
@@ -116,6 +126,7 @@ export function applyTranscriptAction(s: TimelineState, a: Action): TimelineStat
       const it = s.items.find((x) => x.id === a.id);
       if (!hasOperationalTranscript(it)) return s;
       const playOrder = a.playOrder;
+      if (isChronologicalAudio(it) && naturalOrder(playOrder ?? undefined, it.transcript.length)) return s;
       const del = new Set(it.deletedWordIdx ?? []);
       if (playOrder == null) {
         if (!it.transcriptPlayOrder?.length) return s;
@@ -128,6 +139,7 @@ export function applyTranscriptAction(s: TimelineState, a: Action): TimelineStat
       return withEditedDuration(s, a.id, del, { transcriptPlayOrder: cleaned });
     }
     case 'reorderTrackItems': {
+      if (s.tracks?.[a.track]?.locked) return s;
       const onTrack = s.items.filter((it) => it.track === a.track);
       if (onTrack.length < 2) return s;
       const byId = new Map(onTrack.map((it) => [it.id, it]));
@@ -172,7 +184,7 @@ export function applyTranscriptAction(s: TimelineState, a: Action): TimelineStat
       // Correct typos: Only correct the text of a transliterated word to keep the word frame consistent in both directions - only replace .text,
       // The start/end (frame bit), speaker, number of words, and durationInFrames of the clip are all unchanged.
       const it = s.items.find((x) => x.id === a.id);
-      if (!hasOperationalTranscript(it)) return s;
+      if (!hasOperationalTranscript(it) || s.tracks?.[it.track]?.locked) return s;
       const word = it.transcript[a.wordIndex];
       // Out of bounds / No current transcript / Text unchanged → True no-op (return to original state, do not enter the history stack)
       if (!word || word.text === a.text) return s;
@@ -192,7 +204,7 @@ export function applyTranscriptAction(s: TimelineState, a: Action): TimelineStat
       // Note: TimelineItem only stores transcript (word), and there is no utterances/segment field to change.
       const it = s.items.find((x) => x.id === a.id);
       // No item / No transliteration / Speaker without words ===from → true no-op (return to original state, do not enter the history stack)
-      if (!hasOperationalTranscript(it) || !it.transcript.some((w) => w.speaker === a.from)) return s;
+      if (!hasOperationalTranscript(it) || s.tracks?.[it.track]?.locked || !it.transcript.some((w) => w.speaker === a.from)) return s;
       return {
         ...s,
         items: s.items.map((item) =>
@@ -204,7 +216,7 @@ export function applyTranscriptAction(s: TimelineState, a: Action): TimelineStat
     }
     case 'setItemDenoise': {
       const it = s.items.find((x) => x.id === a.id);
-      if (!it || (it.kind !== 'audio' && it.kind !== 'video')) return s;
+      if (!it || s.tracks?.[it.track]?.locked || (it.kind !== 'audio' && it.kind !== 'video')) return s;
       // clear
       if (!a.denoisedSrc) {
         if (!it.denoisedSrc) return s;

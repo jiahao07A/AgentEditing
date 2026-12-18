@@ -111,7 +111,7 @@ function browserFailureSummary(result: unknown): string {
   const shaped = object(result);
   const candidate = shaped?.error ?? shaped?.message ?? shaped?.note;
   if (typeof candidate === 'string') return candidate.replace(/\s+/g, ' ').slice(0, ERROR_SUMMARY_LIMIT);
-  return 'OpenChatCut tool execution failed.';
+  return 'AgentEditing tool execution failed.';
 }
 
 function validImagePayload(value: unknown): value is Array<{ base64: string }> {
@@ -148,15 +148,15 @@ function baseInstructions(request: CodexTurnRequest, nativeSearch: boolean): str
   const mode = request.askOnly
     ? [
         'Answer the user without changing the project.',
-        'You may call the provided read-only OpenChatCut tools when current skill or project evidence is needed.',
+        'You may call the provided read-only AgentEditing tools when current skill or project evidence is needed.',
       ].join(' ')
     : [
-        'Use only the provided OpenChatCut editor tools when the task needs project reads or changes.',
-        'Their results come from the existing OpenChatCut proposal workflow; never claim a change succeeded before its tool result confirms success.',
+        'Use only the provided AgentEditing editor tools when the task needs project reads or changes.',
+        'Their results come from the existing AgentEditing proposal workflow; never claim a change succeeded before its tool result confirms success.',
       ].join(' ');
   return [
     request.system.trim(),
-    'OpenChatCut runtime rules:',
+    'AgentEditing runtime rules:',
     `The requested project id is ${JSON.stringify(request.projectId)}. Do not switch to another project.`,
     mode,
     nativeSearch ? 'Use the native tool_search to discover missing editor tools. After load_skill, search for any listed tools you still need and use the returned declarations.' : '',
@@ -223,6 +223,10 @@ function createSession(request: CodexTurnRequest, client: CodexAppServerClient, 
 
 export class CodexTurnManager {
   private readonly sessions = new Map<string, TurnSession>();
+
+  get busy(): boolean {
+    return this.sessions.size > 0;
+  }
 
   hasRequest(requestId: string): boolean {
     return this.sessions.has(requestId);
@@ -364,7 +368,7 @@ export class CodexTurnManager {
     const name = identifier(request.params.tool);
     if (!callId || !name || session.pendingTools.has(callId)
       || session.namespaces.get(name) !== (request.params.namespace ?? null)) {
-      const message = 'This OpenChatCut tool call is unavailable. It was not part of this request (stale tool list, duplicate call, or malformed id). Tell the user to open the project and retry; if it persists, start a new run.'
+      const message = 'This AgentEditing tool call is unavailable. It was not part of this request (stale tool list, duplicate call, or malformed id). Tell the user to open the project and retry; if it persists, start a new run.'
       session.rejectedToolCalls += 1;
       session.emit({
         type: 'tool-end',
@@ -415,7 +419,7 @@ export class CodexTurnManager {
   private abortPendingTools(session: TurnSession): void {
     for (const pending of session.pendingTools.values()) {
       pending.request.respond({
-        contentItems: [{ type: 'inputText', text: 'OpenChatCut cancelled this tool call.' }],
+        contentItems: [{ type: 'inputText', text: 'AgentEditing cancelled this tool call.' }],
         success: false,
       });
     }

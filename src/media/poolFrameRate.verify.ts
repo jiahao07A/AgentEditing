@@ -1,3 +1,5 @@
+import { buildCommands } from '../editor/storeCommandBuilder';
+import { historyReduce, type ProjectDispatch, type History } from '../editor/reduce';
 // Issue #184: a 6 s clip read 0:08 in the media pool. The project switched to
 // 24 fps while the upload was still transcoding: the placeholder was recounted
 // to 144 frames, then the finished import wrote back the 180 it had counted at
@@ -124,3 +126,21 @@ const clip = (id: string, durationInFrames: number, src = `/media/uploads/${id}.
 }
 
 console.log('poolFrameRate.verify: media that lands after a rate change keeps its seconds');
+
+// A fast local reference can finish before React renders the queued add.
+{
+  const initial = project();
+  const actions: Parameters<ProjectDispatch>[0][] = [];
+  const hooks = poolImportHooks({
+    commands: buildCommands(action => actions.push(action), () => initial),
+    stateRef: { current: makeDraft(initial).getState() },
+    startAssetTranscription: () => undefined,
+    placeholderId: null, placeholder: null, canonicalizedAsset: null,
+    transcriptionGate: createImportTranscriptionGate(),
+  });
+  const asset: MediaAsset = { ...clip('fast', 30), kind: 'audio', src: '/media/uploads/fast.wav' };
+  hooks.onPlaceholder!({ ...asset, src: 'blob:fast' }, 30);
+  hooks.onReady!(asset, 30);
+  const saved = actions.reduce<History>(historyReduce, { present: initial, past: [], future: [] }).present;
+  assert.equal(pooled(saved, asset.id).src, asset.src);
+}

@@ -1,11 +1,14 @@
 // POST /api/normalize-media — compatibility normalization with opt-in media optimization.
+import pLimit from 'p-limit';
+import { availableParallelism } from 'node:os';
+import { importLimits } from '../../shared/import-limits.ts';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Plugin } from 'vite';
 import { basename, extname, join } from 'node:path';
 import { stat } from 'node:fs/promises';
 import type { NormalizationInfo } from '../media-normalization-info.ts';
 import {
-  isSafeUploadName, resolveUploadFile, resolveUploadReference, uploadDir,
+  isSafeUploadName, resolveUploadFile, resolveUploadReference, resolveUploadReferenceAsync, uploadDir,
 } from '../media-dir.ts';
 import {
   NormalizeAdmissionFullError,
@@ -13,6 +16,7 @@ import {
   type NormalizeEncodeContext,
 } from '../media-normalization.ts';
 import {
+  inspectImportSource,
   normalizeMediaFile,
   previewNormalizeMediaFile,
   NormalizeMediaProbeError,
@@ -243,12 +247,65 @@ async function normalizeVideoRequest(context: NormalizeRouteContext): Promise<vo
 }
 
 
+// A batch multiplexes independent read-only decisions over one HTTP stream.
+// Keep process creation separate from file I/O and from encoding admission.
+const inspectSlot = pLimit(Math.min(10, Math.max(2, availableParallelism() - 1)));
+let inspecting = 0;
+
+async function inspectBatch(req: IncomingMessage, res: ServerResponse) {
+  const sources = await readJson(req, 64 * 1024);
+  if (!Array.isArray(sources) || !sources.length || sources.length > importLimits.videos) {
+    return sendJson(res, 400, { error: 'invalid import batch' });
+  }
+  if (inspecting + sources.length > importLimits.videos) {
+    return sendJson(res, 429, { error: 'import inspection busy' });
+  }
+  const abort = bindRequestAbort(req, res);
+  res.setHeader('Content-Type', 'application/x-ndjson');
+  res.setHeader('Cache-Control', 'no-store');
+  inspecting += sources.length;
+  try {
+    await Promise.all(sources.map(async (src, index) => {
+      try {
+        const name = typeof src === 'string' && uploadNameFromSrc(src);
+        if (!name || !(extname(name).toLowerCase() in VIDEO_EXTENSIONS)) throw Error('invalid video source');
+        const inputPath = await resolveUploadReferenceAsync(name);
+        if (!inputPath) throw Error('missing original reference');
+        const before = await stat(inputPath);
+        const result = await inspectSlot(() => {
+          if (abort.signal.aborted) throw Error('inspection cancelled');
+          return inspectImportSource({
+            inputPath, publicSrc: src, signal: abort.signal, preserveInput: true,
+            outputPath: join(uploadDir(), basename(name, extname(name)) + '.normalized.mp4'),
+          });
+        });
+        const after = await stat(inputPath);
+        if (before.size !== after.size || before.mtimeMs !== after.mtimeMs ||
+            before.ino !== after.ino || await resolveUploadReferenceAsync(name) !== inputPath) {
+          throw Error('original changed during inspection');
+        }
+        if (!abort.signal.aborted) res.write(JSON.stringify({ index, result }) + '\n');
+      } catch (error) {
+        if (!abort.signal.aborted) res.write(JSON.stringify({
+          index, error: error instanceof Error ? error.message : 'inspection failed',
+        }) + '\n');
+      } finally {
+        inspecting--;
+      }
+    }));
+    if (!abort.signal.aborted) res.end();
+  } finally {
+    abort.dispose();
+  }
+}
+
 async function handleNormalizeRequest(
   req: IncomingMessage,
   res: ServerResponse,
   options: NormalizeMediaPluginOptions,
   logger: { info(message: string): void; error(message: string): void },
 ): Promise<void> {
+  if (req.headers['x-import-batch'] === '1') return inspectBatch(req, res);
   const body = (await readJson(req)) as NormalizeRequestBody;
   const src = String(body.src ?? '').trim();
   const name = uploadNameFromSrc(src);

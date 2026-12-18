@@ -8,6 +8,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { backup, DatabaseSync } from 'node:sqlite';
 import { readDataDirPointerRecord, writeDataDirPointer, StorageError, storageErrorCode } from './data-dir.ts';
 import { mergeEnvText } from './env-text.ts';
+import { MEDIA_REFERENCE_DIRECTORY, mediaReferenceManifestPath } from './media-references.ts';
 
 const DATABASE = 'project-store-v1.sqlite3';
 const ENTRIES = [DATABASE, `${DATABASE}.receipt.json`, 'project-store-v1', 'project-store-v1.json',
@@ -23,6 +24,8 @@ export interface StorageRelocation {
   destination: string;
   sourceMedia: string;
   sourceMediaRoots?: string[];
+  /** Older jobs did not record which optional media roots existed at queue time. */
+  requiredSources?: string[];
   destinationMedia: string;
   dataDir: string | null;
   previousDataDir: string | null;
@@ -36,7 +39,7 @@ export interface RelocationPreview {
   bytes: number; files: number; availableBytes: number; requiredBytes: number;
 }
 type CopyEntry = { source: string; destination: string; bytes: number; database: boolean };
-const pendingPath = (home: string) => join(home, '.openchatcut', 'pending-relocation.json');
+const pendingPath = (home: string) => join(home, '.agentediting', 'pending-relocation.json');
 const pathKey = (path: string) => process.platform === 'win32' ? resolve(path).toLowerCase() : resolve(path);
 const same = (a: string, b: string) => pathKey(a) === pathKey(b);
 const contains = (parent: string, child: string) => {
@@ -80,6 +83,8 @@ export async function readPendingRelocation(home = homedir()): Promise<StorageRe
     || (v.mediaSetting !== undefined && typeof v.mediaSetting !== 'string')
     || (v.sourceMediaRoots !== undefined && (!Array.isArray(v.sourceMediaRoots)
       || !v.sourceMediaRoots.every(p => typeof p === 'string' && isAbsolute(p))))
+    || (v.requiredSources !== undefined && (!Array.isArray(v.requiredSources)
+      || !v.requiredSources.every(p => typeof p === 'string' && isAbsolute(p))))
     || (v.previousMediaLines !== undefined && (!Array.isArray(v.previousMediaLines)
       || !v.previousMediaLines.every(line => typeof line === 'string' && /^\s*MEDIA_DIR\s*=[^\r\n]*$/.test(line))))) throw new StorageError('STORAGE_RELOCATION_INVALID', '待迁移任务格式无效。');
   return v;
@@ -124,16 +129,25 @@ async function copyEntries(plan: StorageRelocation): Promise<CopyEntry[]> {
     if (await entryStat(path)) await filesIn(path, join(destination, name), entries, name === DATABASE);
   }
   const mediaNames = new Map<string, { root: string; reference: boolean }>();
+  const referencePrefix = `${MEDIA_REFERENCE_DIRECTORY}/`;
+  const occupiedMediaRoot = await entryStat(destinationMedia);
   for (const root of mediaRoots) {
     if (!await entryStat(root)) continue;
     const mediaEntries: CopyEntry[] = [];
     await filesIn(root, destinationMedia, mediaEntries);
     for (const entry of mediaEntries) {
       const name = relative(root, entry.source).replaceAll('\\', '/');
-      const reference = name.startsWith('.references/') && name.endsWith('.json');
-      const logicalName = pathKey(reference ? name.slice(12, -5) : name);
+      const reference = name.startsWith(referencePrefix) && name.endsWith('.json');
+      const uploadName = reference ? name.slice(referencePrefix.length, -'.json'.length) : name;
+      const logicalName = pathKey(uploadName);
       const previous = mediaNames.get(logicalName);
-      if (previous && !same(previous.root, root) && previous.reference !== reference) {
+      // A physical upload takes precedence over its reference manifest. Check
+      // both representations even when the destination isn't a source root.
+      const destinationConflict = occupiedMediaRoot && !same(root, destinationMedia)
+        && !uploadName.startsWith('.') && !uploadName.includes('/') && await entryStat(reference
+          ? join(destinationMedia, uploadName)
+          : mediaReferenceManifestPath(destinationMedia, uploadName));
+      if (destinationConflict || (previous && !same(previous.root, root) && previous.reference !== reference)) {
         throw new StorageError('STORAGE_RELOCATION_CONFLICT', `媒体实体与引用名称冲突，请先整理：${name}`);
       }
       mediaNames.set(logicalName, { root, reference });
@@ -187,8 +201,11 @@ export async function previewStorageRelocation(plan: StorageRelocation, freeByte
 }
 export async function queueStorageRelocation(plan: StorageRelocation, home = homedir()): Promise<void> {
   if ((await readPendingRelocation(home))?.state === 'committing') throw new StorageError('STORAGE_RELOCATION_RECOVERY_REQUIRED', '迁移正在切换位置，请先恢复任务。');
+  const candidates = new Set([plan.source, join(plan.source, DATABASE), plan.sourceMedia, ...(plan.sourceMediaRoots ?? [])]);
+  const requiredSources: string[] = [];
+  for (const source of candidates) if (await entryStat(source)) requiredSources.push(source);
   await previewStorageRelocation(plan);
-  await atomicJson(pendingPath(home), { ...plan, state: 'queued', error: undefined });
+  await atomicJson(pendingPath(home), { ...plan, requiredSources, state: 'queued', error: undefined });
 }
 async function digest(path: string): Promise<string> {
   const hash = createHash('sha256');
@@ -269,6 +286,14 @@ export async function runPendingStorageRelocation(configPath: string, home = hom
     if (current !== plan.previousDataDir) {
       throw new StorageError('STORAGE_RELOCATION_CONFLICT', '工程位置已被其他操作修改，已停止迁移。');
     }
+    // The source is enumerated again at restart. A vanished library must not
+    // be treated as an intentionally empty one or reopened as a new database.
+    for (const source of plan.requiredSources ?? []) {
+      const info = await stat(source).catch(() => null);
+      if (!info || !(same(source, join(plan.source, DATABASE)) ? info.isFile() : info.isDirectory())) {
+        throw new StorageError('STORAGE_RELOCATION_RECOVERY_REQUIRED', `迁移源不可用，请恢复原工程和素材目录后重新启动：${source}`);
+      }
+    }
     const entries = await copyEntries(plan);
     await checkSpace(entries);
     const fingerprints = new Map<string, string>();
@@ -339,7 +364,9 @@ export async function runPendingStorageRelocation(configPath: string, home = hom
       }
       await restoreMediaSetting(configPath, plan);
     }
-    await atomicJson(pendingPath(home), { ...plan, state: 'failed', error: storageErrorCode(error) });
+    const code = storageErrorCode(error);
+    const retry = plan.state === 'queued' && code === 'STORAGE_RELOCATION_RECOVERY_REQUIRED';
+    await atomicJson(pendingPath(home), { ...plan, state: retry ? 'queued' : 'failed', error: code });
     throw error;
   } finally {
     // Cleanup must release every handle and must not replace a migration error

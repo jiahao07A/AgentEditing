@@ -272,7 +272,7 @@ function requireCurrentBinding(
 function timeoutMessage(call: QueuedCall): string {
   if (call.state === 'in_flight') {
     const ran = Math.round((Date.now() - (call.dispatchedAt ?? Date.now())) / 1000);
-    return `OpenChatCut tool ${call.name} timed out after running ${ran}s in the editor. `
+    return `AgentEditing tool ${call.name} timed out after running ${ran}s in the editor. `
       + 'The call was cancelled and the editor released it; retry it or check get_edit_session.';
   }
   const busy = [...pending.values()]
@@ -280,7 +280,7 @@ function timeoutMessage(call: QueuedCall): string {
       && other.state === 'in_flight'
       && other.binding.projectId === call.binding.projectId)
     .map((other) => `${other.name} (${Math.round((Date.now() - (other.dispatchedAt ?? Date.now())) / 1000)}s)`);
-  return `OpenChatCut tool ${call.name} timed out before the editor picked it up`
+  return `AgentEditing tool ${call.name} timed out before the editor picked it up`
     + (busy.length ? `; the editor was busy with ${busy.join(', ')}.` : '; no editor polled for it — is the project open in the editor?')
     + ' Retry the call.';
 }
@@ -294,7 +294,7 @@ export function invokeEditorTool(
   signal?: AbortSignal,
 ): Promise<unknown> {
   if (signal?.aborted) {
-    return Promise.reject(new ExternalEditorCallError('cancelled', `OpenChatCut tool ${name} was cancelled by the MCP client.`));
+    return Promise.reject(new ExternalEditorCallError('cancelled', `AgentEditing tool ${name} was cancelled by the MCP client.`));
   }
   const allowRevisionDrift = name === 'get_edit_session';
   const recoveryTool = name === 'list_edit_sessions' || name === 'recover_edit_session';
@@ -330,7 +330,7 @@ export function invokeEditorTool(
     // release the call too; otherwise it keeps running in the editor and every
     // retry piles up behind it.
     signal?.addEventListener('abort', () => {
-      finishCall(call, 'cancelled', `OpenChatCut tool ${name} was cancelled by the MCP client.`, true);
+      finishCall(call, 'cancelled', `AgentEditing tool ${name} was cancelled by the MCP client.`, true);
     }, { once: true });
     const queue = queues.get(binding.projectId) ?? [];
     queue.push(call);
@@ -346,7 +346,7 @@ function takeNextCall(projectId: string, binding: EditorBinding): QueuedCall | u
     const call = queue.shift()!;
     if (!pending.has(call.id)) continue;
     if (call.deadline <= Date.now()) {
-      finishCall(call, 'cancelled', `OpenChatCut tool ${call.name} timed out before dispatch.`, false);
+      finishCall(call, 'cancelled', `AgentEditing tool ${call.name} timed out before dispatch.`, false);
       continue;
     }
     if (

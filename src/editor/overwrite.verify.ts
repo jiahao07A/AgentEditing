@@ -328,7 +328,10 @@ const nextId = () => `split-${sequence += 1}`;
   const source = stateOf([clip('short-word-source', 15, 10, {
     kind: 'audio',
     src: '/media/uploads/short-word-source.wav',
-    transcript: [{ text: 'short', start: 0, end: 100 }],
+    // A plain transcript is not a clip limit: give this fixture a real
+    // word-only playback order whose audible window ends after three frames.
+    transcript: [{ text: 'short', start: 0, end: 100 }, { text: 'omitted', start: 100, end: 333 }],
+    transcriptPlayOrder: [0],
   })]);
   const before = JSON.parse(JSON.stringify(source)) as TimelineState;
   assert.equal(planOverwrite(source, inserted('must-not-add', 10), 10, nextId), null);

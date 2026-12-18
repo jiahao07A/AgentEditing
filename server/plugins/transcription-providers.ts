@@ -2,6 +2,7 @@ import { transcribe, type TranscriptionResult } from 'ai';
 import { createCartesia } from '@ai-sdk/cartesia';
 import { createDeepgram } from '@ai-sdk/deepgram';
 import { createElevenLabs } from '@ai-sdk/elevenlabs';
+import { fetchWithProxy } from '../provider-fetch.ts';
 import { createGroq } from '@ai-sdk/groq';
 import { createOpenAI } from '@ai-sdk/openai';
 
@@ -62,7 +63,9 @@ async function runProvider(options: TranscriptionOptions, request: CloudTranscri
       smartFormat: true, punctuate: true, diarize: request.diarize, utterances: true } },
   });
   if (request.provider === 'groq') return transcribe({ ...common,
-    model: createGroq({ apiKey: key, baseURL: options.groqBaseUrl }).transcription(options.groqModel),
+    model: createGroq({
+      apiKey: key, baseURL: options.groqBaseUrl.replace(/\/+$/, ''), fetch: fetchWithProxy,
+    }).transcription(options.groqModel),
     providerOptions: { groq: { ...(request.language === 'auto' ? {} : { language: request.language }),
       responseFormat: 'verbose_json', timestampGranularities: ['word'] } },
   });

@@ -1,3 +1,4 @@
+import type { FolderDeletion, FolderScope } from '../editor/mediaFolderDeletion';
 import { useCallback, useEffect, useId, useRef, type FormEvent, type ReactNode } from 'react';
 import { useT } from '../i18n/locale';
 import { Icon } from '../components/icons';
@@ -12,6 +13,7 @@ export interface MediaPromptState {
 }
 
 export interface MediaFolderDeleteState {
+  scope: FolderScope;
   id: string;
   name: string;
   parentId?: string;
@@ -31,7 +33,7 @@ interface MediaPoolDialogsProps {
   onPromptValue: (value: string) => void;
   onSubmitPrompt: () => void;
   onClosePrompt: () => void;
-  onDeleteFolder: (state: MediaFolderDeleteState) => void;
+  onDeleteFolder: (state: MediaFolderDeleteState, deletion: FolderDeletion) => void;
   onCloseFolderDelete: () => void;
   onDeleteAssets: (ids: string[]) => void;
   onCloseAssetDelete: () => void;
@@ -98,7 +100,7 @@ function bindMediaListDialog(dialog: HTMLDivElement, onClose: () => void) {
   };
 }
 
-/** Shared only by the relink and asset-delete list dialogs. */
+/** Shared focus and keyboard handling for media dialogs. */
 export function MediaListDialog({ title, detail, detailClassName = 'cc-media-list-dialog-detail', onClose, children }: {
   title: string;
   detail: ReactNode;
@@ -159,14 +161,39 @@ function FolderDeleteDialog(props: Pick<MediaPoolDialogsProps,
 'folderDelete' | 'onDeleteFolder' | 'onCloseFolderDelete'>) {
   const t = useT();
   const state = props.folderDelete;
-  useEscapeKey(props.onCloseFolderDelete, !!state);
   if (!state) return null;
-  return <div className="cc-modal-backdrop" role="dialog" aria-modal="true" aria-label={t('删除空文件夹')}>
-    <div className="cc-modal">
-      <strong>{t('删除空文件夹「{name}」？', { name: state.name })}</strong>
-      <div><button onClick={props.onCloseFolderDelete}>{t('取消')}</button><button className="danger" onClick={() => props.onDeleteFolder(state)}>{t('删除')}</button></div>
-    </div>
-  </div>;
+  const { scope } = state;
+  const hasContents = scope.folderIds.length > 1 || scope.assetIds.length > 0;
+  const submit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const remove = new FormData(event.currentTarget).get('mode') === 'remove';
+    props.onDeleteFolder(state, remove ? { mode: 'remove', scope } : { mode: 'lift' });
+  };
+  return <MediaListDialog title={t('删除文件夹「{name}」？', { name: state.name })}
+    detail={t('仅修改当前工程，不会删除磁盘上的原始文件。可撤销。')} onClose={props.onCloseFolderDelete}>
+    <form className="cc-folder-delete" onSubmit={submit}>
+      {hasContents && <>
+        <label><input type="radio" name="mode" value="lift" defaultChecked />
+          <span><strong>{t('仅删除文件夹')}</strong>
+            {t('素材和子文件夹移至上一级，重名文件夹自动加编号。')}</span>
+        </label>
+        <label><input type="radio" name="mode" value="remove" />
+          <span><strong>{t('删除文件夹及其内容')}</strong>
+            {t('同时移除 {folders} 个子文件夹和 {assets} 个素材。', {
+              folders: scope.folderIds.length - 1, assets: scope.assetIds.length,
+            })}
+            {scope.usedIds.length > 0 && <b role="alert">{t('其中 {count} 个素材正在使用。选择此项会从所有时间线移除对应片段。', {
+              count: scope.usedIds.length,
+            })}</b>}
+          </span>
+        </label>
+      </>}
+      <footer className="cc-media-list-dialog-footer">
+        <button type="button" onClick={props.onCloseFolderDelete}>{t('取消')}</button>
+        <button type="submit" className="danger">{t('确认删除')}</button>
+      </footer>
+    </form>
+  </MediaListDialog>;
 }
 
 function AssetDeleteDialog(props: Pick<MediaPoolDialogsProps,

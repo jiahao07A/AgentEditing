@@ -5,8 +5,10 @@ import { useT } from '../i18n/locale';
 import { pendingAutosaveAfterObservation, recoverFailedAutosave } from '../persist/autosaveRecovery';
 import { acknowledgeIngestedGenerationResults, resumeOpenGenerationJobs } from '../persist/jobRegistryStore';
 import {
+  completedImportSnapshot,
   flushProjectSaves,
   hasPendingProjectSaves,
+  hasTemporaryMedia,
   hasProjectSaveFailure,
   saveProject,
 } from '../persist/projectStore';
@@ -81,12 +83,31 @@ function useEditorAutosave(projectId: string, doc: ProjectDoc): () => Promise<bo
   const t = useT();
   const { unsavedRef, enqueuePendingSave } = usePendingSaveQueue();
   const previousDocumentRef = useRef<PendingSave | null>(null);
+  // Continuous batches never reach the debounce timer. Keep the full pending
+  // document for the leave guard and serialize checkpoints with ordinary saves.
+  useEffect(() => {
+    let last: ProjectDoc | null = null;
+    const interval = window.setInterval(() => {
+      const pending = unsavedRef.current;
+      if (!pending || pending.projectId !== projectId || pending.doc === last || hasPendingProjectSaves(projectId)) return;
+      const snapshot = completedImportSnapshot(pending.doc);
+      if (!snapshot) return;
+      last = pending.doc;
+      void saveProject(projectId, snapshot).then(result => {
+        if (result.status === 'failed') {
+          last = null;
+          showAppToast(t('导入进度保存失败，请勿关闭工程。'), { error: true });
+        }
+      });
+    }, 10_000);
+    return () => window.clearInterval(interval);
+  }, [projectId, t, unsavedRef]);
   useEffect(() => {
     const next = { projectId, doc };
     const pending = pendingAutosaveAfterObservation(previousDocumentRef.current, next);
     previousDocumentRef.current = next;
     unsavedRef.current = pending;
-    if (pending === null) return undefined;
+    if (pending === null || hasTemporaryMedia(doc)) return undefined;
     const timer = setTimeout(() => { enqueuePendingSave(); }, 500);
     return () => clearTimeout(timer);
   }, [doc, enqueuePendingSave, projectId, unsavedRef]);

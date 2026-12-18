@@ -1,3 +1,4 @@
+import { folderScope } from '../editor/mediaFolderDeletion';
 import { useCallback, useEffect, useMemo, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { useMusicAnalysisCards } from '../audio/intelligence/useMusicAnalysisCards';
 import { useT } from '../i18n/locale';
@@ -45,7 +46,7 @@ interface MediaPoolPanelProps {
   onAddAssetsToChat?: (assets: MediaAsset[]) => void;
   onCreateFolder: (name: string, parentId?: string) => string;
   onRenameFolder: (id: string, name: string) => void;
-  onDeleteFolder: (id: string) => void;
+  onDeleteFolder: import('../editor/storeCommands').EditorCommands['deleteMediaFolder'];
   onMoveAssets: (ids: string[], folderId?: string) => void;
   onRenameAsset: (id: string, name: string) => void;
   onRenameAssets?: (entries: Array<{ id: string; name: string }>) => void;
@@ -71,9 +72,9 @@ export function MediaPoolPanel({
   const t = useT();
   const musicAnalysis = useMusicAnalysisCards(assets);
   const [error, setError] = useState<string | null>(null);
-  const fileImport = useMediaPoolFileImport({ onImport, onMoveAssets, onCreateFolder, setError, t });
+  const fileImport = useMediaPoolFileImport({ projectId: semanticScopeId, assets, onImport, onMoveAssets, onCreateFolder, setError, t });
   const {
-    inputRef, busy, setBusy, uploadRatio, scanProgress, normalizationStatus, cancelImport, canPickDirectory,
+    inputRef, busy, setBusy, uploadRatio, normalizationStatus, cancelImport,
     pickFiles, pickDirectory, handleDrop,
   } = fileImport;
   const { available: canWatchDirectory, busy: watchBusy, activeWatch, start: startWatch, stop: stopWatch } = directoryImport;
@@ -163,10 +164,7 @@ export function MediaPoolPanel({
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [closeFolderMenu, folderMenuId]);
-  const folderIsEmpty = useCallback((folderId: string) => (
-    !assets.some((asset) => asset.folderId === folderId)
-    && !folders.some((folder) => folder.parentId === folderId)
-  ), [assets, folders]);
+  const folderBusy = busy || watchBusy || relinkBusy;
   const renameFolderTarget = (folder: MediaFolder) => {
     openPrompt({
       title: '重命名文件夹', initialValue: folder.name, rejectSlash: true,
@@ -175,12 +173,10 @@ export function MediaPoolPanel({
   };
   const renameFolder = () => currentFolder && renameFolderTarget(currentFolder);
   const requestDeleteFolder = useCallback((folder: MediaFolder) => {
-    if (!folderIsEmpty(folder.id)) {
-      setError(t('只能删除空文件夹，请先移出或删除其中的内容'));
-      return;
-    }
-    setDeleteState({ id: folder.id, name: folder.name, parentId: folder.parentId });
-  }, [folderIsEmpty, t]);
+    if (folderBusy) return;
+    rememberMediaDialogFocus();
+    setDeleteState({ ...folder, scope: folderScope(folder.id, folders, assets, usedAssetIds) });
+  }, [folderBusy, rememberMediaDialogFocus, folders, assets, usedAssetIds]);
   const deleteFolder = () => {
     if (currentFolder) requestDeleteFolder(currentFolder);
   };
@@ -351,13 +347,13 @@ export function MediaPoolPanel({
         view={view}
         menu={menu}
         busy={busy || watchBusy}
-        normalizationStatus={normalizationStatus} uploadRatio={uploadRatio} scanProgress={scanProgress} onCancelImport={cancelImport} watchProgress={directoryImport.progress}
+        normalizationStatus={normalizationStatus} uploadRatio={uploadRatio} onCancelImport={cancelImport} watchProgress={directoryImport.progress}
         canAddSolid={!!onAddSolid}
         semanticOpenRequest={semanticOpenRequest}
         onQueryChange={setQuery}
         onSemanticResults={onSemanticResults}
-        onUpload={() => inputRef.current?.click()}
-        onPickFolder={canPickDirectory ? () => void pickDirectory(currentFolderId) : undefined}
+        onUpload={() => void pickDirectory(currentFolderId)}
+        onPickFolder={() => void pickDirectory(currentFolderId)}
         onWatchFolder={canWatchDirectory ? () => void startWatch() : undefined} onStopWatch={() => void stopWatch()}
         watchingFolder={activeWatch?.directoryName ?? null} watchBusy={watchBusy}
         onMobileUpload={(restoreFocus) => { modalFocus.remember(restoreFocus); setMobileUploadOpen(true); }}
@@ -380,7 +376,7 @@ export function MediaPoolPanel({
         }}>←</button>
         <span>{t('我的素材')}{favoritesOnly ? ` / ${t('收藏夹')}` : currentFolder ? ` / ${folderPath(currentFolder, folders)}` : ''}</span>
         {currentFolder && <button aria-label={t('重命名文件夹')} onClick={renameFolder}>{t('重命名')}</button>}
-        {currentFolder && <button aria-label={t('删除空文件夹')} disabled={assets.some((asset) => asset.folderId === currentFolder.id) || folders.some((folder) => folder.parentId === currentFolder.id)} onClick={deleteFolder}>{t('删除')}</button>}
+        {currentFolder && <button aria-label={t('删除文件夹')} disabled={folderBusy} onClick={deleteFolder}>{t('删除')}</button>}
       </div>}
       {(error ?? directoryImportError) && <div className="cc-media-error">{error ?? directoryImportError}</div>}
       {busy && <div className="cc-media-status">{t('正在导入素材…')}</div>}
@@ -423,7 +419,7 @@ export function MediaPoolPanel({
       <MediaPoolMenus
         folder={{
           folder: menuFolder, position: folderMenuPos,
-          canDelete: menuFolder ? folderIsEmpty(menuFolder.id) : false,
+          canDelete: !folderBusy,
           close: closeFolderMenu, open: openFolder,
           rememberFocus: () => modalFocus.remember(() => undefined),
           rename: renameFolderTarget, requestDelete: requestDeleteFolder,
@@ -462,12 +458,16 @@ export function MediaPoolPanel({
         onPromptValue={setPromptValue}
         onSubmitPrompt={submitPrompt}
         onClosePrompt={closePrompt}
-        onDeleteFolder={(state) => {
-          onDeleteFolder(state.id);
-          if (currentFolderId === state.id) setCurrentFolderId(state.parentId);
+        onDeleteFolder={(state, deletion) => {
+          if (folderBusy || onDeleteFolder(state.id, deletion) === false) {
+            setError(t('文件夹内容已变化、素材仍在导入或涉及锁定轨道，请检查后重试。'));
+          } else if (currentFolderId === state.id) {
+            setCurrentFolderId(state.parentId);
+          }
           setDeleteState(null);
+          restoreModalFocus();
         }}
-        onCloseFolderDelete={() => setDeleteState(null)}
+        onCloseFolderDelete={() => { setDeleteState(null); restoreModalFocus(); }}
         onDeleteAssets={removeAssets}
         onCloseAssetDelete={closeAssetDelete}
       />

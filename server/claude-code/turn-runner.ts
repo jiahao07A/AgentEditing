@@ -98,7 +98,7 @@ const DENIED_TOOLS = [
   'Glob', 'Grep', 'WebFetch', 'WebSearch', 'Task', 'Agent',
 ].join(' ');
 const RUNTIME_RULES = [
-  'You are the built-in Agent inside the OpenChatCut video editor, driving the currently open project',
+  'You are the built-in Agent inside the AgentEditing video editor, driving the currently open project',
   `through the "${MCP_SERVER_NAME}" MCP server. Prefer the ${ALLOWED_TOOLS} tools over any general-purpose`,
   'reasoning about files — those tools are the only supported way to read or change the project.',
   'Use Claude Code native ToolSearch for editor tools whose schemas are not loaded. After load_skill,',

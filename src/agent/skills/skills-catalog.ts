@@ -12,6 +12,14 @@ interface CreativeSkillMetadata {
 
 export const CREATIVE_SKILL_METADATA: CreativeSkillMetadata[] = [
   {
+    id: 'ff12e401-9431-4348-969b-df42c934271b',
+    slug: 'voiceover-broll',
+    name: 'Voiceover B-roll',
+    nameZh: '口播配片',
+    summary: '为剪好的口播或旁白匹配补充画面，保留原声、节奏和时长。可指定只替换某个镜头。',
+    scenarios: ['voiceover-broll', '口播配片', '旁白配画面', '补充画面', 'B-roll'],
+  },
+  {
     id: '11111111-1240-4000-8000-000000000015',
     slug: 'livestream-to-clips',
     name: 'Livestream to Clips',

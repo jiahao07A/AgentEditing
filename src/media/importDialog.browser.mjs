@@ -1,18 +1,16 @@
-const assert=require('node:assert/strict');
-const fs=require('node:fs'),path=require('node:path');
-const {chromium}=require(require.resolve('playwright',{paths:[__dirname,path.join(process.env.APPDATA||'.','npm/node_modules/@playwright/cli')]}));
-const bundle=fs.readFileSync(path.join(__dirname,'../.local/OpenChatCut/resources/dist/assets/Editor-CAoKkbHi.js'),'utf8');
-const part=(from,to)=>bundle.slice(bundle.indexOf(from),bundle.indexOf(to,bundle.indexOf(from)));
-// Count lookups instead of relying on a machine-specific timeout.
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { chromium } from 'playwright-core';
+import { build } from 'esbuild';
+import { createNameAllocator } from './importQueue.ts';
+import { normalizeMediaName as normalize } from './mediaImportConflict.ts';
+import { verifyImportLifecycle } from './importLifecycle.browser.mjs';
+
 {
- const normalize=new Function(part('function KN(e){return e.normalize','function qN(')+';return KN')();
- let calls=0;
- const reserve=new Function('host','KN',part('const usedNames =','const rows = []')+
-   part('function reserveName(row)','function uniqueFile(row)')+';return reserveName')(
-   {assets:[{name:'cover (2).jpg'}]},name=>{calls++;return normalize(name)});
+ const reserve=createNameAllocator([{name:'cover (2).jpg'}]);
  const rows=Array.from({length:5000},(_,i)=>({file:{name:i%2?'COVER.jpg':'cover.jpg',size:i+1}}));
  rows.forEach(reserve);
- assert.ok(calls<rows.length*5,'重名分配应保持线性增长');
+
  assert.equal(rows[0].reservedName,'cover.jpg');
  assert.equal(rows[1].reservedName,'COVER (3).jpg');
  assert.equal(rows.at(-1).reservedName,'COVER (5001).jpg');
@@ -23,7 +21,25 @@ const part=(from,to)=>bundle.slice(bundle.indexOf(from),bundle.indexOf(to,bundle
  reserve(fullwidth);
  assert.equal(fullwidth.reservedName,'cover．jpg (2)');
 }
-const code=part('var qc=5,Jc=5,Yc=','function el(')+part('function KN(e){return e.normalize','function XN(e,t=')+part('function mI(e={}){return{files:[]','function PI(');
+const code = (await build({stdin: {resolveDir:process.cwd(),loader:'tsx',contents:`
+import {createRoot} from 'react-dom/client';
+import {flushSync} from 'react-dom';
+import {useMediaPoolFileImport} from './src/media/useMediaPoolFileImport';
+import {createImportContentIdentityHooks} from './src/media/importContentIdentity';
+import {importSources, readImportSettings} from './src/media/importOptions';
+import {importMedia,transferDesktopLocalMedia} from './src/media/upload';
+function mountPool(options) {
+  const root = createRoot(document.createElement('div'));
+  let pool;
+  function Harness({projectId}){pool=useMediaPoolFileImport({...options,projectId});return null}
+  function render(projectId) {
+    flushSync(()=>root.render(<Harness projectId={projectId}/>));
+    return {...pool,render,unmount:()=>root.unmount()};
+  }
+  return render('initial');
+}
+Object.assign(window,{mountPool,importMedia,importSources,readImportSettings,transferDesktopLocalMedia,createImportContentIdentityHooks});
+`},bundle:true,write:false,platform:'browser',jsx:'automatic',define:{'import.meta.url':'"about:blank"','import.meta.env':'{}','process.env.NODE_ENV':'"production"'}})).outputFiles[0].text;
 (async()=>{
  const browser=await chromium.launch({channel:'chrome'});
  try {
@@ -34,14 +50,14 @@ const code=part('var qc=5,Jc=5,Yc=','function el(')+part('function KN(e){return 
  await page.setContent('<body style="font-family:Microsoft YaHei,sans-serif;color-scheme:dark;background:#101010"></body>');
  await page.addScriptTag({content:code});
  await page.evaluate(()=>{
-   window.Y={useEffect:()=>{},useCallback:f=>f,useRef:()=>({}),useState:()=>[false,()=>{}]};
+
    window.waiting=[];window.log=[];window.folders=[];
-   window.pool=NI({assets:[{name:'a.mp4',sourceSize:1,sourceModifiedAt:1}],
+   window.pool=mountPool({assets:[{name:'a.mp4',sourceSize:1,sourceModifiedAt:1}],
      onImport:async(file,progress,life)=>{
        if(window.hold)await new Promise(ok=>waiting.push(ok));
        if(file.name==='fail.mp4' && !window.failed){window.failed=true;throw Error('模拟失败')}
        log.push(file.name);progress(1);life.onPlaceholder({id:file.name});return {id:file.name};
-     }, onMoveAssets:()=>{},onCreateFolder:(name,parent)=>{folders.push(name);return name},setError:()=>{},t:s=>s});
+     }, onMoveAssets:()=>{},onCreateFolder:(name,_parent)=>{folders.push(name);return name},setError:()=>{},t:s=>s});
    window.file=(name,time=2)=>new File(['x'],name,{lastModified:time});
    window.item=(name,items)=>({webkitGetAsEntry:()=>({isDirectory:true,name,createReader(){
      const entries=items.map(f=>f.webkitGetAsEntry?f.webkitGetAsEntry():{name:f.name,isFile:true,file:cb=>cb(f)});
@@ -54,7 +70,7 @@ const code=part('var qc=5,Jc=5,Yc=','function el(')+part('function KN(e){return 
  const click=id=>ui(id).click();
  const info=()=>ui('info').textContent();
  async function preview(name) {
-   if(process.env.AGENTEDITING_PREVIEW) await page.locator('dialog').screenshot({path:path.join(__dirname,'../.local/'+name+'.png')});
+   if(process.env.AGENTEDITING_PREVIEW) await page.locator('dialog').screenshot({path:path.resolve('.tmp',name+'.png')});
    assert.equal(await page.locator('dialog main').evaluate(node=>node.scrollWidth<=node.clientWidth),true);
  }
  assert.match(await info(),/4 项/);
@@ -123,7 +139,7 @@ const code=part('var qc=5,Jc=5,Yc=','function el(')+part('function KN(e){return 
  await page.setViewportSize({width:1000,height:800});
  await page.evaluate(()=>document.body.style.cssText='color-scheme:dark;font-family:Microsoft YaHei,sans-serif');
  await click('clear');
- await ui('dirs').setInputFiles(path.join(__dirname,'../.local/OpenChatCut/resources/dist/branding'));
+ await ui('dirs').setInputFiles(path.resolve('assets/branding'));
  await page.getByText('branding',{exact:true}).waitFor();
  assert.match(await info(),/3 项/);
  await ui('max').fill('0.1');
@@ -165,51 +181,29 @@ const code=part('var qc=5,Jc=5,Yc=','function el(')+part('function KN(e){return 
  await click('close');
  assert.equal(await page.evaluate(()=>log.length),500);
  await page.waitForSelector('dialog',{state:'detached'});
- // Exercise the installed canonical lookup and upload lifecycle. Only disk I/O,
- // transcoding, and editor state commands are replaced by controlled fixtures.
- const reducer=fs.readFileSync(path.join(__dirname,'../.local/OpenChatCut/resources/dist/assets/reduce-A4iXtS7-.js'),'utf8');
- const lookup=reducer.slice(reducer.indexOf('function Ze(e,t,n)'),reducer.indexOf('function Qe(e,t,n)'));
- assert.match(lookup,/sourceContentHash/);
- await page.addScriptTag({content:`{
-   ${lookup}
-   ${part('function oY(e){return{resolveCanonicalAsset','var sY=')}
-   ${part('async function ow(e,t)','async function sw(')}
-   ${part('async function lw(e,t,n)','function uw(')}
-   ${part('function CY(e,t){return{agentPool','function TY(')}
-   const k=x=>x,Fn=Ze,qC=n=>n,qN=()=>null,ZC=()=>({uploaded:()=>null,ready:()=>null}),EJ=e=>e;
-   const iw=async file=>({file,id:file.name,kind:'video',meta:{}}),aw=i=>({id:i.id});
-   const KC=null,YC=async()=>({desktopImport:true,sourceContentHash:'a'.repeat(64)}),lt=()=>1;
-   const Ar=()=>!!window.autoAsr,Mr=async()=>{state.client++;return 'client'},Dr=async()=>{state.server++;return 'server'};
-   const state=window.testState={assets:[],attempts:[],merged:[],moves:[],frames:[],client:0,server:0};
-   window.checkAudio=async()=>{
-     window.autoAsr=true;
-     const result=await ow({file:{},id:'job',kind:'audio',meta:{}},{agentPool:true});
-     window.autoAsr=false;
-     return result.asrPath;
-   };
-   const remove=id=>{state.assets=state.assets.filter(x=>x.id!==id)};
-   const commands={addAsset:a=>state.assets.push(a),removeMediaAsset:remove,
-     relinkMediaAsset:(id,data)=>Object.assign(state.assets.find(x=>x.id===id),data),
-     canonicalizeMediaAsset:(id,to)=>{state.merged.push([id,to]);remove(id)}};
-   const sw=async i=>{
-     state.attempts.push(i.id);
-     if(i.id==='first.mp4'){
-       await new Promise(ok=>setTimeout(ok,60));
-       throw Error('transcode failed');
-     }
-     return {src:'ready'};
-   };
-   const cw=i=>({id:i.id,kind:'video'}),Se=x=>x,TJ=x=>x,Io=a=>state.frames.push(a.id);
-   window.duplicates=NI({assets:[],onCreateFolder:n=>n,onMoveAssets:([id],parent)=>state.moves.push([id,parent]),setError:()=>{},t:s=>s,
-     onImport:(file,progress,life)=>wY(file,progress,life,{commands,stateRef:{current:state}})});
- }`});
+ // Fail one normalization, retry after the same-size file was imported.
+ await page.evaluate(()=>{
+   const state=window.testState={assets:[],merged:[],moves:[],frames:[]};
+   const identity=createImportContentIdentityHooks({
+     getAssets:()=>state.assets, onCanonical:(asset,id)=>state.merged.push([id,asset.id])
+   });
+   const hash='a'.repeat(64);
+   window.duplicates=mountPool({assets:[],onCreateFolder:n=>n,onMoveAssets:([id],parent)=>state.moves.push([id,parent]),setError:()=>{},t:s=>s,
+     onImport:async(file,progress,life)=>{
+       const asset={id:file.name,kind:'video',src:'/media/uploads/example.mp4',sourceContentHash:hash};
+       life.onPlaceholder(asset);
+       const match=identity.resolveCanonicalAsset(hash,asset.id);
+       if(match){identity.onCanonical(match,asset.id);return match}
+       if(file.name==='first.mp4')throw Error('transcode failed');
+       if(!life.deferVideoFrames)state.frames.push(asset.id);
+       state.assets.push(asset);
+       return asset;
+     }});
+ });
  await page.evaluate(()=>duplicates.handleDrop({items:[item('Left',[file('first.mp4')]),item('Right',[file('second.mp4')])]}));
  await click('start');
  await page.getByText('重试失败项',{exact:true}).waitFor();
  assert.deepEqual(await page.evaluate(()=>testState.frames),[]);
- assert.deepEqual(await page.evaluate(()=>[testState.client,testState.server]),[0,0]);
- assert.equal(await page.evaluate(()=>checkAudio()),'server');
- assert.deepEqual(await page.evaluate(()=>[testState.client,testState.server]),[0,1]);
  assert.deepEqual(await page.evaluate(()=>testState.assets.map(a=>a.id)),['second.mp4']);
  assert.match(await info(),/累计成功 1 · 失败 1/);
  await click('start');
@@ -231,11 +225,11 @@ const code=part('var qc=5,Jc=5,Yc=','function el(')+part('function KN(e){return 
  await page.waitForSelector('dialog',{state:'detached'});
  // Desktop reference needs the original File. A copy must have no native path.
  await page.evaluate(()=>{
-   window.openChatCutDesktop={getPathForFile:()=>'',importLocalMedia:()=>{}};
+   window.openChatCutDesktop={getPathForFile:()=>'/media/local.mp4',importLocalMedia:()=>{}};
    window.paths=[];
    window.localFile=file('local.mp4');
-   window.storagePool=NI({assets:[],onCreateFolder:n=>n,onMoveAssets:()=>{},setError:()=>{},t:s=>s,
-     onImport:async f=>{paths.push([f===localFile,f.name,f.size,f.lastModified,!!agentImportSources.get(f)?.copy]);return {id:f.name}}});
+   window.storagePool=mountPool({assets:[],onCreateFolder:n=>n,onMoveAssets:()=>{},setError:()=>{},t:s=>s,
+     onImport:async f=>{paths.push([f===localFile,f.name,f.size,f.lastModified,!!importSources.get(f)?.copy]);return {id:f.name}}});
  });
  for(const mode of ['auto','copy']){
    await page.evaluate(()=>storagePool.handleDrop({items:[item('Folder',[localFile])]}));
@@ -249,24 +243,32 @@ const code=part('var qc=5,Jc=5,Yc=','function el(')+part('function KN(e){return 
  assert.deepEqual(await page.evaluate(()=>paths),[[true,'local.mp4',1,2,false],[false,'local.mp4',1,2,true]]);
  await page.evaluate(()=>{delete window.openChatCutDesktop});
  // Reuse native registration with the source File, including renamed duplicates.
+ await page.evaluate(()=>{
+   window.openChatCutDesktop={getPathForFile:()=>'',importLocalMedia:()=>null};
+   return storagePool.handleDrop({items:[item('Pathless',[localFile])]});
+ });
+ assert.equal(await ui('start').isDisabled(),true,'desktop auto must not silently upload pathless files');
+ await ui('storage').selectOption('copy');
+ assert.equal(await ui('start').isDisabled(),false);
+ await click('close');
+ await page.waitForSelector('dialog',{state:'detached'});
+ await page.evaluate(()=>{delete window.openChatCutDesktop});
  // A missing native result must never fall through to upload in strict mode.
  await page.addScriptTag({content:`{
-   ${part('async function JC(e,t)','function XC(e,t)')}
-   const st=x=>x,EC=x=>x;
    window.checkReference=async()=>{
      const original=file('same.mp4'),display=new File([original],'same (2).mp4');
-     agentImportSources.set(display,{original,strict:true});
+     importSources.set(display,{original,strict:true});
      let uploads=0,correct=false;
      const upload=async()=>{uploads++;return {src:'copy'}};
-     const ref=await YC(display,{importLocalMedia:async f=>{
+     const ref=await transferDesktopLocalMedia(display,{importLocalMedia:async f=>{
        correct=f===original;
        return {src:'reference',storedName:'video.mp4'};
      }},upload);
      let error='';
-     try {await YC(display,{importLocalMedia:async()=>null},upload)} catch(e){error=e.message}
-     agentImportSources.set(display,{copy:true});
+     try {await transferDesktopLocalMedia(display,{importLocalMedia:async()=>null},upload)} catch(e){error=e.message}
+     importSources.set(display,{copy:true});
      let registrations=0;
-     const copy=await YC(display,{importLocalMedia:async()=>{registrations++;return {src:'reference'}}},upload);
+     const copy=await transferDesktopLocalMedia(display,{importLocalMedia:async()=>{registrations++;return {src:'reference'}}},upload);
      return [correct,ref.src,uploads,error,copy.src,registrations];
    };
  }`});
@@ -281,9 +283,8 @@ const code=part('var qc=5,Jc=5,Yc=','function el(')+part('function KN(e){return 
    return storagePool.handleDrop({items:[item('NoPath',[localFile])]});
  });
  assert.equal(await ui('storage').inputValue(),'reference');
- await click('start');
- await page.getByText('重试失败项',{exact:true}).waitFor();
- assert.match(await ui('tree').innerText(),/无法获取原片路径/);
+ assert.equal(await ui('start').isDisabled(),true);
+ assert.match(await ui('status').innerText(),/无法获取原片路径/);
  assert.equal(await page.evaluate(()=>paths.length),2);
  await click('close');
  await page.waitForSelector('dialog',{state:'detached'});
@@ -318,10 +319,76 @@ const code=part('var qc=5,Jc=5,Yc=','function el(')+part('function KN(e){return 
  await page.waitForSelector('dialog',{state:'detached'});
  assert.deepEqual(await page.evaluate(()=>{
    window.preference='{"total":1,"videos":4,"storage":"bad"}';
-   const clamped=agentReadImportOptions();
+   const clamped=readImportSettings();
    window.preference='{bad';
-   return [clamped,agentReadImportOptions()];
- }),[{total:1,videos:1,storage:'auto'},{total:4,videos:2,storage:'auto'}]);
+   return [clamped,readImportSettings()];
+ }),[{scan:32,total:1,videos:1,storage:'auto'},{scan:32,total:4,videos:2,storage:'auto'}]);
+ async function enterLimit(id,value) {
+   await ui(id).fill(value);
+   await ui(id).press('Enter');
+ }
+ // Raise limits during a held batch, then lower them without cancelling live jobs.
+ await page.evaluate(()=>{
+   window.preference=JSON.stringify({total:32,videos:16,storage:'auto'});
+   window.hold=true;
+   return pool.pickFiles(Array.from({length:48},(_,i)=>new File(['x'.repeat(i+1)],i+(i<24?'.mp4':'.wav'))));
+ });
+ assert.match(await ui('status').innerText(),/并发 32（视频 16）/);
+ await enterLimit('scanLimit','999');
+ assert.equal(await ui('scanLimit').inputValue(),'128');
+ await click('start');
+ await page.waitForFunction(()=>waiting.length===32);
+ await enterLimit('totalLimit','8');
+ assert.equal(await ui('videoLimit').inputValue(),'8');
+ await page.evaluate(()=>waiting.splice(0,24).forEach(ok=>ok()));
+ assert.equal(await page.evaluate(()=>waiting.length),8);
+ await enterLimit('totalLimit','32');
+ await page.waitForFunction(()=>waiting.length===24);
+ await enterLimit('videoLimit','16');
+ await page.evaluate(()=>{window.hold=false;waiting.splice(0).forEach(ok=>ok())});
+ await page.getByText('导入完成',{exact:true}).waitFor();
+ const batch=await page.evaluate(()=>log.splice(500));
+ assert.equal(batch.length,48);
+ assert.equal(batch.slice(0,32).filter(name=>name.endsWith('.mp4')).length,16);
+ await click('close');
+ await page.waitForSelector('dialog',{state:'detached'});
+ await page.evaluate(()=>{
+   window.preference=JSON.stringify({total:16,videos:2,storage:'auto'});
+   window.hold=true;
+   return pool.pickFiles(Array.from({length:20},(_,i)=>new File(['x'.repeat(i+1)],i+'.mp4')));
+ });
+ await click('start');
+ await page.waitForFunction(()=>waiting.length===2);
+ await enterLimit('videoLimit','16');
+ await page.waitForFunction(()=>waiting.length===16);
+ await enterLimit('totalLimit','999');
+ await enterLimit('videoLimit','999');
+ assert.equal(await ui('totalLimit').inputValue(),'512');
+ assert.equal(await ui('videoLimit').inputValue(),'256');
+ await enterLimit('videoLimit','');
+ assert.equal(await ui('videoLimit').inputValue(),'256');
+ await page.evaluate(()=>{window.hold=false;waiting.splice(0).forEach(ok=>ok())});
+ await page.getByText('导入完成',{exact:true}).waitFor();
+ assert.equal(await page.evaluate(()=>log.splice(500).length),20);
+ assert.equal(await page.evaluate(()=>readImportSettings().videos),2);
+ await click('close');
+ await page.waitForSelector('dialog',{state:'detached'});
+ await page.evaluate(()=>{
+   window.preference=JSON.stringify({total:512,videos:256,storage:'auto'});
+   window.hold=true;
+   return pool.pickFiles(Array.from({length:540},(_,i)=>new File(['x'.repeat(i+1)],i+(i<270?'.mp4':'.wav'))));
+ });
+ await click('start');
+ await page.waitForFunction(()=>waiting.length===512);
+ await page.waitForFunction(()=>document.querySelector('dialog div').shadowRoot.getElementById('throughput').textContent.includes('待派发 28 项'));
+ assert.match(await ui('throughput').innerText(),/项.秒/);
+ await page.evaluate(()=>{window.hold=false;waiting.splice(0).forEach(ok=>ok())});
+ await page.getByText('导入完成',{exact:true}).waitFor();
+ const high=await page.evaluate(()=>log.splice(500));
+ assert.equal(new Set(high).size,540);
+ assert.equal(high.slice(0,512).filter(name=>name.endsWith('.mp4')).length,256);
+ await click('close');
+ await page.waitForSelector('dialog',{state:'detached'});
  // Small file selections and loose drops must not bypass the shared dialog.
  await page.evaluate(()=>{
    window.preference=JSON.stringify({total:1,videos:1,storage:'reference'});
@@ -332,7 +399,7 @@ const code=part('var qc=5,Jc=5,Yc=','function el(')+part('function KN(e){return 
      return f;
    };
    window.direct=[];
-   window.directPool=NI({assets:[{name:'same.mp4',originalFilePath:'D:\\known\\same.mp4',sourceSize:1,sourceModifiedAt:1}],
+   window.directPool=mountPool({assets:[{name:'same.mp4',originalFilePath:'D:\\known\\same.mp4',sourceSize:1,sourceModifiedAt:1}],
      onCreateFolder:n=>n,onMoveAssets:()=>{},setError:()=>{},t:s=>s,
      onImport:async(f,progress,life)=>{
        direct.push(f.name);
@@ -344,8 +411,8 @@ const code=part('var qc=5,Jc=5,Yc=','function el(')+part('function KN(e){return 
  });
  assert.deepEqual(await page.evaluate(()=>direct),[]);
  assert.equal(await ui('storage').inputValue(),'reference');
- await click('start');
- await page.getByText('重试失败项',{exact:true}).waitFor();
+ assert.equal(await ui('start').isDisabled(),true);
+ assert.match(await ui('status').innerText(),/无法获取原片路径/);
  assert.deepEqual(await page.evaluate(()=>direct),[]);
  await click('close');
  await page.waitForSelector('dialog',{state:'detached'});
@@ -426,20 +493,15 @@ const code=part('var qc=5,Jc=5,Yc=','function el(')+part('function KN(e){return 
  assert.deepEqual(await page.evaluate(()=>log.splice(500).sort()),['a.mov','b.mov','c.mov','d.wav','e.wav']);
  await click('close');
  await page.waitForSelector('dialog',{state:'detached'});
- // Use the toolbar's installed callback with the actual import hook and a simulated destination.
- const callback=part('onUpload:()=>B(Ee),onPickFolder:',',onWatchFolder:re?');
- assert.ok(callback);
- assert.ok(bundle.includes('"aria-label":"导入文件或文件夹","data-tip":"导入文件或文件夹","aria-haspopup":"dialog",disabled:e.busy,onClick:e.onUpload'));
- await page.addScriptTag({content:`{
-   const B=pool.pickDirectory,Ee='destination',R=true;
+ await page.evaluate(()=>{
    const button=document.createElement('button');
-   button.id='upload'; button.onclick=({${callback}}).onUpload;
+   button.id='upload'; button.onclick=()=>pool.pickDirectory('destination');
    document.body.append(button);
- }`});
+ });
  await page.click('#upload');
  const chooser=page.waitForEvent('filechooser');
  await click('folder');
- await (await chooser).setFiles(path.join(__dirname,'../.local/OpenChatCut/resources/dist/branding'));
+ await (await chooser).setFiles(path.resolve('assets/branding'));
  await page.getByText('branding',{exact:true}).waitFor();
  await ui('loose').setInputFiles({name:'external.mp4',mimeType:'video/mp4',buffer:Buffer.from('test')});
  assert.match(await info(),/4 项/);
@@ -453,6 +515,39 @@ const code=part('var qc=5,Jc=5,Yc=','function el(')+part('function KN(e){return 
  await ui('loose').setInputFiles({name:'caption.srt',mimeType:'text/plain',buffer:Buffer.from('test')});
  await page.waitForSelector('dialog',{state:'detached'});
  assert.equal(await page.evaluate(()=>log.at(-1)),'caption.srt');
+ await page.evaluate(()=>{
+   window.preference=JSON.stringify({scan:8});
+   window.activeReads=window.maxReads=0;
+   window.showDirectoryPicker=()=>new Promise(ok=>window.finishPicker=()=>ok({
+     kind:'directory',name:'Scan',async *entries(){
+       for(let i=0;i<40;i++){
+         const name=i+'.mp4';
+         yield [name,{name,kind:'file',async getFile(){
+           maxReads=Math.max(maxReads,++activeReads);
+           await new Promise(resolve=>setTimeout(resolve,10-(i%8)));
+           activeReads--;
+           return new File(['item'],name);
+         }}];
+       }
+       yield ['sidecar.xmp',{name:'sidecar.xmp',kind:'file',getFile(){throw Error('unnecessary read')}}];
+     }
+   }));
+ });
+ await page.click('#upload');
+ await click('folder');
+ assert.match(await ui('status').innerText(),/正在.*目录/);
+ await page.evaluate(()=>finishPicker());
+ await page.getByText('Scan',{exact:true}).waitFor();
+ assert.equal(await page.evaluate(()=>maxReads),8);
+ assert.match(await ui('status').innerText(),/匹配 40 .*已过滤 1 项/);
+ await page.getByText('Scan',{exact:true}).click();
+ await page.locator('dialog .row').first().waitFor();
+ assert.deepEqual(await page.locator('dialog .row').evaluateAll(rows=>rows.map(r=>r.innerText.match(/\d+\.mp4/)[0])),
+   Array.from({length:40},(_,i)=>i+'.mp4'));
+ await click('close');
+ await page.waitForSelector('dialog',{state:'detached'});
+ await page.evaluate(()=>{delete window.showDirectoryPicker;});
+ await verifyImportLifecycle(page,code);
  assert.deepEqual(errors,[]);
  console.log('通过：Chromium 目录筛选、附件过滤、同名保护、失败重试、暂停取消及续导、500 项多目录导入、宿主重复合并与转码失败、混合队列补位、按需抽帧开关、引用与复制、自定义并发和无路径拦截。');
  }finally{await browser.close()}

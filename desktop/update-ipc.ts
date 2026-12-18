@@ -27,6 +27,7 @@ export function installDesktopUpdateIpc(
   const service = new DesktopUpdateService(autoUpdater, {
     enabled: options.enabled,
     currentVersion: app.getVersion(),
+    manualOnly: !app.isPackaged || process.env.CC_SMOKE === '1',
   });
   service.subscribe(publishUpdateState);
 

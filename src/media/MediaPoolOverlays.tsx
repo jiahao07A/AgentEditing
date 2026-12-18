@@ -137,7 +137,7 @@ export function AssetMenuPortal(props: AssetMenuPortalProps) {
 interface FolderMenuPortalProps {
   folder?: MediaFolder;
   position: CSSProperties | null;
-  /** Empty folders only — delete is disabled when the folder still has children. */
+  /** Do not change folder destinations while media transfers are active. */
   canDelete: boolean;
   onClose: () => void;
   onOpen: () => void;
@@ -169,7 +169,7 @@ export function FolderMenuPortal(props: FolderMenuPortalProps) {
         type="button"
         className="danger"
         disabled={!props.canDelete}
-        title={props.canDelete ? undefined : t('只能删除空文件夹，请先移出或删除其中的内容')}
+        title={props.canDelete ? undefined : t('请等待素材导入或重新链接完成')}
         onClick={props.onDelete}
       >
         {t('删除')}

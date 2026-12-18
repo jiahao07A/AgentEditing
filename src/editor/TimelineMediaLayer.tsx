@@ -10,6 +10,7 @@ import { ClipFx } from '../gl/ClipFx';
 import { NonBlockingVideoBuffer } from '../media/NonBlockingVideoBuffer';
 import { firstGlEffect } from '../gl/clipEffects';
 import { selectEffectPreviewAdapter, type SelectedPreviewStatusListener } from '../gl/previewAdapter';
+import { hasVoiceEdits } from '../transcript/voiceTiming';
 import { itemEditOpts, itemWindow, keptSegments } from '../transcript/edit';
 import { hasOperationalTranscript } from '../transcript/types';
 import { voiceIsolationMix } from '../audio/voiceMix';
@@ -33,7 +34,7 @@ type RuntimeVideoProps = Pick<BrowserVideoProps, 'src' | 'trimBefore' | 'trimAft
 function RuntimeAudio({ browserRenderer, ...props }: BrowserAudioProps & { browserRenderer: boolean }) {
   return browserRenderer
     ? <BrowserAudio {...props} />
-    : <ServerAudio {...props} preservePitch />;
+    : <ServerAudio {...props} preservePitch pauseWhenBuffering />;
 }
 
 function RuntimeVideo({ browserRenderer, style, ...props }: RuntimeVideoProps) {
@@ -48,7 +49,7 @@ function RuntimeVideo({ browserRenderer, style, ...props }: RuntimeVideoProps) {
   const { objectFit, ...browserStyle } = style ?? {};
   return (
     <NonBlockingVideoBuffer>
-      <BrowserVideo {...props} style={browserStyle} objectFit={objectFit as BrowserVideoProps['objectFit']} />
+      <BrowserVideo key={props.src} {...props} style={browserStyle} objectFit={objectFit as BrowserVideoProps['objectFit']} />
     </NonBlockingVideoBuffer>
   );
 }
@@ -138,7 +139,8 @@ export function AudioClip({ item, fps, muted, gainAt, transitions, premountFor, 
   if (!item.src) return null;
   // Hallucinated ASR words on non-speech audio must not silence the clip
   // (see audibleTranscriptSegments); null means play the clip plainly.
-  const segments = hasOperationalTranscript(item)
+  if (hasOperationalTranscript(item) && itemWindow(item)?.durFrames === 0) return null;
+  const segments = hasOperationalTranscript(item) && hasVoiceEdits(item)
     ? audibleTranscriptSegments(keptSegments(item.transcript, new Set(item.deletedWordIdx ?? []), fps, item.startFrame, {
       ...itemEditOpts(item),
       window: itemWindow(item),
@@ -152,6 +154,7 @@ export function AudioClip({ item, fps, muted, gainAt, transitions, premountFor, 
     return <>{segments.map((segment, index) => (
       <Sequence key={`${item.id}_${index}`} from={segment.fromFrame} durationInFrames={segment.durFrames} premountFor={premountFor} name={item.name}>
         <MixedRuntimeAudio item={item} browserRenderer={browserRenderer} trimBefore={segment.srcStartFrame} trimAfter={segment.srcEndFrame}
+          playbackRate={segment.playbackRate ?? item.playbackRate ?? 1}
           volume={(frame) => volumeAt(segment.fromFrame - item.startFrame + frame) * gainAt(segment.fromFrame + frame)
             * clipFadeFactor(segment.fromFrame - item.startFrame + frame, item.durationInFrames, item.fadeInFrames, item.fadeOutFrames)
             * audioCrossfadeMultiplier(item, segment.fromFrame - item.startFrame + frame, transitions)} />

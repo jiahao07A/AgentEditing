@@ -148,7 +148,7 @@ export function skillDependencyPrompt(
     if (dep.kind === 'runtime') {
       lines.push(
         `- ${dep.service}: this skill was written for that environment (found "${dep.keyword}"). `
-        + 'You are the OpenChatCut built-in agent: run the same deterministic steps with THIS environment\'s tools '
+        + 'You are the AgentEditing built-in agent: run the same deterministic steps with THIS environment\'s tools '
         + '(editor tools for timeline/media, run_skill_script for the skill\'s own scripts/… locally, run_code sandbox for generic code). '
         + 'Do not pretend an external agent exists; adapt paths like ~/.codex/skills/… to the skill\'s installed location.',
       );

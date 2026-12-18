@@ -98,7 +98,7 @@ export async function executeExternalCall(
           'cancelled',
           typeof controller.signal.reason === 'string' && controller.signal.reason
             ? controller.signal.reason
-            : `OpenChatCut tool ${call.name} was cancelled.`,
+            : `AgentEditing tool ${call.name} was cancelled.`,
         ),
       ));
       // Flush pending project saves before reporting the result: the settle

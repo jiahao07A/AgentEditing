@@ -8,7 +8,7 @@ import { projectStoreAuthDir } from './project-store-http-auth.ts';
 
 const homeDir = resolve('runtime-profile-fixtures', 'home');
 const cwd = resolve('runtime-profile-fixtures', 'checkout');
-const globalRoot = join(homeDir, '.openchatcut');
+const globalRoot = join(homeDir, '.agentediting');
 const defaultProfile = resolveRuntimeProfile({}, { homeDir, cwd });
 
 assert.deepEqual(defaultProfile, {
@@ -100,7 +100,7 @@ assert.throws(
 // media folder, and the isolated dev profile root.
 const dataDirHome = mkdtempSync(join(tmpdir(), 'openchatcut-runtime-data-dir-'));
 try {
-  const chosen = join(dataDirHome, 'Saves', 'OpenChatCut');
+  const chosen = join(dataDirHome, 'Saves', 'AgentEditing');
   const envDataDir = resolveRuntimeProfile({ [DATA_DIR_ENV]: chosen }, { homeDir: dataDirHome, cwd });
   assert.equal(envDataDir.mode, 'default');
   assert.equal(envDataDir.rootDir, chosen);
@@ -137,7 +137,7 @@ try {
       { [DEV_PROFILE_ID_ENV]: profileAId, [SETTINGS_FILE_ENV]: settingsFile },
       { homeDir: dataDirHome, cwd },
     ).keystorePath,
-    join(dataDirHome, '.openchatcut', 'dev-profiles', profileAId, 'settings.env'),
+    join(dataDirHome, '.agentediting', 'dev-profiles', profileAId, 'settings.env'),
   );
 
   // `~/` expands, whitespace is trimmed, and a blank value is the same as no value.
@@ -151,7 +151,7 @@ try {
   );
   assert.equal(
     resolveRuntimeProfile({ [DATA_DIR_ENV]: '   ' }, { homeDir: dataDirHome, cwd }).rootDir,
-    join(dataDirHome, '.openchatcut'),
+    join(dataDirHome, '.agentediting'),
   );
   // A typo must fail loudly: silently falling back would hide the projects somewhere
   // the user never chose, which is exactly what this setting exists to prevent.
@@ -163,7 +163,7 @@ try {
   // With no environment variable, the pointer file recorded by the settings UI is used,
   // and the environment variable wins over it when both are present.
   const pointed = join(dataDirHome, 'Pointed');
-  mkdirSync(join(dataDirHome, '.openchatcut'), { recursive: true });
+  mkdirSync(join(dataDirHome, '.agentediting'), { recursive: true });
   writeFileSync(dataDirPointerPath(dataDirHome), JSON.stringify({ version: 1, dataDir: pointed }));
   assert.equal(resolveRuntimeProfile({}, { homeDir: dataDirHome, cwd }).rootDir, pointed);
   assert.equal(
@@ -198,17 +198,17 @@ try {
   );
   assert.equal(
     isolatedPointer.rootDir,
-    join(dataDirHome, '.openchatcut', 'dev-profiles', profileAId),
+    join(dataDirHome, '.agentediting', 'dev-profiles', profileAId),
     'an isolated profile ignores the machine-wide pointer file',
   );
   assert.equal(isolatedPointer.mediaDir, join(isolatedPointer.rootDir, 'media', 'uploads'));
 
   // defaultRootDir answers "where does clearing the field lead?", so it must ignore
   // the configured root in both modes.
-  assert.equal(defaultRootDir(envDataDir, dataDirHome), join(dataDirHome, '.openchatcut'));
+  assert.equal(defaultRootDir(envDataDir, dataDirHome), join(dataDirHome, '.agentediting'));
   assert.equal(
     defaultRootDir(isolatedData, dataDirHome),
-    join(dataDirHome, '.openchatcut', 'dev-profiles', profileAId),
+    join(dataDirHome, '.agentediting', 'dev-profiles', profileAId),
   );
 } finally {
   rmSync(dataDirHome, { recursive: true, force: true });

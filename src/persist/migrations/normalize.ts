@@ -183,6 +183,7 @@ export function isMediaAsset(value: unknown): value is MediaAsset {
   return typeof asset.id === 'string'
     && typeof asset.name === 'string'
     && (asset.kind === 'video' || asset.kind === 'image' || asset.kind === 'audio'
+      || asset.kind === 'svg' || asset.kind === 'gif'
       || asset.kind === 'motion-graphic' || asset.kind === 'document' || asset.kind === 'file')
     && typeof asset.src === 'string'
     && finite(asset.durationInFrames) && asset.durationInFrames > 0

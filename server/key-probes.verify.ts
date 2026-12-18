@@ -274,14 +274,14 @@ assert.match(networkMessage(Object.assign(new Error('The operation was aborted d
   globalThis.fetch = async (input, init) => {
     const headers = new Headers(init?.headers);
     calls.push({ url: String(input), title: headers.get('X-Keenable-Title'), key: headers.get('X-API-Key') });
-    return Response.json({ query: 'OpenChatCut connection test', results: [] });
+    return Response.json({ query: 'AgentEditing connection test', results: [] });
   };
   try {
     const keyless = await runProbe('web/keenable', {});
     assert.equal(keyless.ok, true, 'keyless Keenable passes the connection test');
     assert.deepEqual(calls, [{
       url: 'https://api.keenable.ai/v1/search/public',
-      title: 'OpenChatCut',
+      title: 'AgentEditing',
       key: null,
     }]);
     calls.length = 0;
@@ -289,7 +289,7 @@ assert.match(networkMessage(Object.assign(new Error('The operation was aborted d
     assert.equal(keyed.ok, true);
     assert.deepEqual(calls, [{
       url: 'https://api.keenable.ai/v1/search',
-      title: 'OpenChatCut',
+      title: 'AgentEditing',
       key: 'keen-test',
     }]);
   } finally {
@@ -314,7 +314,7 @@ assert.match(networkMessage(Object.assign(new Error('The operation was aborted d
 {
   const unset = await runProbe('storage/projects', { OPENCHATCUT_DATA_DIR: '' });
   assert.equal(unset.ok, true);
-  assert.match(unset.message, /默认目录 .*\.openchatcut/); // machine-dependent absolute path, anchor the tail only
+  assert.match(unset.message, /默认目录 .*\.agentediting/); // machine-dependent absolute path, anchor the tail only
 
   const relative = await runProbe('storage/projects', { OPENCHATCUT_DATA_DIR: 'relative/saves' });
   assert.equal(relative.ok, false);
@@ -328,9 +328,9 @@ assert.match(networkMessage(Object.assign(new Error('The operation was aborted d
 
   // Without the field in the payload, the probe tests the root already recorded by the
   // settings UI, so "test connection" answers for the storage actually in use.
-  mkdirSync(join(fixtureHome, '.openchatcut'), { recursive: true });
+  mkdirSync(join(fixtureHome, '.agentediting'), { recursive: true });
   writeFileSync(
-    join(fixtureHome, '.openchatcut', 'data-dir.json'),
+    join(fixtureHome, '.agentediting', 'data-dir.json'),
     JSON.stringify({ version: 1, dataDir: target }),
   );
   const recorded = await runProbe('storage/projects', {});

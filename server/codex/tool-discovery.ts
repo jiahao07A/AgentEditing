@@ -42,7 +42,7 @@ export function registerCodexTools(tools: readonly CodexAgentToolSpec[], nativeS
   }
   const dynamicTools = deferred.length ? [
     ...direct,
-    { type: 'namespace', name: 'openchatcut', description: 'OpenChatCut editor tools', tools: deferred },
+    { type: 'namespace', name: 'openchatcut', description: 'AgentEditing editor tools', tools: deferred },
   ] : direct;
   return { namespaces, dynamicTools, nativeSearch };
 }

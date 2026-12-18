@@ -22,8 +22,8 @@ export interface McpTokenLocation {
  */
 export function mcpTokenPath({ home = homedir(), profileId }: McpTokenLocation = {}): string {
   const root = profileId
-    ? join(home, '.openchatcut', 'dev-profiles', profileId)
-    : join(home, '.openchatcut');
+    ? join(home, '.agentediting', 'dev-profiles', profileId)
+    : join(home, '.agentediting');
   return join(root, 'mcp-token');
 }
 

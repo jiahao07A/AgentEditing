@@ -152,28 +152,28 @@ jobs:
 
           hdiutil attach -nobrowse -readonly -mountpoint "$mount_dir" "${dmgs[0]}"
           mounted=true
-          mounted_app="$mount_dir/OpenChatCut.app"
-          test -x "$mounted_app/Contents/MacOS/OpenChatCut"
+          mounted_app="$mount_dir/AgentEditing.app"
+          test -x "$mounted_app/Contents/MacOS/AgentEditing"
           # The DMG and ZIP contain the same app; execute it from the writable ZIP below.
           hdiutil detach "$mount_dir"
           mounted=false
 
           unzip -tq "${zips[0]}"
-          test "$(unzip -Z1 "${zips[0]}" 'OpenChatCut.app/Contents/MacOS/OpenChatCut')" = \
-            'OpenChatCut.app/Contents/MacOS/OpenChatCut'
+          test "$(unzip -Z1 "${zips[0]}" 'AgentEditing.app/Contents/MacOS/AgentEditing')" = \
+            'AgentEditing.app/Contents/MacOS/AgentEditing'
           test "$(unzip -Z1 "${zips[0]}" \
-            'OpenChatCut.app/Contents/Frameworks/Electron Framework.framework/Versions/A/Electron Framework')" = \
-            'OpenChatCut.app/Contents/Frameworks/Electron Framework.framework/Versions/A/Electron Framework'
+            'AgentEditing.app/Contents/Frameworks/Electron Framework.framework/Versions/A/Electron Framework')" = \
+            'AgentEditing.app/Contents/Frameworks/Electron Framework.framework/Versions/A/Electron Framework'
           unzip -q "${zips[0]}" -d "$zip_dir"
-          zipped_app="$zip_dir/OpenChatCut.app"
-          test -x "$zipped_app/Contents/MacOS/OpenChatCut"
-          "$zipped_app/Contents/MacOS/OpenChatCut"
+          zipped_app="$zip_dir/AgentEditing.app"
+          test -x "$zipped_app/Contents/MacOS/AgentEditing"
+          "$zipped_app/Contents/MacOS/AgentEditing"
           case "$(uname -m)" in
             arm64) runtime_arch='mac-arm64' ;;
             x86_64) runtime_arch='mac-x64' ;;
             *) echo "Unsupported macOS architecture: $(uname -m)" >&2; exit 1 ;;
           esac
-          render_runtime="OpenChatCut.app/Contents/Resources/chrome-headless-shell/$runtime_arch/chrome-headless-shell-$runtime_arch/chrome-headless-shell"
+          render_runtime="AgentEditing.app/Contents/Resources/chrome-headless-shell/$runtime_arch/chrome-headless-shell-$runtime_arch/chrome-headless-shell"
           test "$(unzip -Z1 "${zips[0]}" "$render_runtime")" = "$render_runtime"
           test -x "$zip_dir/$render_runtime"
 
@@ -202,7 +202,7 @@ jobs:
               throw "NSIS installer exited with $($install.ExitCode)"
             }
 
-            $installedExe = Join-Path $installDir 'OpenChatCut.exe'
+            $installedExe = Join-Path $installDir 'AgentEditing.exe'
             if (-not (Test-Path -LiteralPath $installedExe -PathType Leaf)) {
               throw "NSIS installer did not create $installedExe"
             }
@@ -221,6 +221,15 @@ jobs:
             $absent = @($required | Where-Object { -not (Test-Path -LiteralPath (Join-Path $installDir $_)) })
             if ($absent.Count -gt 0) {
               throw "Installed tree is missing: $($absent -join ', ')"
+            }
+            # Check what electron-updater will read in the installed app.
+            $expectedUpdate = @(
+              'owner: jiahao07A', 'repo: AgentEditing', 'provider: github',
+              'channel: latest-x64', 'updaterCacheDirName: agentediting-updater'
+            )
+            $actualUpdate = Get-Content -LiteralPath (Join-Path $installDir 'resources\app-update.yml')
+            if (Compare-Object -ReferenceObject $expectedUpdate -DifferenceObject $actualUpdate -CaseSensitive) {
+              throw 'Installed Windows update configuration does not match the AgentEditing channel'
             }
             $shell = @(Get-ChildItem -LiteralPath (Join-Path $installDir 'resources\chrome-headless-shell') `
               -Recurse -Filter 'chrome-headless-shell.exe' -File -ErrorAction SilentlyContinue)
@@ -257,9 +266,9 @@ jobs:
               (Select-String -LiteralPath $smokeOut -Pattern 'SMOKE-OK' -Quiet)
             if (-not $smokeOk) {
               if (-not $finished) {
-                throw 'Installed OpenChatCut smoke still running after 420s; killed. The last [smoke] line above is where it hung.'
+                throw 'Installed AgentEditing smoke still running after 420s; killed. The last [smoke] line above is where it hung.'
               }
-              throw "Installed OpenChatCut smoke exited with $($smoke.ExitCode)"
+              throw "Installed AgentEditing smoke exited with $($smoke.ExitCode)"
             }
             if (-not $finished -or $smoke.ExitCode -ne 0) {
               Write-Host 'SMOKE-OK reached; the process then wedged in Windows teardown after the forced renderer crashes and was killed. Known Electron teardown deadlock, not a smoke failure.'
@@ -344,9 +353,9 @@ jobs:
           test -f release-files/latest-x64-mac.yml
           test -f release-files/latest-x64.yml
           test -f release-files/latest-x64-linux.yml
-          test -f "release-files/OpenChatCut-${EXPECTED_VERSION}-arm64.zip.blockmap"
-          test -f "release-files/OpenChatCut-${EXPECTED_VERSION}-x64.zip.blockmap"
-          test -f "release-files/OpenChatCut-${EXPECTED_VERSION}-x64.exe.blockmap"
+          test -f "release-files/AgentEditing-${EXPECTED_VERSION}-arm64.zip.blockmap"
+          test -f "release-files/AgentEditing-${EXPECTED_VERSION}-x64.zip.blockmap"
+          test -f "release-files/AgentEditing-${EXPECTED_VERSION}-x64.exe.blockmap"
 
       - name: Generate checksums
         working-directory: release-files

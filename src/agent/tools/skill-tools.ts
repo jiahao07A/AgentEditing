@@ -90,13 +90,13 @@ async function doCreate(args: Args): Promise<unknown> {
     source: 'custom',
     createdAt: Date.now(),
   };
-  await saveCustomSkill(skill);
+  const saved = await saveCustomSkill(skill);
   await refresh();
   return {
     ok: true,
     created: brief(skill),
-    installedAt: `~/.openchatcut/skills/${skill.slug}`,
-    note: '自定义技能已保存到用户技能目录，可直接编辑 ~/.openchatcut/skills/<slug>/SKILL.md',
+    installedAt: saved.skillDir,
+    note: saved.skillDir ? '自定义技能已保存，可在返回的目录中编辑 SKILL.md。' : '未确认技能已写入磁盘，请在资源库中核对。',
   };
 }
 
@@ -121,12 +121,12 @@ async function doUpdate(args: Args): Promise<unknown> {
     ...(summary ? { summary, description: summary } : {}),
     ...(args.scenarios !== undefined ? { scenarios: strArr(args.scenarios) } : {}),
   };
-  await saveCustomSkill(next);
+  const saved = await saveCustomSkill(next);
   await refresh();
   return {
     ok: true,
     updated: brief(next),
-    installedAt: `~/.openchatcut/skills/${next.slug}`,
+    installedAt: saved.skillDir,
   };
 }
 
@@ -137,7 +137,8 @@ async function doDelete(args: Args): Promise<unknown> {
   const existing = (await listCustomSkills()).find((s) => s.id === id);
   if (!existing) return { error: `no custom skill "${id}"` };
   await deleteCustomSkill(id);
-  await refresh();
+  const remaining = await refresh();
+  if (remaining.some((skill) => skill.id === id)) return { error: '技能仍在当前资源库中，请检查文件权限后重试。' };
   return { ok: true, deleted: id };
 }
 

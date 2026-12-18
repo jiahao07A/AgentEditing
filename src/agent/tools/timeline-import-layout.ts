@@ -46,7 +46,7 @@ export function reconcileClips(clips: readonly ParsedClip[], report: ImportRepor
         element: audio.from.element,
         name: audio.from.name,
         at: audio.from.at,
-        reason: 'audio of a video file that is not in sync with a video clip of that file; OpenChatCut plays a video file\'s audio from its video clip',
+        reason: 'audio of a video file that is not in sync with a video clip of that file; AgentEditing plays a video file\'s audio from its video clip',
       });
       continue;
     }

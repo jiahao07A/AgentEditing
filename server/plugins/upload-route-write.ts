@@ -77,9 +77,12 @@ async function handleUploadWrite(
       ? `${handoff.assetId}.${handoff.sessionId}${extension}`
       : assetId ? `${assetId}${extension}` : `${randomUUID()}${extension}`;
     const path = `/media/uploads/${name}`;
-    if (ifAbsent && diskUpload(name)) {
+    // Existing media can be an external reference or live in a fallback root.
+    // Hash the path the reader actually resolves, not the writable directory.
+    const existing = ifAbsent ? diskUpload(name) : undefined;
+    if (existing) {
       req.resume();
-      const existingContentHash = await sha256File(join(directory, name));
+      const existingContentHash = await sha256File(existing);
       sendJson(res, 200, { path, contentHash: existingContentHash, created: false, existing: true });
       return;
     }
@@ -102,8 +105,9 @@ async function handleUploadWrite(
       if (ifAbsent) {
         const rollbackToken = requestedRollbackToken || randomUUID();
         try {
-          if (diskUpload(name)) {
-            const existingContentHash = await sha256File(finalPath!);
+          const concurrent = diskUpload(name);
+          if (concurrent) {
+            const existingContentHash = await sha256File(concurrent);
             await unlink(partPath!);
             partPath = undefined;
             sendJson(res, 200, {

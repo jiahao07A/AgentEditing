@@ -197,6 +197,7 @@ function useEditorOptions(state: Timeline, doc: ProjectDoc) {
       id,
       alias: trackAlias(state, id),
       name: state.tracks?.[id]?.name,
+      locked: state.tracks?.[id]?.locked,
       kind: trackKind(state, id),
     })),
     [state],

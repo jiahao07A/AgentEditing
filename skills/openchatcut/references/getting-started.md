@@ -1,6 +1,6 @@
-# Connect OpenChatCut
+# Connect AgentEditing
 
-Use this flow when the user says “set up OpenChatCut”, when the `openchatcut`
+Use this flow when the user says “set up AgentEditing”, when the `openchatcut`
 MCP server is missing, or when its endpoint cannot be reached.
 
 ## 1. Find the endpoint
@@ -11,9 +11,11 @@ The default endpoint is:
 http://localhost:5199/api/external-mcp/mcp
 ```
 
-Start OpenChatCut first. Open **Settings → MCP** in the trusted editor window,
+Start AgentEditing first. Open **Settings → MCP** in the trusted editor window,
 copy the displayed bearer-token configuration, and use the endpoint shown there.
 If desktop port 5199 was occupied, that page reflects the active fallback port.
+The development checkout normally starts on port 5200 and uses a separate
+profile. Use the exact URL from the intended window in every example below.
 
 ## 2. Register the MCP server
 
@@ -90,17 +92,19 @@ Do not create or select a project just because one looks plausible.
 
 Once the user has identified a project:
 
-1. Call `target_project`.
-2. Surface the URL returned by `get_editor_url`.
+1. For manual review, open the selected project's `editorUrl` in AgentEditing
+   and confirm the editor is connected with `openchatcut_status`.
+2. Call `target_project` with that project ID and check `bindingMode`.
 3. Follow `editing-workflow.md`.
 
 ## Token lifecycle
 
 The endpoint always requires a bearer token, including on localhost. By default,
-OpenChatCut generates it in private server memory and shows it only through the
-trusted editor's **Settings → MCP** page. A server restart changes that generated
-token, so reconnect clients using the newly displayed configuration.
+AgentEditing saves the generated token locally for the current profile and
+reuses it across restarts. If saving fails, the startup log warns that the
+token will change on restart. Reconnect using **Settings → MCP** in that case.
 
-`OPENCHATCUT_MCP_TOKEN` overrides the generated token when a stable deployment
-secret is required. Keep it in the MCP client's secret/environment configuration;
-never write it into a repository, project document, chat, or browser storage.
+`OPENCHATCUT_MCP_TOKEN` overrides the generated token. The installed app also
+accepts `AGENTEDITING_OPENCHATCUT_TOKEN` when the override is unset. Keep tokens
+in the MCP client's secret or environment configuration. Never put them in a
+repository, project document, chat or browser storage.

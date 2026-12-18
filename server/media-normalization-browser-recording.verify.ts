@@ -133,6 +133,17 @@ assert.equal(resolveTargetFps(undefined, 29.97, 30), 29.97);
   assert.ok(reinit >= 0 && args[reinit + 1] === '0', '-reinit_filter 0 must be passed');
   assert.ok(reinit < args.indexOf('-i'), '-reinit_filter is an input option and must precede -i');
   assert.equal(args[args.indexOf('-force_key_frames') + 1], 'expr:gte(t,n_forced*1)');
+  const vaapi: string[][] = [];
+  await encodeTranscodedVideo(
+    ffmpegBin(), { inputPath: 'browser.webm', hasAudio: false }, [], [outputPath],
+    { targetW: 1280, targetH: 720, targetBitrate: 4_000_000, targetFps: 30, convertToCfr: true },
+    outputPath,
+    { preferred: 'h264_vaapi', runFfmpeg: async (command) => { vaapi.push(command); } },
+  );
+  const [hardware] = vaapi;
+  assert.ok(hardware && hardware.includes('-vaapi_device'), 'VA-API must initialize the device used by hwupload');
+  assert.match(hardware[hardware.indexOf('-vf') + 1]!, /fps=.*?,format=nv12,hwupload$/,
+    'VA-API must receive hardware frames after software filtering');
 }
 
 const testDir = await mkdtemp(join(tmpdir(), 'openchatcut-browser-recording-'));
@@ -178,10 +189,12 @@ try {
 
   const output = ffprobeJson(outputPath, [
     '-select_streams', 'v:0', '-count_frames',
-    '-show_entries', 'stream=width,height,avg_frame_rate,nb_read_frames:format=duration',
+    '-show_entries', 'stream=width,height,avg_frame_rate,nb_read_frames,start_time:format=duration',
   ]);
   const outStream = (output.streams as Array<Record<string, unknown>>)[0]!;
   assert.equal(outStream.avg_frame_rate, '30/1');
+  assert.ok(Math.abs(Number(outStream.start_time)) <= 1 / 30,
+    `a recording starting at zero must not gain a lead-in, got ${String(outStream.start_time)} s`);
   const expectedFrames = SIZES.length * SEGMENT_SECONDS * 30;
   // Without -reinit_filter 0 each size switch rebuilds the fps filter and the
   // output gains frames (452 for this fixture).

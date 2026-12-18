@@ -6,6 +6,7 @@
 import assert from 'node:assert';
 import { loadCustomSkills, listCustomSkills, saveCustomSkill, deleteCustomSkill, type CustomSkill } from './skillStore';
 import { execSkillTool } from '../agent/tools/skill-tools';
+import { execPluginSkillTool } from '../agent/tools/plugin-skill-tools';
 import { findSkill } from '../agent/skills/skills-catalog';
 import type { AgentContext } from '../agent/context';
 
@@ -85,5 +86,40 @@ assert.strictEqual(after.body, 'plan then execute', 'body untouched by partial u
 // delete the custom skill
 await execSkillTool('manage_skill', { action: 'delete', skillId: created.created.id }, ctx);
 assert.ok(!(await listCustomSkills()).some((s) => s.id === created.created.id), 'custom skill deleted');
+
+// The profile's server owns mirror paths. Keep the mock limited to HTTP.
+const originalFetch = globalThis.fetch;
+Object.assign(globalThis, { window: {}, location: { protocol: 'http:' } });
+let mirrored: CustomSkill | undefined;
+const skillDir = '~/.agentediting/dev-profiles/test/skills/voice-demo';
+globalThis.fetch = async (url, init) => {
+  if (url === '/api/skills/voice-demo' && init?.method === 'DELETE') {
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    mirrored = undefined;
+    return Response.json({ ok: true });
+  }
+  if (url !== '/api/skills') return new Response('', { status: 503 });
+  if (init?.method === 'PUT') {
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    mirrored = JSON.parse(String(init.body)).skill as CustomSkill;
+    return Response.json({ ok: true, installedAt: skillDir });
+  }
+  return Response.json({ skills: mirrored ? [{ ...mirrored, skillDir }] : [] });
+};
+try {
+  const result = await execSkillTool('manage_skill', {
+    action: 'create', name: 'Voice Demo', body: '---\nname: voice-demo\n---\n# Workflow',
+  }, ctx) as { created: { id: string }; installedAt?: string };
+  assert.equal(result.installedAt, skillDir, 'the agent should report the active profile’s install path');
+  const loaded = execPluginSkillTool('load_skill', { name: result.created.id });
+  assert.ok('contents' in loaded, 'a new skill must load as soon as its creation is acknowledged');
+  assert.equal(loaded.skillDir, skillDir, 'load_skill should retain the same profile-specific path');
+  await execSkillTool('manage_skill', { action: 'delete', skillId: result.created.id }, ctx);
+  assert.equal(findSkill(result.created.id), undefined, 'do not re-register a skill while its deletion is pending');
+} finally {
+  globalThis.fetch = originalFetch;
+  Reflect.deleteProperty(globalThis, 'window');
+  Reflect.deleteProperty(globalThis, 'location');
+}
 
 console.log('skillStore.check: ok');

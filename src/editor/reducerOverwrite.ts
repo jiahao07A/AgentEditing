@@ -7,7 +7,8 @@ import { unlinkItems } from './linkGroups';
 import { reconcileTimelineCaptionReferences, remapSplitTimelineCaptionReferences } from '../captions/reconcileSources';
 import { reconcileTransitions } from './transitionReconcile';
 import { hasOperationalTranscript } from '../transcript/types';
-import { splitClipTranscript } from '../transcript/edit';
+import { hasVoiceEdits } from '../transcript/voiceTiming';
+import { isChronologicalAudio, splitVoiceWindow, splitWordsAtSource } from './voiceEdits';
 import { splitPlayOrderClip } from '../transcript/playOrderSplit';
 import type { TranscriptVariant, TranscriptWord } from '../transcript/types';
 import type { Action } from './reducerActions';
@@ -27,14 +28,13 @@ export function splitTimelineItem(
   // generic cut (mapped through chronological kept segments, playOrder dropped on both
   // halves) would repartition the source chronologically — silently different audio.
   // Partition in the played stream instead, re-encoding each half's play order slice.
-  const playOrderParts = wordDriven && item.transcriptPlayOrder?.length
+  const playOrderParts = wordDriven && !isChronologicalAudio(item)
     ? splitPlayOrderClip(item, s.fps, cut)
     : null;
-  const transcriptCut = wordDriven
-    ? sourceWindowForTimelineRange({ ...item, playbackRate: 1 }, 0, cut).endFrame
-    : sourceWindow.endFrame;
-  const transcriptParts = !playOrderParts && hasOperationalTranscript(item)
-    ? splitClipTranscript(item, s.fps, transcriptCut, wordDriven ? 'edited' : 'source')
+  const edited = wordDriven && hasVoiceEdits(item);
+  // Keep edited lists intact: each half sees only its own source window.
+  const transcriptParts = !edited && hasOperationalTranscript(item)
+    ? splitWordsAtSource(item, s.fps, sourceWindow.endFrame)
     : null;
   const keyframeParts = item.keyframes ? splitItemKeyframes(item.keyframes, cut) : null;
   // A motion graphic is one animation: both pieces keep playing the SAME design, each its own window
@@ -73,7 +73,7 @@ export function splitTimelineItem(
     durationInFrames: item.durationInFrames - cut,
     srcInFrame: playOrderParts
       ? playOrderParts.rightSrcInFrame
-      : motionGraphic ? designStart + cut : wordDriven && transcriptParts ? 0 : sourceWindow.endFrame,
+      : motionGraphic ? designStart + cut : sourceWindow.endFrame,
     ...design,
     fadeInFrames: undefined,
     ...(transcriptParts
@@ -83,6 +83,12 @@ export function splitTimelineItem(
         : {}),
     ...(keyframeParts ? { keyframes: keyframeParts[1] } : {}),
   };
+  if (playOrderParts) {
+    left.agentVoiceBounds = playOrderParts.left.agentVoiceBounds;
+    right.agentVoiceBounds = playOrderParts.right.agentVoiceBounds;
+  } else if (edited) {
+    splitVoiceWindow(item, left, right, s.fps);
+  }
   return [fitItemToDuration(left), fitItemToDuration(right)];
 }
 

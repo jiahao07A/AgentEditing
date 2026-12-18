@@ -21,6 +21,92 @@ const state: TimelineState = {
 const draft = makeDraft(docFromTimeline(state));
 const ctx: AgentContext = { commands: draft.commands, getState: draft.getState, getDoc: draft.getDoc, getCreativeMode: () => null, templates: [], audio: [] };
 
+// A locked voice track is readable. No tool may report a successful edit or
+// schedule a write or a transcription when the selected item is on that track.
+{
+  const lockedDraft = makeDraft(docFromTimeline({
+    ...state, trackOrder: ['A1', 'A2'],
+    tracks: { A1: { kind: 'audio', locked: true }, A2: { kind: 'audio' } },
+  }));
+  const locked: AgentContext = { ...ctx, commands: lockedDraft.commands, getState: lockedDraft.getState, getDoc: lockedDraft.getDoc };
+  for (const [name, args] of [
+    ['delete_text', { track: 'A1', query: 'hello' }],
+    ['clean_script', { itemId: 'clip', track: 'A2' }],
+    ['edit_gap', { action: 'delete', itemId: 'clip', afterWordIndex: 1 }],
+    ['manage_transcript', { action: 'fix', itemId: 'clip', track: 'A2', wordIndex: 1, text: 'changed' }],
+    ['manage_transcript', { action: 'clear_edits', itemId: 'clip' }],
+    ['transcribe_track', { track: 'A1' }],
+    ['manage_transcript', { action: 'retry_transcription', itemId: 'clip' }],
+    ['manage_transcript', { action: 'translation_create', lang: 'en', itemId: 'clip' }],
+  ] as const) {
+    const result = await execTranscriptTool(name, args, locked) as { error?: string };
+    assert.match(result.error ?? '', /locked/i, name + ' should reject a locked clip');
+  }
+  for (const [name, args] of [
+    ['edit_gap', { action: 'list', itemId: 'clip' }],
+    ['manage_transcript', { action: 'translation_list', itemId: 'clip' }],
+    ['read_transcript', { itemId: 'clip' }],
+  ] as const) {
+    assert.equal((await execTranscriptTool(name, args, locked) as { ok?: boolean }).ok, true);
+  }
+  assert.equal(lockedDraft.takeActions().length, 0);
+}
+
+{
+  const items = ['不能', '谢谢谢谢', '后段'].map((text, i) => ({
+    ...state.items[0]!, id: 'part' + i, startFrame: i * 60, durationInFrames: 60,
+    transcript: [{ start: 0, end: 1000, text }, { start: 1000, end: 2000, text: '重复' }],
+  }));
+  const d = makeDraft(docFromTimeline({ ...state, items }));
+  const c = { ...ctx, getState: d.getState, getDoc: d.getDoc, commands: d.commands };
+  for (const query of ['能', '谢谢', '重复']) {
+    const result = await execTranscriptTool('delete_text', { track: 'A1', query }, c) as { error?: string };
+    assert.ok(result.error);
+  }
+  assert.equal(d.takeActions().length, 0);
+  const hit = await execTranscriptTool('delete_text', { track: 'A1', query: '后段' }, c) as { itemId: string };
+  assert.equal(hit.itemId, 'part2');
+  assert.deepEqual(d.getState().items.map(it => it.durationInFrames), [60, 60, 30]);
+}
+
+// An imprecise reference must never edit the first (or all) matching clips.
+for (const tokens of [['shell', 'he'], ['he', 'shell'], ['he', 'he']]) {
+  const transcript = tokens.map((text, i) => ({ text, start: i * 1000, end: (i + 1) * 1000 }));
+  const d = makeDraft(docFromTimeline({ ...state, items: [{ ...state.items[0]!, durationInFrames: 60, transcript }] }));
+  const c = { ...ctx, getState: d.getState, getDoc: d.getDoc, commands: d.commands };
+  const result = await execTranscriptTool('delete_text', { itemId: 'clip', query: 'he' }, c) as { error?: string };
+  if (tokens[0] === tokens[1]) {
+    assert.ok(result.error);
+    assert.equal(d.takeActions().length, 0);
+  } else {
+    assert.deepEqual(d.getState().items[0]!.deletedWordIdx, [tokens.indexOf('he')]);
+  }
+}
+{
+  const targets = makeDraft(docFromTimeline({
+    ...state, items: [
+      { ...state.items[0]!, id: 'clip-long', startFrame: 30 },
+      { ...state.items[0]!, id: 'clip' },
+    ],
+  }));
+  const scoped = { ...ctx, commands: targets.commands, getState: targets.getState, getDoc: targets.getDoc };
+  for (const [name, args] of [
+    ['manage_transcript', { action: 'fix', itemId: 'cli', wordIndex: 0, text: 'changed' }],
+    ['clean_script', { itemId: 'cli', maxPauseSeconds: 0.3 }],
+    ['edit_gap', { action: 'delete', itemId: 'cli', afterWordIndex: 1 }],
+    ['delete_text', { track: 'A99', query: 'hello' }],
+  ] as const) {
+    const result = await execTranscriptTool(name, args, scoped) as { error?: string };
+    assert.match(result.error ?? '', /ambiguous|no track/i, name);
+  }
+  assert.equal(targets.takeActions().length, 0);
+  const fix = await execTranscriptTool('manage_transcript', {
+    action: 'fix', itemId: 'clip', wordIndex: 0, text: 'exact',
+  }, scoped) as { itemId: string };
+  assert.equal(fix.itemId, 'clip');
+  assert.deepEqual(targets.getState().items.map((it) => it.transcript![0]!.text), ['hello', 'exact']);
+}
+
 // 1) 按 wordIndex 改错字:'wrold' → 'world'
 const r1 = await execTranscriptTool('manage_transcript', { action: 'fix', itemId: 'clip', wordIndex: 1, text: 'world' }, ctx) as { ok: boolean; wordIndex: number; from: string; to: string };
 assert.strictEqual(r1.ok, true);

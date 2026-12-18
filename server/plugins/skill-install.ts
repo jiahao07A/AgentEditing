@@ -1,4 +1,4 @@
-// install_skill: download a GitHub skill repo into ~/.openchatcut/skills/<slug>/
+// install_skill: download a GitHub skill repo into the active profile
 // so multi-file skills (references/scripts/assets/examples) install completely —
 // single-SKILL.md manage_skill create cannot carry support files. The panel
 // discovers the installed directory automatically (skills-files discovery).
@@ -13,7 +13,7 @@ import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { Readable } from 'node:stream';
-import { skillDirFor, skillFilesRoot } from '../skills-files.ts';
+import { displaySkillPath, skillDirFor, skillFilesRoot } from '../skills-files.ts';
 import {
   isSkillPath, publishSkillFiles, stageCloneSkillFiles, stageSkillFile,
   validateSkillFiles, validateSkillPath, type SkillInstallFile,
@@ -174,7 +174,7 @@ export async function installGitHubSkill(
     const dir = skillDirFor(skillFilesRoot(), slug);
     if (!dir) throw new Error('invalid skill slug');
     await publishSkillFiles(stage, dir, files);
-    return { slug, installedAt: join('~', '.openchatcut', 'skills', slug), files: files.map((file) => file.path), source };
+    return { slug, installedAt: displaySkillPath(slug), files: files.map((file) => file.path), source };
   } finally {
     await rm(stage, { recursive: true, force: true });
   }

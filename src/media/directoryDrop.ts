@@ -5,7 +5,7 @@ import {
 import { kindOf } from './mediaProbe';
 export { DIRECTORY_SCAN_MAX_DEPTH, DIRECTORY_SCAN_MAX_ENTRIES, DIRECTORY_SCAN_MAX_FILES } from '../../shared/directory-scan';
 
-interface WindowWithDirectoryPicker {
+export interface WindowWithDirectoryPicker {
   showDirectoryPicker?(options?: { mode?: 'read' | 'readwrite' }): Promise<FileSystemDirectoryHandle>;
 }
 

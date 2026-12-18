@@ -93,7 +93,7 @@ globalThis.fetch = async (input, init) => {
   }
   assert.equal(url, 'https://search.parallel.ai/mcp');
   const headers = new Headers(init?.headers);
-  assert.equal(headers.get('User-Agent'), 'OpenChatCut (+https://github.com/0xsline/OpenChatCut)');
+  assert.equal(headers.get('User-Agent'), 'AgentEditing (+https://github.com/jiahao07A/AgentEditing)');
   assert.equal(headers.get('Authorization'), null, 'no ambient credentials enter anonymous MCP');
   if (init?.method === 'GET') return new Response('', { status: 405 });
   const message = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
@@ -216,7 +216,7 @@ try {
   assert.equal((keenableSearch.result as { provider: string }).provider, 'keenable');
   const keenableSearchCall = keenableCalls.at(-1)!;
   assert.equal(keenableSearchCall.url, 'https://api.keenable.ai/v1/search/public');
-  assert.equal(keenableSearchCall.headers.get('X-Keenable-Title'), 'OpenChatCut');
+  assert.equal(keenableSearchCall.headers.get('X-Keenable-Title'), 'AgentEditing');
   assert.equal(keenableSearchCall.headers.get('X-API-Key'), null, 'keyless Keenable sends no credential');
   assert.match(keenableSearchCall.headers.get('X-Keenable-Session-Id') ?? '', /^[a-f0-9-]{36}$/);
   assert.deepEqual(keenableSearchCall.body, { query: 'keenable keyless research', max_results: 2 });

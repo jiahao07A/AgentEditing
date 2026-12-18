@@ -1,16 +1,16 @@
-# OpenChatCut web editor. Usage:
+# AgentEditing web editor. Usage:
 #
 #   docker compose up -d --build     # build and start
 #   docker compose logs -f           # follow logs
 #   docker compose down              # stop (data stays in the volume)
 #
-# Then open http://localhost:5199 on this machine. See "Run with Docker" in README.md.
-name: openchatcut
+# Then open http://localhost:5199 on this machine. Keep the host port bound to loopback.
+name: agentediting
 services:
-  openchatcut:
+  agentediting:
     build: .
-    image: openchatcut:local
-    container_name: openchatcut
+    image: agentediting:local
+    container_name: agentediting
     restart: unless-stopped
     # Loopback only: the editor trusts requests that reach it as local requests,
     # so do not publish it on 0.0.0.0 / a LAN address. Change the left side to
@@ -23,8 +23,8 @@ services:
       - path: .env.local
         required: false
     environment:
-      OPENCHATCUT_DATA_DIR: /home/node/.openchatcut
-      OPENCHATCUT_SETTINGS_FILE: /home/node/.openchatcut/settings.env
+      OPENCHATCUT_DATA_DIR: /home/node/.agentediting
+      OPENCHATCUT_SETTINGS_FILE: /home/node/.agentediting/settings.env
       # Pin the external MCP token (Claude Code / Codex) instead of the generated one:
       # OPENCHATCUT_MCP_TOKEN: change-me
       # Let the Agent browse/import the host folder mounted at /import below:
@@ -32,10 +32,10 @@ services:
     volumes:
       # Projects, versions, media uploads, generation jobs, saved settings,
       # the external MCP token, and custom skills
-      - openchatcut-data:/home/node/.openchatcut
+      - agentediting-data:/home/node/.agentediting
       # Optional: expose a host media folder to the Agent's local import tools
       # - ./media-import:/import:ro
     shm_size: "1gb"   # headless Chromium needs more than Docker's 64 MB default
 
 volumes:
-  openchatcut-data:
+  agentediting-data:

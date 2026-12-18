@@ -278,19 +278,19 @@ function sourceFrameAt(xml: string, name: string, frame: number, fps: number): Q
       durationInFrames: 30, sourceFilename, originalFilePath,
     }],
   };
-  const xml = timelineToFcpxml(state, { mediaDir: '/Users/me/.openchatcut/media' });
+  const xml = timelineToFcpxml(state, { mediaDir: '/Users/me/.agentediting/media' });
   const assetOpen = xml.match(/<asset(?=[\s>])[^>]*>/)?.[0] ?? '';
   assert.ok(!/\ssrc=/.test(assetOpen), 'asset 地址只能存在于 media-rep');
   assert.ok(assetOpen.includes('name="旅行.最终版.001.MOV"'), '可编辑显示名不得覆盖原始文件名');
   assert.ok(xml.includes('kind="original-media" src="file:///Users/me/%E6%97%85%E8%A1%8C/%E6%97%85%E8%A1%8C.%E6%9C%80%E7%BB%88%E7%89%88.001.MOV"'));
-  assert.ok(xml.includes('kind="proxy-media" src="file:///Users/me/.openchatcut/media/8e45fd6f-8da8-4d6a-8a4f-339d6a8fd747.mp4"'));
+  assert.ok(xml.includes('kind="proxy-media" src="file:///Users/me/.agentediting/media/8e45fd6f-8da8-4d6a-8a4f-339d6a8fd747.mp4"'));
   // FCPXML 1.9+ declares <!ELEMENT media-rep (bookmark?)> with src #REQUIRED.
   // <pathurl> is FCP7 xmeml: Final Cut Pro rejects the whole import on it.
   assert.ok(!xml.includes('<pathurl'), 'no FCP7 <pathurl> inside FCPXML media-rep');
   assert.equal((xml.match(/<media-rep [^>]*\/>/g) ?? []).length, 2, 'media-rep carries its location only in src');
   assert.deepEqual(fcpxmlDtdViolations(xml), [], 'original/proxy export validates against the FCPXML 1.10 DTD');
   assert.equal(
-    fileURLToPath(mediaRepSrc(xml, 'original-media')!),
+    fileURLToPath(mediaRepSrc(xml, 'original-media')!, { windows: false }),
     originalFilePath,
     'percent-encoded Chinese src decodes back to the exact original path',
   );
@@ -302,26 +302,26 @@ function sourceFrameAt(xml: string, name: string, frame: number, fps: number): Q
       ...state.assets![0]!,
       sourceFilename: 'literal%2F旅行.最终版.001.MOV',
     }],
-  }, { mediaDir: '/Users/me/.openchatcut/media' });
+  }, { mediaDir: '/Users/me/.agentediting/media' });
   assert.ok(encodedSeparatorXml.includes('suggestedFilename="literal%2F旅行.最终版.001"'),
     'literal percent-encoded separators in sourceFilename are not URL-decoded by the serializer');
   assert.ok(!encodedSeparatorXml.includes('suggestedFilename="旅行.最终版.001"'));
 
-  const withoutPool = timelineToFcpxml({ ...state, assets: undefined }, { mediaDir: '/Users/me/.openchatcut/media' });
+  const withoutPool = timelineToFcpxml({ ...state, assets: undefined }, { mediaDir: '/Users/me/.agentediting/media' });
   assert.ok(withoutPool.includes('kind="original-media" src="file:///Users/me/%E6%97%85%E8%A1%8C/'), '移除池素材后回退时间线来源元数据');
 
   const windowsXml = timelineToFcpxml({
     ...state,
     assets: [{ ...state.assets![0]!, originalFilePath: 'D:\\媒体\\旅行.最终版.001.MOV' }],
-  }, { mediaDir: 'D:\\OpenChatCut\\media' });
+  }, { mediaDir: 'D:\\AgentEditing\\media' });
   assert.ok(windowsXml.includes('src="file:///D:/%E5%AA%92%E4%BD%93/%E6%97%85%E8%A1%8C.%E6%9C%80%E7%BB%88%E7%89%88.001.MOV"'), 'Windows 原片路径合法编码');
 
   const uncXml = timelineToFcpxml({
     ...state,
     assets: [{ ...state.assets![0]!, originalFilePath: '\\\\server\\共享 空间\\旅行.最终版.001.MOV' }],
-  }, { mediaDir: '\\\\server\\OpenChatCut\\media' });
+  }, { mediaDir: '\\\\server\\AgentEditing\\media' });
   assert.ok(uncXml.includes('kind="original-media" src="file://server/%E5%85%B1%E4%BA%AB%20%E7%A9%BA%E9%97%B4/%E6%97%85%E8%A1%8C.%E6%9C%80%E7%BB%88%E7%89%88.001.MOV"'), 'UNC 原片路径合法编码');
-  assert.ok(uncXml.includes('kind="proxy-media" src="file://server/OpenChatCut/media/8e45fd6f-8da8-4d6a-8a4f-339d6a8fd747.mp4"'), 'UNC 代理路径合法编码');
+  assert.ok(uncXml.includes('kind="proxy-media" src="file://server/AgentEditing/media/8e45fd6f-8da8-4d6a-8a4f-339d6a8fd747.mp4"'), 'UNC 代理路径合法编码');
 }
 
 // ── Issue #27: src is an RFC 3986 file URL (what Final Cut Pro writes) that decodes to the exact disk path ──
@@ -342,10 +342,10 @@ function sourceFrameAt(xml: string, name: string, frame: number, fps: number): Q
         src: '/media/uploads/0b0c5d4e.mp4', originalFilePath,
       }],
     };
-    const xml = timelineToFcpxml(state, { mediaDir: '/Users/me/.openchatcut/media' });
+    const xml = timelineToFcpxml(state, { mediaDir: '/Users/me/.agentediting/media' });
     const src = mediaRepSrc(xml, 'original-media');
     assert.equal(src, expected, `${label}: UTF-8 percent-encoded per path segment`);
-    assert.equal(fileURLToPath(src!), originalFilePath, `${label}: src decodes back to the exact on-disk path`);
+    assert.equal(fileURLToPath(src!, { windows: false }), originalFilePath, `${label}: src decodes back to the exact on-disk path`);
     assert.doesNotMatch(src!, /[^\x21-\x7e]/, `${label}: no raw space or non-ASCII byte reaches src`);
     assert.ok(!xml.includes('<pathurl'), `${label}: no <pathurl> element`);
     assert.deepEqual(fcpxmlDtdViolations(xml), [], `${label}: validates against the FCPXML 1.10 DTD`);
@@ -452,7 +452,7 @@ function sourceFrameAt(xml: string, name: string, frame: number, fps: number): Q
   const assetOf = (xml: string, id: string) => xml.match(new RegExp(`<asset id="id-${id}"[\\s\\S]*?</asset>`))?.[0] ?? '';
   const assetStart = (xml: string, id: string) => assetOf(xml, id).match(/<asset [^>]*start="([^"]*)"/)?.[1];
   const repKinds = (xml: string, id: string) => [...assetOf(xml, id).matchAll(/kind="([^"]*)" src="([^"]*)"/g)]
-    .map(([, kind, src]) => `${kind} ${fileURLToPath(src!)}`);
+    .map(([, kind, src]) => `${kind} ${fileURLToPath(src!, {windows: false})}`);
   const timeline = (fps: number, items: TimelineItem[], assets?: TimelineState['assets']): TimelineState => ({
     fps, width: 1920, height: 1080, selectedId: null, items, assets,
     tracks: { V1: { kind: 'video' }, V2: { kind: 'video' }, A1: { kind: 'audio' } }, trackOrder: ['V2', 'V1', 'A1'],
@@ -610,7 +610,7 @@ function sourceFrameAt(xml: string, name: string, frame: number, fps: number): Q
   };
   const resolveXml = timelineToFcpxml(state, { nleFormat: 'fcp_xml_resolve' });
   assert.ok(resolveXml.includes('colorSpace="1-1-1 (Rec. 709)"'), 'Resolve 变体带 Rec.709');
-  assert.ok(resolveXml.includes('<event name="OpenChatCut Export (Resolve)">'), 'Resolve 事件名');
+  assert.ok(resolveXml.includes('<event name="AgentEditing Export (Resolve)">'), 'Resolve 事件名');
   assert.ok(!timelineToFcpxml(state).includes('colorSpace'), '默认变体不带 colorSpace');
 }
 

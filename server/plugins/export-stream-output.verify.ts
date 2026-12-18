@@ -15,7 +15,7 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { streamExportFile } from './export-http.ts';
 
-const route = await readFile(new URL('./export-job-routes.ts', import.meta.url), 'utf8');
+const route = (await readFile(new URL('./export-job-routes.ts', import.meta.url), 'utf8')).replaceAll('\r\n', '\n');
 assert.doesNotMatch(
   route,
   /\breadFile\(/,

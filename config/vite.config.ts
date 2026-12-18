@@ -106,7 +106,7 @@ export default defineConfig(({ mode }) => {
     Object.assign(env, parseEnvText(readFileSync(profile.keystorePath, 'utf8')));
   }
   if (profile.mode === 'isolated-dev') {
-    process.stdout.write(`[OpenChatCut] isolated profile ${profile.id} · ${profile.rootDir}\n`);
+    process.stdout.write(`[AgentEditing] isolated profile ${profile.id} · ${profile.rootDir}\n`);
   }
   // Seed the runtime keystore so the settings UI (POST /api/keys) can override any key
   // live. Server plugins (assembled in server/plugins/index.ts, shared with the
@@ -135,7 +135,7 @@ export default defineConfig(({ mode }) => {
       // loopback ::1 (EACCES). Vite's default host 'localhost' resolves to ::1
       // here, so bind explicitly to IPv4 to keep the MCP client working.
       host: '127.0.0.1',
-      port: 5199,
+      port: profile.mode === 'isolated-dev' ? 5200 : 5199,
       strictPort: true,
       // Pre-transform the editor entry graph at startup so the first tab
       // (and chat hydration) renders without a multi-second compile stall.

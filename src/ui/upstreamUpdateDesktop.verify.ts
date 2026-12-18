@@ -32,10 +32,14 @@ const updates = {
   },
 };
 
+const requests: string[] = [];
 Object.defineProperties(globalThis, {
   fetch: {
     configurable: true,
-    value: async () => new Response(JSON.stringify({ tag_name: 'v0.2.0' }), { status: 200 }),
+    value: async (url: string) => {
+      requests.push(url);
+      return new Response(JSON.stringify({ tag_name: 'v1.1.0' }), { status: 200 });
+    },
   },
   window: {
     configurable: true,
@@ -57,15 +61,29 @@ assert.equal(
   'a late initial getState response must not overwrite a newer update event',
 );
 
-checkState = unsupportedCheck;
+checkState = { ...unsupportedCheck, source: 'auto', manualOnly: true };
+await updateModule.requestUpstreamUpdateCheck('auto');
+await updateModule.requestUpstreamUpdateCheck('auto');
+assert.deepEqual(requests, [], 'development and smoke checks must never fall through to the public release feed');
+assert.equal(updateModule.getUpstreamUpdateState().visible, false);
+
 await updateModule.requestUpstreamUpdateCheck('manual');
+assert.deepEqual(requests, ['https://api.github.com/repos/jiahao07A/AgentEditing/releases/latest']);
 assert.equal(updateModule.hasDesktopUpdateSupport(), false);
 const fallbackState = updateModule.getUpstreamUpdateState();
 assert.equal(fallbackState.phase, 'available');
 assert.equal(fallbackState.source, 'manual');
 assert.equal(fallbackState.visible, true);
-assert.equal(fallbackState.phase === 'available' ? fallbackState.latestVersion : undefined, 'v0.2.0');
+assert.equal(fallbackState.phase === 'available' ? fallbackState.latestVersion : undefined, 'v1.1.0');
 const actionModule = await import('./upstreamUpdateAction.ts');
 assert.equal(actionModule.resolveUpstreamUpdateAction(fallbackState, false).command, 'view-release');
 
-console.log('upstreamUpdateDesktop.verify: race guard and unsupported desktop fallback OK');
+// Installed platforms without native updates (for example macOS) retain the automatic web check.
+updates.check = async () => unsupportedCheck;
+const mac = await import(moduleUrl.href + '?web-fallback');
+await mac.requestUpstreamUpdateCheck('auto');
+assert.equal(mac.getUpstreamUpdateState().phase, 'available');
+assert.equal(requests.length, 2);
+assert.equal(requests[1], 'https://api.github.com/repos/jiahao07A/AgentEditing/releases/latest');
+
+console.log('upstreamUpdateDesktop.verify: race guard, development isolation and packaged web fallback OK');

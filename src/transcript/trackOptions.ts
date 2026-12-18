@@ -5,6 +5,7 @@ export interface TranscriptTrackOption {
   id: TrackId;
   alias: string;
   name?: string;
+  locked?: boolean;
   kind: TrackKind;
 }
 

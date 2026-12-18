@@ -1,4 +1,4 @@
-# OpenChatCut web editor in a container. See "Run with Docker" in README.md.
+# AgentEditing web editor in a container. See "Run with Docker" in README.md.
 #
 #   docker compose up -d --build
 #   open http://localhost:5199
@@ -22,9 +22,9 @@ RUN apt-get update \
 
 WORKDIR /app
 # All state (projects, media, settings, MCP token, custom skills) lives under the
-# app's default root, ~/.openchatcut, which docker-compose.yml mounts as one volume.
+# app's default root, ~/.agentediting, which docker-compose.yml mounts as one volume.
 RUN chown node:node /app \
-  && mkdir -p /home/node/.openchatcut && chown node:node /home/node/.openchatcut
+  && mkdir -p /home/node/.agentediting && chown node:node /home/node/.agentediting
 USER node
 
 # Dependencies first so source edits reuse this layer.
@@ -51,12 +51,12 @@ RUN npm run sync:mediapipe \
     || echo "warning: Remotion headless Chromium was not pre-fetched; it downloads on first export")
 
 ENV BROWSER=none \
-    OPENCHATCUT_DATA_DIR=/home/node/.openchatcut \
-    OPENCHATCUT_SETTINGS_FILE=/home/node/.openchatcut/settings.env \
+    OPENCHATCUT_DATA_DIR=/home/node/.agentediting \
+    OPENCHATCUT_SETTINGS_FILE=/home/node/.agentediting/settings.env \
     OPENCHATCUT_PORT=5199 \
     OPENCHATCUT_INTERNAL_PORT=5198
 
-VOLUME ["/home/node/.openchatcut"]
+VOLUME ["/home/node/.agentediting"]
 EXPOSE 5199
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \

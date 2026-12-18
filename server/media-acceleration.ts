@@ -395,6 +395,18 @@ export function resolveH264TargetBitrate({
   return Math.ceil(clamped / 500_000) * 500_000;
 }
 
+/** Limit the GOP as well as requesting keyframes. Some QSV drivers ignore
+ * time-based requests, leaving minutes of video costly to seek. */
+export function h264KeyframeArgs(encoder: H264Encoder, targetFps: number): string[] {
+  const intervalSeconds = 1;
+  const frames = Math.max(1, Math.round(targetFps * intervalSeconds));
+  return [
+    '-g', String(frames),
+    ...(encoder === 'h264_qsv' ? ['-forced_idr', '1'] : []),
+    '-force_key_frames', `expr:gte(t,n_forced*${intervalSeconds})`,
+  ];
+}
+
 /** Build conservative arguments shared by import normalization and FPS retiming. */
 export function h264EncodingArgs({
   encoder,

@@ -1,7 +1,11 @@
+import { inspectReference } from './importInspection';
+import pLimit from 'p-limit';
 import type { MediaAsset, MediaAssetKind } from '../editor/types';
 import { t } from '../i18n/locale';
 import { putMediaBlob } from '../persist/mediaBlobStore';
-import { extractAudioForAsr } from '../transcript/provider';
+import { importLimits, importSources } from './importOptions';
+import { anyLocalAsrReady, fetchLocalAsrCatalog } from '../transcript/local-asr-readiness';
+import { extractAudioForAsr, preferredTranscriptionProvider, shouldAutoTranscribeIngest } from '../transcript/provider';
 import { extractAsrFromFile } from '../transcript/client-asr-extract';
 import { kindOf, probeMediaFile, type MediaMetadata } from './mediaProbe';
 import { createMediaSourceRevision } from '../editor/mediaSourceRevision';
@@ -19,7 +23,25 @@ export type { MediaKind } from './mediaProbe';
 export { isExpiredMultipartSessionError, retryExpiredMultipartSession } from './uploadTransport';
 export type { UploadProgress } from './uploadTransport';
 
+// Bound expensive work independently of the user-selected dispatch window.
+const probeSlot = pLimit(12);
+const referenceSlot = pLimit(importLimits.total);
+const proxySlot = pLimit(2);
+const copySlot = pLimit(2);
+const planSlot = pLimit(4);
+const normalizeSlot = pLimit(2);
+const audioSlot = pLimit(2);
+
+export async function canAutoTranscribeBatch(): Promise<boolean> {
+  if (!shouldAutoTranscribeIngest()) return false;
+  if (preferredTranscriptionProvider() !== 'local') return true;
+  const models = await fetchLocalAsrCatalog();
+  return models !== null && anyLocalAsrReady(models);
+}
+
 export interface ImportMediaHooks {
+  autoTranscribe?: Promise<boolean>;
+  fromImportDialog?: boolean;
   onProgress?: UploadProgress;
   /** Compatibility plan emitted before derivative creation; progress remains indeterminate during processing. */
   onNormalization?: (status: MediaNormalizationStatus) => void;
@@ -43,6 +65,7 @@ export interface ImportMediaHooks {
     sourceRevision: string;
     sourceSize?: number;
     sourceModifiedAt?: number;
+    skipTranscription?: boolean;
     /** Resolves to small ASR track path when extract succeeds (video/audio). */
     asrPath: Promise<string | null>;
   }) => void;
@@ -92,7 +115,7 @@ async function importDesktopLocalMedia(
   const imported = await api.importLocalMedia(file);
   if (!imported) return null;
   if (!/\.mov$/i.test(imported.storedName) || !api.prepareTransparentMovProxy) return imported;
-  const proxy = await api.prepareTransparentMovProxy(imported.storedName).catch(() => null);
+  const proxy = await proxySlot(() => api.prepareTransparentMovProxy!(imported.storedName)).catch(() => null);
   return proxy ? { ...imported, src: proxy.src, proxyKind: 'alpha-webm' } : imported;
 }
 
@@ -103,7 +126,9 @@ export async function transferDesktopLocalMedia(
   uploadFallback: DesktopUploadFallback,
   onProgress?: UploadProgress,
 ): Promise<DesktopLocalMediaTransfer> {
-  const desktopImport = await importDesktopLocalMedia(file, api);
+  const source = importSources.get(file);
+  const desktopImport = source?.copy ? null : await importDesktopLocalMedia(source?.original ?? file, api);
+  if (!desktopImport && source?.strict) throw new Error('无法建立原片引用，未上传副本');
   if (desktopImport) {
     const sourceContentHash = normalizeSha256Hash(desktopImport.contentHash);
     return {
@@ -139,6 +164,7 @@ export function createImportTranscriptionGate(relinkAssetId?: string) {
   let pending: ImportUploadedInfo | null = null;
   return {
     uploaded(info: ImportUploadedInfo): ImportTranscriptionStart | null {
+      if (info.skipTranscription) return null;
       if (relinkAssetId) {
         pending = info;
         return null;
@@ -201,6 +227,7 @@ export function normalizationMessage(info: NormalizationInfo): string {
 export async function normalizeUploadedVideo(
   src: string,
   onNormalization?: ImportMediaHooks['onNormalization'],
+  inspectedPlan?: NormalizationInfo,
 ): Promise<{ src: string; width?: number; height?: number; durationSeconds?: number; fps?: number }> {
   try {
     const request = async (preview: boolean) => {
@@ -225,14 +252,14 @@ export async function normalizeUploadedVideo(
       }
       return data;
     };
-    const preview = await request(true);
+    const preview = inspectedPlan ?? await planSlot(() => request(true));
     if (typeof preview.required !== 'boolean' || !preview.mode || typeof preview.sourceBytes !== 'number'
       || typeof preview.estimatedAdditionalBytes !== 'number' || typeof preview.reason !== 'string'
       || typeof preview.reused !== 'boolean') throw new Error('server returned no compatibility plan');
     const plan = preview as NormalizationInfo;
     onNormalization?.({ ...plan, phase: 'planned', message: normalizationMessage(plan) });
     // Recheck on the server even for accepted/cached sources: preview is not a permit.
-    const data = await request(false);
+    const data = await normalizeSlot(() => request(false));
     if (data.path?.startsWith('/media/uploads/')) {
       const finalInfo = { ...plan, ...data } as NormalizationInfo;
       onNormalization?.({ ...finalInfo, phase: 'ready', message: normalizationMessage(finalInfo) });
@@ -290,13 +317,14 @@ function originalPathOf(file: File): string | undefined {
 async function prepareMediaImport(file: File, fps: number): Promise<PreparedMediaImport> {
   const mediaKind = kindOf(file);
   const kind = mediaKind ?? projectFileAssetKind(file);
+  const source = importSources.get(file);
   return {
     file,
     fps,
     id: newId(),
     kind,
     sourceFilename: file.name,
-    originalFilePath: originalPathOf(file),
+    originalFilePath: source?.copy ? undefined : originalPathOf(source?.original ?? file),
     sourceSize: file.size,
     sourceModifiedAt: file.lastModified,
     meta: mediaKind ? await probeMediaFile(file, mediaKind, fps) : { durationInFrames: 1 },
@@ -333,14 +361,15 @@ function placeholderAsset(prepared: PreparedMediaImport, blobUrl: string): Media
 async function uploadPreparedMedia(
   prepared: PreparedMediaImport,
   hooks: ImportMediaHooks,
+  registration?: DesktopLocalMediaTransfer,
 ): Promise<UploadedMediaImport> {
   const { file, id, kind, meta, sourceFilename, sourceModifiedAt, sourceSize } = prepared;
-  const transferred = await transferDesktopLocalMedia(
+  const transferred = registration ?? await copySlot(() => transferDesktopLocalMedia(
     file,
     (globalThis as typeof globalThis & { openChatCutDesktop?: DesktopLocalMediaApi }).openChatCutDesktop,
     uploadFile,
     hooks.onProgress ? (ratio) => hooks.onProgress!(ratio * 0.9) : undefined,
-  );
+  ));
   const sourceRevision = createMediaSourceRevision({
     src: transferred.src,
     name: sourceFilename,
@@ -364,13 +393,16 @@ async function uploadPreparedMedia(
       asrPath: Promise.resolve(null),
     };
   }
-  const clientAsr = kind === 'video' || kind === 'audio'
-    ? extractAsrFromFile(file, kind).catch(() => null)
+  const needsAudio = (kind === 'video' || kind === 'audio')
+    && (!hooks.fromImportDialog || (shouldAutoTranscribeIngest()
+      && await (hooks.autoTranscribe ?? canAutoTranscribeBatch())));
+  const clientAsr = needsAudio && !(hooks.fromImportDialog && transferred.desktopImport)
+    ? audioSlot(() => extractAsrFromFile(file, kind)).catch(() => null)
     : Promise.resolve(null);
-  const asrPath = kind === 'video' || kind === 'audio'
+  const asrPath = needsAudio
     ? Promise.any([
       clientAsr.then((path) => { if (!path) throw new Error('client-asr-miss'); return path; }),
-      extractAudioForAsr(transferred.src).then((path) => {
+      audioSlot(() => extractAudioForAsr(transferred.src)).then((path) => {
         if (!path) throw new Error('server-asr-miss');
         return path;
       }),
@@ -379,7 +411,7 @@ async function uploadPreparedMedia(
   hooks.onUploaded?.({
     id, src: transferred.src, kind, name: sourceFilename,
     sourceRevision, sourceContentHash: transferred.sourceContentHash,
-    sourceSize, sourceModifiedAt, asrPath,
+    sourceSize, sourceModifiedAt, asrPath, skipTranscription: !needsAudio,
   });
   return { ...transferred, sourceRevision, asrPath };
 }
@@ -398,7 +430,16 @@ async function resolveReadySource(
       durationInFrames: meta.durationInFrames,
     };
   }
-  const normalized = await normalizeUploadedVideo(uploaded.src, hooks.onNormalization);
+  const inspection = hooks.fromImportDialog && uploaded.desktopImport
+    ? await inspectReference(uploaded.src) : null;
+  const accepted = inspection?.required === false ? inspection : null;
+  if (accepted) {
+    const message = normalizationMessage(accepted);
+    hooks.onNormalization?.({ ...accepted, phase: 'planned', message });
+    hooks.onNormalization?.({ ...accepted, phase: 'ready', message });
+  }
+  const normalized = accepted ? { ...accepted, src: accepted.path }
+    : await normalizeUploadedVideo(uploaded.src, hooks.onNormalization, inspection ?? undefined);
   return {
     src: normalized.src,
     width: normalized.width ?? meta.width,
@@ -419,6 +460,7 @@ function readyAsset(
     name: prepared.sourceFilename,
     sourceFilename: prepared.sourceFilename,
     originalFilePath: prepared.originalFilePath,
+    copySourceKey: importSources.get(prepared.file)?.copySourceKey,
     kind: prepared.kind,
     ...readySource,
     sourceRevision: uploaded.sourceRevision,
@@ -435,11 +477,17 @@ export async function importMedia(
   onProgressOrHooks?: UploadProgress | ImportMediaHooks,
 ): Promise<MediaAsset> {
   const hooks = hooksOf(onProgressOrHooks);
-  const prepared = await prepareMediaImport(file, fps);
+  // Start the native read immediately, without waiting for a browser decoder.
+  const [prepared, registration] = await Promise.all([
+    probeSlot(() => prepareMediaImport(file, fps)),
+    importSources.get(file)?.strict
+      ? referenceSlot(() => transferDesktopLocalMedia(file, window.openChatCutDesktop, uploadFile))
+      : undefined,
+  ]);
   const blobUrl = URL.createObjectURL(file);
   try {
     hooks.onPlaceholder?.(placeholderAsset(prepared, blobUrl), prepared.fps);
-    const uploaded = await uploadPreparedMedia(prepared, hooks);
+    const uploaded = await uploadPreparedMedia(prepared, hooks, registration);
     if (uploaded.canonicalAsset) {
       hooks.onProgress?.(1);
       hooks.onCanonical?.(uploaded.canonicalAsset, prepared.id);

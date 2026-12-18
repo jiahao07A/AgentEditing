@@ -82,7 +82,7 @@ function playbackSpans(item: TimelineItem & { kind: FileClipKind }, fps: number)
       startFrame: segment.fromFrame,
       endFrame: segment.fromFrame + segment.durFrames,
       srcInFrame: segment.srcStartFrame,
-      playbackRate: 1,
+      playbackRate: segment.playbackRate ?? item.playbackRate ?? 1,
     }));
   }
   return [{

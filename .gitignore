@@ -29,6 +29,7 @@ test-results/
 *.orig
 *.rej
 /.cache/
+/rtk/history.db*
 /.tmp/
 /tmp/
 /temp/

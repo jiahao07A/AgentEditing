@@ -140,6 +140,18 @@ function acceptedResult(options: NormalizeMediaFileOptions, meta: ProbeMeta): No
   };
 }
 
+// Read-only decision for external originals. No derivative can be published
+// here. Anything requiring conversion still uses preview and locked execution.
+export async function inspectImportSource(options: NormalizeMediaFileOptions) {
+  const plan = await createNormalizePlan(options);
+  if (plan.reason) return previewPlan(options, plan);
+  const result = acceptedResult(options, plan.meta);
+  return {
+    ...plan.info, path: result.path, width: result.width, height: result.height,
+    durationSeconds: result.durationSeconds, fps: result.sourceFps,
+  };
+}
+
 async function publishSamePath(
   inputPath: string,
   tempPath: string,
@@ -305,8 +317,11 @@ export interface NormalizeMediaPreview extends NormalizationInfo {
 
 /** Read-only explanation; execution repeats both planning and admission under its permit. */
 export async function previewNormalizeMediaFile(options: NormalizeMediaFileOptions): Promise<NormalizeMediaPreview> {
+  return previewPlan(options, await createNormalizePlan(options));
+}
+
+async function previewPlan(options: NormalizeMediaFileOptions, plan: NormalizePlan): Promise<NormalizeMediaPreview> {
   const output = options.outputPath ?? resolveNormalizeOutputPath(options.inputPath);
-  const plan = await createNormalizePlan(options);
   const cache = await cacheForPlan(options, plan, output);
   const info = { ...plan.info, reused: cache.reused, estimatedAdditionalBytes: cache.reused ? 0 : plan.info.estimatedAdditionalBytes };
   const space = info.required && !info.reused

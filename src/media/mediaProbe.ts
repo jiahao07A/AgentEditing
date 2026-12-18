@@ -99,3 +99,9 @@ export function probeMediaFile(file: File, kind: MediaKind, fps: number): Promis
   const url = URL.createObjectURL(file);
   return probeMediaSource(url, kind, fps, () => URL.revokeObjectURL(url));
 }
+
+/** Do not trust a sidecar with a misleading media MIME type. */
+export function importableMediaKind(file: File): MediaKind | null {
+  if (file.name.includes('.') && !kindOfDescriptor(file.name)) return null;
+  return kindOf(file);
+}

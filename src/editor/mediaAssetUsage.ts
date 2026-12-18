@@ -78,15 +78,27 @@ export function removeAssetFromTimeline(
   asset: MediaAsset,
   assets: readonly MediaAsset[],
 ): Timeline {
+  return removeAssetsFromTimeline(timeline, new Set([asset.id]), assets);
+}
+
+export function removeAssetsFromTimeline(
+  timeline: Timeline,
+  ids: ReadonlySet<string>,
+  assets: readonly MediaAsset[],
+): Timeline {
+  const matches = (item: TimelineItem) => {
+    const id = timelineItemAssetId(item, assets);
+    return id !== undefined && ids.has(id);
+  };
   const removedIds = new Set(timeline.items
-    .filter((item) => timelineItemUsesAsset(item, asset, assets))
+    .filter(matches)
     .map((item) => item.id));
   let removedMulticamAngle = false;
   const collapsedMulticamGroupIds = new Set<string>();
   const multicamGroups = timeline.multicamGroups?.flatMap((group) => {
     const angles = group.angles.filter((angle) => (
       !removedIds.has(angle.itemId)
-      && !timelineItemUsesAsset(angle.source, asset, assets)
+      && !matches(angle.source)
     ));
     if (angles.length !== group.angles.length) removedMulticamAngle = true;
     if (angles.length === group.angles.length) return [group];
