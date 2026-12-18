@@ -2,10 +2,10 @@ import {
   useCallback, useEffect, useRef, useState, type RefObject,
 } from 'react';
 import type {
-  CodexAgentModel, CodexAgentStatus, CodexLoginMode, CodexLoginStartResponse,
+  CodexAgentModel, CodexAgentStatus, CodexLoginMode, CodexLoginStartResponse, CodexUsage,
 } from '../../../shared/codex-agent';
 import {
-  cancelCodexLogin, fetchCodexModels, fetchCodexStatus, logoutCodex, startCodexLogin,
+  cancelCodexLogin, fetchCodexModels, fetchCodexStatus, fetchCodexUsage, logoutCodex, startCodexLogin,
 } from '../../agent/codex/client';
 import { applyCodexAgentStatus } from '../../agent/model-selection';
 import { t } from '../../i18n/locale';
@@ -20,10 +20,12 @@ interface RemoteStatusState {
 
 interface RemoteStatusControl {
   readonly state: RemoteStatusState;
-  readonly refresh: (silent?: boolean, syncLogin?: boolean) => Promise<CodexAgentStatus | null>;
+  readonly refresh: (mode?: 'initial' | 'poll' | 'silent' | 'manual') => Promise<CodexAgentStatus | null>;
 }
 
 export interface CodexSettingsController {
+  readonly usage: CodexUsage | null;
+  readonly retryUsage: () => void;
   readonly status: CodexAgentStatus | null;
   readonly loading: boolean;
   readonly error: string | null;
@@ -60,21 +62,30 @@ function useMountedRef(): RefObject<boolean> {
 
 function useCodexStatusControl(): RemoteStatusControl {
   const mounted = useMountedRef();
+  const generation = useRef(0);
   const [state, setState] = useState<RemoteStatusState>({ status: null, loading: true, error: null });
-  const refresh = useCallback(async (silent = false, syncLogin = false): Promise<CodexAgentStatus | null> => {
-    if (!silent) setState((current) => ({ ...current, loading: true, error: null }));
+  const inFlight = useRef(false);
+  const refresh = useCallback<RemoteStatusControl['refresh']>(async (mode = 'initial') => {
+    if (mode === 'poll' && inFlight.current) return null;
+    const syncLogin = mode === 'manual';
+    inFlight.current = true;
+    const request = ++generation.current;
+    if (syncLogin || mode === 'initial') setState((current) => ({ ...current, loading: true, error: null }));
     try {
       const status = await fetchCodexStatus(syncLogin);
+      if (request !== generation.current) return null;
       if (mounted.current) setState({ status, loading: false, error: null });
       return status;
     } catch (error) {
-      if (mounted.current) {
+      if (mounted.current && request === generation.current) {
         setState((current) => ({
           ...current, loading: false, error: syncLogin && error instanceof Error
             ? error.message : t('无法连接 Codex 服务，请确认开发服务正在运行。'),
         }));
       }
       return null;
+    } finally {
+      if (request === generation.current) inFlight.current = false;
     }
   }, [mounted]);
   useEffect(() => { void refresh(); }, [refresh]);
@@ -108,7 +119,7 @@ function usePendingLogin(remote: RemoteStatusControl) {
     try {
       await cancelCodexLogin(login?.loginId);
       if (mounted.current) setLogin(null);
-      await refresh(true);
+      await refresh('silent');
     } catch {
       if (mounted.current) setError(t('无法取消登录，请稍后重试。'));
     } finally {
@@ -117,12 +128,15 @@ function usePendingLogin(remote: RemoteStatusControl) {
   }, [login, mounted, refresh]);
   useEffect(() => {
     if (!login && !remote.state.status?.loginPending) return;
-    const timer = window.setInterval(() => {
-      void refresh(true).then((status) => {
-        if (mounted.current && status && !status.loginPending) setLogin(null);
-      });
-    }, LOGIN_POLL_MS);
-    return () => window.clearInterval(timer);
+    let stopped = false;
+    const poll = async () => {
+      const status = await refresh('poll');
+      if (stopped || !mounted.current) return;
+      if (status && !status.loginPending) setLogin(null);
+      else timer = window.setTimeout(poll, LOGIN_POLL_MS);
+    };
+    let timer = window.setTimeout(poll, LOGIN_POLL_MS);
+    return () => { stopped = true; window.clearTimeout(timer); };
   }, [login, mounted, refresh, remote.state.status?.loginPending]);
   useEffect(() => setError(null), [remote.state.status]);
   return { login, busy, error, startLogin, cancelLogin };
@@ -138,7 +152,7 @@ function useCodexLogout(remote: RemoteStatusControl, onLoggedOut: () => void) {
     try {
       await logoutCodex();
       onLoggedOut();
-      await refresh(true);
+      await refresh('silent');
     } catch {
       if (mounted.current) setError(t('无法退出登录，请稍后重试。'));
     } finally {
@@ -197,6 +211,25 @@ function useCodexModels(autoDiscover: boolean) {
   return { models, busy, error, discoverModels, reset };
 }
 
+function useCodexUsage(status: CodexAgentStatus | null) {
+  const [attempt, retry] = useState(0);
+  const [result, setResult] = useState<{ status: CodexAgentStatus; attempt: number; usage: CodexUsage }>();
+  useEffect(() => {
+    if (!status?.usageSession) return;
+    const controller = new AbortController();
+    void fetchCodexUsage(status.usageSession, controller.signal)
+      .catch((): CodexUsage => ({ state: 'failed' }))
+      .then(usage => {
+        if (!controller.signal.aborted) setResult({ status, attempt, usage });
+      });
+    return () => controller.abort();
+  }, [status, attempt]);
+  return {
+    usage: result && result.status === status && result.attempt === attempt ? result.usage : null,
+    retryUsage: () => retry(value => value + 1),
+  };
+}
+
 export function useCodexSettings(savedModel?: string, savedReasoningEffort?: string): CodexSettingsController {
   const remote = useCodexStatusControl();
   const login = usePendingLogin(remote);
@@ -212,7 +245,10 @@ export function useCodexSettings(savedModel?: string, savedReasoningEffort?: str
     }
   }, [models.models, remote.state.status, savedModel, savedReasoningEffort]);
   const logout = useCodexLogout(remote, models.reset);
+  const usage = useCodexUsage(remote.state.loading || remote.state.error || logout.busy ||
+    remote.state.status?.loginPending ? null : remote.state.status);
   return {
+    ...usage,
     status: remote.state.status,
     loading: remote.state.loading,
     error: login.error ?? logout.error ?? remote.state.error,
@@ -223,7 +259,7 @@ export function useCodexSettings(savedModel?: string, savedReasoningEffort?: str
     modelError: models.error,
     models: models.models,
     refresh: async () => {
-      const status = await remote.refresh(false, true);
+      const status = await remote.refresh('manual');
       if (status?.account?.type === 'chatgpt' && remote.state.status?.account?.type === 'chatgpt') {
         models.reset();
         await models.discoverModels();

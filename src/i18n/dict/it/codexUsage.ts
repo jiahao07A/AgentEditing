@@ -1,0 +1,15 @@
+export const itCodexUsage = {
+  'Codex 仅返回了一个额度窗口。': 'Codex ha restituito un solo intervallo di utilizzo.',
+  '请刷新状态以获取当前账号额度。': 'Aggiorna lo stato per leggere la quota attuale.',
+  '正在读取剩余额度…': 'Lettura della quota residua…',
+  '额度读取失败': 'Impossibile leggere la quota',
+  '当前账号或 CLI 暂未提供额度': 'Quota non disponibile per questo account o questa CLI',
+  '重试读取额度': 'Riprova',
+  '剩余额度': 'Quota residua',
+  '更新于 {time}': 'Aggiornata il {time}',
+  '5 小时': '5 ore',
+  '每周': 'Settimanale',
+  '{minutes} 分钟': '{minutes} min',
+  '{time} 重置': 'Ripristino il {time}',
+  '未提供重置时间': 'Orario di ripristino non disponibile',
+};

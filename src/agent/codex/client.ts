@@ -1,6 +1,7 @@
 import type {
   CodexAgentModelsResponse,
   CodexAgentStatus,
+  CodexUsage,
   CodexLoginMode,
   CodexLoginStartResponse,
   CodexToolResultRequest,
@@ -106,6 +107,10 @@ export function fetchCodexStatus(syncLogin = false): Promise<CodexAgentStatus> {
 
 export function fetchCodexModels(): Promise<CodexAgentModelsResponse> {
   return requestJson<CodexAgentModelsResponse>('/api/codex/models');
+}
+
+export function fetchCodexUsage(session: string, signal: AbortSignal): Promise<CodexUsage> {
+  return requestJson<CodexUsage>('/api/codex/usage', postJson({ session }, signal));
 }
 
 export function startCodexLogin(mode: CodexLoginMode): Promise<CodexLoginStartResponse> {

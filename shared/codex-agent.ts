@@ -5,12 +5,21 @@ export interface CodexAccountSummary {
 }
 
 export interface CodexAgentStatus {
+  readonly usageSession?: string;
   readonly installed: boolean;
   readonly version: string | null;
   readonly account: CodexAccountSummary | null;
   readonly loginPending: boolean;
   readonly error?: string;
 }
+export interface CodexUsageWindow {
+  readonly minutes: number;
+  readonly remaining: number;
+  readonly resetsAtMs: number | null;
+}
+export type CodexUsage =
+  | { state: 'ready'; windows: CodexUsageWindow[]; updatedAtMs: number }
+  | { state: 'unavailable' | 'failed' | 'changed' };
 export interface CodexReasoningEffort {
   readonly reasoningEffort: string;
   readonly description: string;

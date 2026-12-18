@@ -1,6 +1,19 @@
 // EN dictionary (field fragmentation, key = Chinese original text). Data files are exempt from the upper limit of row count.
 // Override: components/settings/* + shortcuts/ShortcutsDialog + media/MediaCleanupDialog.
 export default {
+  'Codex 仅返回了一个额度窗口。': 'Codex reported only one usage window.',
+  '请刷新状态以获取当前账号额度。': 'Refresh status to load usage for the current account.',
+  '正在读取剩余额度…': 'Loading remaining quota…',
+  '额度读取失败': 'Could not load quota',
+  '当前账号或 CLI 暂未提供额度': 'Quota unavailable for this account or CLI',
+  '重试读取额度': 'Retry quota',
+  '剩余额度': 'Remaining quota',
+  '更新于 {time}': 'Updated {time}',
+  '5 小时': '5 hours',
+  '每周': 'Weekly',
+  '{minutes} 分钟': '{minutes} min',
+  '{time} 重置': 'Resets {time}',
+  '未提供重置时间': 'Reset time unavailable',
   '素材导入': 'Media import',
   '并发与存储': 'Concurrency and storage',
   '设置文件和目录导入的并发与存储方式。': 'Choose concurrency and storage for imported files and folders.',

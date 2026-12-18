@@ -1,3 +1,5 @@
+import { childEnvironment, CODEX_CONFIG_ARGS } from './process-config.ts';
+export { CODEX_DISABLED_FEATURES } from './process-config.ts';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -17,50 +19,6 @@ const MAX_PROTOCOL_LINE_BYTES = 8 * 1024 * 1024;
 const CODEX_HOME = join(defaultRootDir(), 'codex');
 /** System Codex home that OpenChatCut's isolated CODEX_HOME inherits credentials from. */
 const SYSTEM_CODEX_HOME = join(homedir(), '.codex');
-export const CODEX_DISABLED_FEATURES = [
-  'apps',
-  'auth_elicitation',
-  'browser_use',
-  'browser_use_external',
-  'browser_use_full_cdp_access',
-  'code_mode',
-  'computer_use',
-  'enable_mcp_apps',
-  'hooks',
-  'image_generation',
-  'in_app_browser',
-  'memories',
-  'multi_agent',
-  'plugin_sharing',
-  'plugins',
-  'remote_plugin',
-  'shell_snapshot',
-  'shell_tool',
-  'skill_mcp_dependency_install',
-  'tool_call_mcp_elicitation',
-  'tool_suggest',
-  'unified_exec',
-  'workspace_dependencies',
-] as const;
-const CODEX_CONFIG_ARGS: readonly string[] = [
-  ...CODEX_DISABLED_FEATURES.flatMap((feature) => ['-c', `features.${feature}=false`]),
-  '-c', 'features.code_mode_host=true',
-  '-c', 'tools.view_image=false',
-  '-c', 'web_search=disabled',
-];
-const CHILD_ENV_NAMES = [
-  'PATH', 'Path', 'PATHEXT',
-  'HOME', 'USER', 'LOGNAME', 'USERPROFILE', 'USERNAME',
-  'APPDATA', 'LOCALAPPDATA', 'PROGRAMDATA',
-  'SystemRoot', 'WINDIR', 'COMSPEC', 'ComSpec',
-  'TMPDIR', 'TMP', 'TEMP',
-  'LANG', 'LC_ALL', 'LC_CTYPE', 'TZ',
-  'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY',
-  'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy',
-  'SSL_CERT_FILE', 'SSL_CERT_DIR', 'NODE_EXTRA_CA_CERTS', 'NODE_USE_ENV_PROXY',
-  'CODEX_CA_CERTIFICATE', 'NO_COLOR', 'FORCE_COLOR',
-] as const;
-
 
 export interface CodexNotification {
   readonly method: string;
@@ -128,15 +86,6 @@ function record(value: unknown): Record<string, unknown> | null {
     : null;
 }
 
-function childEnvironment(): NodeJS.ProcessEnv {
-  const environment: NodeJS.ProcessEnv = { CODEX_HOME };
-  for (const name of CHILD_ENV_NAMES) {
-    const value = process.env[name];
-    if (value !== undefined) environment[name] = value;
-  }
-  return environment;
-}
-
 function safeTimeout(value: number | undefined): number {
   if (!Number.isFinite(value)) return 15_000;
   return Math.max(250, Math.min(MAX_REQUEST_TIMEOUT_MS, Math.floor(value!)));
@@ -153,6 +102,11 @@ export class CodexAppServerClient {
   private readonly serverRequests = new Set<ServerRequestHandler>();
   private readonly exits = new Set<ExitHandler>();
   private readonly loginIds = new Set<string>();
+  private session = randomUUID();
+
+  get usageSession(): string {
+    return this.session;
+  }
   private readonly completedLoginIds = new Set<string>();
 
   readonly executablePath: string;
@@ -200,7 +154,7 @@ export class CodexAppServerClient {
       const command = codexCommand(this.executablePath, [
         ...this.argsPrefix, ...CODEX_CONFIG_ARGS, 'debug', 'models',
       ]);
-      return await catalogSupportsToolSearch(command, model, this.runtimeCwd, childEnvironment(), signal);
+      return await catalogSupportsToolSearch(command, model, this.runtimeCwd, childEnvironment(CODEX_HOME), signal);
     } catch {
       // A missing/older catalog, timeout or unsupported RPC keeps flat registration.
       return false;
@@ -229,6 +183,7 @@ export class CodexAppServerClient {
 
   async logout(): Promise<void> {
     await this.request('account/logout', {}, { timeoutMs: 10_000 });
+    this.session = randomUUID();
     this.loginIds.clear();
     this.completedLoginIds.clear();
   }
@@ -241,7 +196,8 @@ export class CodexAppServerClient {
   // Only an explicit settings action may replace an existing isolated login.
   // Keep the busy check, file replacement and restart in one event-loop turn.
   refreshSystemLogin(): void {
-    if (this.loginPending || this.startPromise || this.pending.size) {
+    if (this.loginPending || this.startPromise ||
+        [...this.pending.values()].some(rpc => rpc.method !== 'account/rateLimits/read')) {
       throw new Error('Codex is busy');
     }
     const readAuth = (home: string) => {
@@ -330,7 +286,7 @@ export class CodexAppServerClient {
     const command = codexCommand(this.executablePath, [...this.argsPrefix, ...CODEX_CONFIG_ARGS, 'app-server', '--listen', 'stdio://']);
     const child = spawn(command.executable, command.args, {
       cwd: runtimeCwd,
-      env: childEnvironment(),
+      env: childEnvironment(CODEX_HOME),
       shell: false,
       windowsVerbatimArguments: command.windowsVerbatimArguments,
       windowsHide: true,
@@ -402,6 +358,7 @@ export class CodexAppServerClient {
   }
 
   private handleNotification(method: string, params: Record<string, unknown>): void {
+    if (method === 'account/updated' || method === 'account/login/completed') this.session = randomUUID();
     if (method === 'account/login/completed') {
       if (typeof params.loginId === 'string') {
         this.loginIds.delete(params.loginId);
@@ -513,6 +470,7 @@ export class CodexAppServerClient {
 
   private resetProcess(child: ChildProcessWithoutNullStreams, error: Error): void {
     if (this.child !== child) return;
+    this.session = randomUUID();
     this.child = null;
     this.initialized = false;
     this.loginIds.clear();

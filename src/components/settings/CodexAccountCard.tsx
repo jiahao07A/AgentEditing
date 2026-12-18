@@ -34,6 +34,8 @@ export function CodexAccountCard({ controller }: {
   return (
     <section style={card} aria-live="polite">
       <StatusSummary state={state} controller={controller} />
+      {state === 'signed-in' && !controller.loading && !controller.logoutBusy && !controller.error &&
+        <UsageSummary controller={controller} />}
       {state === 'pending' && <LoginDetails login={controller.login} />}
       <ActionRow state={state} controller={controller}
         onLoadModels={() => { void controller.discoverModels(); }} />
@@ -42,6 +44,54 @@ export function CodexAccountCard({ controller }: {
       )}
       {state === 'signed-in' && controller.modelError && <div role="alert" style={errorText}>{controller.modelError}</div>}
     </section>
+  );
+}
+
+function UsageSummary({ controller }: { controller: CodexSettingsController }) {
+  const t = useT();
+  const usage = controller.usage;
+  if (!controller.status?.usageSession || usage?.state === 'changed') {
+    return <div style={summaryDetail}>{t('请刷新状态以获取当前账号额度。')}</div>;
+  }
+  if (!usage) return <div style={summaryDetail}>{t('正在读取剩余额度…')}</div>;
+  if (usage.state !== 'ready') return (
+    <div style={{ ...summaryDetail, display: 'flex', gap: 10, alignItems: 'center' }}>
+      {usage.state === 'failed' ? t('额度读取失败') : t('当前账号或 CLI 暂未提供额度')}
+      <button type="button" onClick={controller.retryUsage} style={{ ...versionTag, cursor: 'pointer' }}>
+        {t('重试读取额度')}
+      </button>
+    </div>
+  );
+  const local = (time: number) => new Date(time).toLocaleString(undefined, {
+    month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
+  });
+  return (
+    <div style={{ display: 'grid', gap: 7, borderTop: `1px solid ${theme.border}`, paddingTop: 8 }}>
+      <div style={{ ...summaryDetail, display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap' }}>
+        <strong style={{ color: theme.text }}>{t('剩余额度')}</strong>
+        <span>{t('更新于 {time}', { time: local(usage.updatedAtMs) })}</span>
+      </div>
+      {usage.windows.map(({ minutes, remaining, resetsAtMs }) => {
+        const label = minutes === 300 ? t('5 小时') : minutes === 10080 ? t('每周')
+          : t('{minutes} 分钟', { minutes });
+        const color = remaining <= 10 ? theme.danger : remaining <= 25 ? theme.gold : theme.success;
+        return (
+          <div key={minutes} style={{ display: 'grid', gridTemplateColumns: 'minmax(64px, auto) 1fr 44px',
+            alignItems: 'center', gap: '2px 8px', fontSize: 11, color: theme.text }}>
+            <span>{label}</span>
+            <div role="meter" aria-label={label} aria-valuenow={remaining} aria-valuemin={0} aria-valuemax={100}
+              style={{ background: theme.border, borderRadius: 4, height: 5, overflow: 'hidden' }}>
+              <div style={{ height: '100%', width: `${remaining}%`, background: color }} />
+            </div>
+            <strong style={{ textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{remaining}%</strong>
+            <span style={{ ...summaryDetail, gridColumn: '2 / -1' }}>
+              {resetsAtMs ? t('{time} 重置', { time: local(resetsAtMs) }) : t('未提供重置时间')}
+            </span>
+          </div>
+        );
+      })}
+      {usage.windows.length === 1 && <span style={summaryDetail}>{t('Codex 仅返回了一个额度窗口。')}</span>}
+    </div>
   );
 }
 

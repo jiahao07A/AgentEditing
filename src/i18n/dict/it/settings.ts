@@ -1,6 +1,8 @@
+import { itCodexUsage } from './codexUsage';
 import { itSettingsStorage } from './settingsStorage';
 
 const overrides: Record<string, string> = {
+  ...itCodexUsage,
   '目录读取并发': 'Letture simultanee delle cartelle',
   '仅影响扫描文件信息，不增加同时转码的视频数。机械硬盘或网络目录卡顿时请降低此值。': 'Influisce solo sulla scansione dei file, senza aumentare le transcodifiche simultanee. Riduci il valore se il disco meccanico o la cartella di rete rallenta.',
   '视频占用总名额。相同大小的文件依次处理。高并发会增加内存和转码负载，可在导入时临时调低。': 'I video rientrano nel limite totale. I file della stessa dimensione vengono elaborati in sequenza. Riduci le operazioni simultanee durante l’importazione per alleggerire il carico sulla memoria e sulla transcodifica.',

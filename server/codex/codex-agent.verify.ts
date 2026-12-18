@@ -100,6 +100,7 @@ function connectorRequest() {
   });
 }
 
+let notifyOnRead = false;
 lines.on('line', (line) => {
   const message = JSON.parse(line);
   if (message.method === 'initialize') {
@@ -108,7 +109,20 @@ lines.on('line', (line) => {
     return;
   }
   if (message.method === 'initialized') return;
+  if (message.method === 'test/switchDuringRead') {
+    notifyOnRead = true;
+    send({ id: message.id, result: {} });
+    return;
+  }
+  if (message.method === 'account/rateLimits/read') return; // Hold the old session's quota request.
   if (message.method === 'account/read') {
+    if (notifyOnRead) {
+      notifyOnRead = false;
+      const stale = { type: 'chatgpt', email: 'stale@example.com', planType: 'pro' };
+      process.stdout.write(JSON.stringify({ id: message.id, result: { account: stale } }) + '\n'
+        + JSON.stringify({ method: 'account/updated', params: {} }) + '\n');
+      return;
+    }
     const reply = () => send({ id: message.id, result: { account: { type: 'chatgpt', email, planType: 'pro' } } });
     if (email === 'second@example.com') setTimeout(reply, 8500);
     else reply();
@@ -261,11 +275,23 @@ try {
     account: { type: 'chatgpt', email: 'test@example.com', planType: 'pro' },
   });
 
+  const beforeNotification = client.usageSession;
+  await client.request('test/switchDuringRead', {});
+  const refreshed = await readCodexAccount(client);
+  assert.notEqual(refreshed.usageSession, beforeNotification);
+  assert.equal(refreshed.usageSession, client.usageSession);
+  assert.equal(refreshed.account?.email, 'test@example.com');
   await switchTo('second@example.com');
   assert.deepEqual(await client.request('account/read', { refreshToken: false }), account);
+  const { readCodexUsage } = await import('./usage.ts');
+  const previousSession = client.usageSession;
+  const staleUsage = readCodexUsage(client, previousSession);
+  await delay(20);
   client.refreshSystemLogin();
+  assert.notEqual(client.usageSession, previousSession);
+  assert.equal((await staleUsage).state, 'changed');
   // Cold account reads can queue behind Codex's own model catalog refresh.
-  assert.deepEqual(await readCodexAccount(client), {
+  assert.deepEqual((await readCodexAccount(client)).account, {
     type: 'chatgpt', email: 'second@example.com', planType: 'pro',
   });
 

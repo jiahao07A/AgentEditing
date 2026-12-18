@@ -1,7 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Plugin } from 'vite';
 import type {
-  CodexAccountSummary,
   CodexAgentModel,
   CodexAgentModelsResponse,
   CodexAgentStatus,
@@ -24,13 +23,14 @@ import {
   type CodexInstallation,
 } from '../codex/installation.ts';
 import { codexTurnManager } from '../codex/turn-manager.ts';
+export { readCodexAccount } from '../codex/usage.ts';
+import { readCodexAccount, readCodexUsage } from '../codex/usage.ts';
 
 const JSON_BODY_LIMIT = 4 * 1024 * 1024;
 const TOOL_RESULT_BODY_LIMIT = 32 * 1024 * 1024;
 // On a cold login Codex may refresh its catalog before answering account/read.
 // A slow read must not tear down the shared process or cancel unrelated turns.
 const MODEL_LIST_TIMEOUT_MS = 20_000;
-const ACCOUNT_READ_TIMEOUT_MS = 30_000;
 const OFFICIAL_LOGIN_HOSTS = ['openai.com', 'chatgpt.com'] as const;
 
 class HttpError extends Error {
@@ -131,26 +131,6 @@ async function requireClient(): Promise<{ installation: CodexInstallation; clien
   return { installation, client: activeClient };
 }
 
-function accountSummary(value: unknown): CodexAccountSummary | null {
-  const account = object(value);
-  if (account?.type === 'apiKey') return { type: 'apiKey', email: null, planType: null };
-  if (account?.type !== 'chatgpt') return null;
-  return {
-    type: 'chatgpt',
-    email: typeof account.email === 'string' ? account.email : null,
-    planType: typeof account.planType === 'string' ? account.planType : null,
-  };
-}
-
-export async function readCodexAccount(client: CodexAppServerClient): Promise<CodexAccountSummary | null> {
-  const response = object(await client.request(
-    'account/read',
-    { refreshToken: false },
-    { timeoutMs: ACCOUNT_READ_TIMEOUT_MS },
-  ));
-  return accountSummary(response?.account);
-}
-
 async function codexStatus(syncLogin = false): Promise<CodexAgentStatus> {
   const installation = await inspectCodexInstallation();
   if (!installation.installed) {
@@ -181,11 +161,15 @@ async function codexStatus(syncLogin = false): Promise<CodexAgentStatus> {
         throw new HttpError(409, '无法同步 Codex 登录，请确认账号切换完成后重试。');
       }
     }
-    const account = await readCodexAccount(client);
+    const { account, usageSession } = await readCodexAccount(client);
+    if (client !== activeClient || usageSession !== client.usageSession) {
+      throw new HttpError(409, 'Codex 账号已变化，请重新刷新状态。');
+    }
     return {
       installed: true,
       version: installation.version,
       account,
+      usageSession: account?.type === 'chatgpt' ? usageSession : undefined,
       loginPending: client.loginPending,
     };
   } catch (error) {
@@ -427,6 +411,10 @@ function routePath(req: IncomingMessage): string {
 async function handleCodexRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
   const path = routePath(req);
   if (path === '/status' && req.method === 'GET') return sendJson(res, 200, await codexStatus());
+  if (path === '/usage' && req.method === 'POST') {
+    const body = await readJson(req);
+    return sendJson(res, 200, await readCodexUsage(activeClient, shortString(body.session, 'session', 64)));
+  }
   if (path === '/status' && req.method === 'POST') {
     await readJson(req);
     return sendJson(res, 200, await codexStatus(true));
@@ -453,7 +441,7 @@ async function handleCodexRequest(req: IncomingMessage, res: ServerResponse): Pr
     if (outcome === 'unknown-call') throw new HttpError(404, 'unknown or completed callId');
     return sendJson(res, 200, { ok: true });
   }
-  const known = ['/status', '/models', '/login/start', '/login/cancel', '/logout', '/turn', '/tool-result'];
+  const known = ['/status', '/usage', '/models', '/login/start', '/login/cancel', '/logout', '/turn', '/tool-result'];
   if (known.includes(path)) throw new HttpError(405, 'method not allowed');
   throw new HttpError(404, 'not found');
 }
