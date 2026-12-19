@@ -241,7 +241,7 @@ const api: OpenChatCutDesktopApi = {
     },
     semantic: async (request) => {
       const value: unknown = await ipcRenderer.invoke(DESKTOP_INFERENCE_CHANNELS.semantic, request);
-      if (!isDesktopSemanticResponse(value)) throw new Error('invalid desktop semantic response');
+      if (!isDesktopSemanticResponse(value, request.contractId)) throw new Error('invalid desktop semantic response');
       return value;
     },
     clap: async (request) => {

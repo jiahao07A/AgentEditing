@@ -44,6 +44,19 @@ export const DEFAULT_SAMPLING_CONFIG: SemanticSamplingConfig = {
 
 export const SAMPLING_CONFIG_KEY = 'cc.semanticSamplingConfig';
 
+export const samplingPresets = {
+  quick: { enhanced: true, intervalSeconds: 15, maxFallbackFrames: 12, maxSceneFrames: 96 },
+  balanced: { enhanced: true, intervalSeconds: 3, maxFallbackFrames: 96, maxSceneFrames: 96 },
+  fine: { enhanced: true, intervalSeconds: 1, maxFallbackFrames: 240, maxSceneFrames: 240 },
+};
+
+export function uniformFrameCount(seconds: number, config: SemanticSamplingConfig) {
+  if (!Number.isFinite(seconds) || seconds <= 0.25) return 1;
+  const intervals = Math.ceil(seconds / config.intervalSeconds);
+  return Math.min(config.maxFallbackFrames, config.enhanced
+    ? Math.max(seconds >= 1 ? 3 : 1, intervals + 1) : intervals);
+}
+
 const INTERVAL_MIN = 1;
 const INTERVAL_MAX = 300;
 const FRAMES_MIN = 1;
@@ -100,27 +113,58 @@ export function normalizeSamplingConfig(value: unknown): SemanticSamplingConfig 
   };
 }
 
-export function readSamplingConfig(): SemanticSamplingConfig {
+export function readSamplingConfig(large = false): SemanticSamplingConfig {
   try {
     if (typeof localStorage === 'undefined') return DEFAULT_SAMPLING_CONFIG;
     const raw = localStorage.getItem(SAMPLING_CONFIG_KEY);
     if (!raw) return DEFAULT_SAMPLING_CONFIG;
-    return normalizeSamplingConfig(JSON.parse(raw));
+    const saved = JSON.parse(raw);
+    const config = normalizeSamplingConfig(saved);
+    return large ? { ...config, minimumScore: finiteRatio(saved?.largeMinimumScore, 0) } : config;
   } catch {
     return DEFAULT_SAMPLING_CONFIG;
   }
 }
 
-export function writeSamplingConfig(config: SemanticSamplingConfig): void {
+export function writeSamplingConfig(config: SemanticSamplingConfig, large = false): void {
   try {
     if (typeof localStorage === 'undefined') return;
-    localStorage.setItem(SAMPLING_CONFIG_KEY, JSON.stringify(normalizeSamplingConfig(config)));
+    const current = readSamplingConfig(!large);
+    const next = normalizeSamplingConfig(config);
+    localStorage.setItem(SAMPLING_CONFIG_KEY, JSON.stringify({
+      ...next, minimumScore: large ? current.minimumScore : next.minimumScore,
+      largeMinimumScore: large ? next.minimumScore : current.minimumScore,
+    }));
   } catch {
     // Best-effort: in-memory defaults stay active for this session.
   }
 }
 
+// Undefined means legacy data only. Null means conflicting explicit policies.
+export function slotPolicy(records: readonly { samplingKey?: string }[]): string | null | undefined {
+  let policy: string | undefined;
+  for (const row of records) {
+    const key = row.samplingKey?.split(':uniform:')[0];
+    if (!key) continue;
+    if (policy && policy !== key) return null;
+    policy = key;
+  }
+  return policy;
+}
+
 export function samplingKey(c = readSamplingConfig()) {
   return [c.enhanced ? 'dense1' : 'fast', c.intervalSeconds, c.maxFallbackFrames,
     c.maxSceneFrames, c.longVideoSeconds].join(':');
+}
+
+// Supplementing a slot preserves its sampling policy. Search controls and
+// concurrency still come from current preferences. Only a rebuild changes density.
+export function slotSamplingConfig(key?: string, current = readSamplingConfig()) {
+  const policy = key?.split(':uniform:')[0];
+  if (!policy) return current;
+  const [mode, intervalSeconds, maxFallbackFrames, maxSceneFrames, longVideoSeconds] = policy.split(':');
+  const config = normalizeSamplingConfig({
+    ...current, enhanced: mode === 'dense1', intervalSeconds, maxFallbackFrames, maxSceneFrames, longVideoSeconds,
+  });
+  return samplingKey(config) === policy ? config : current;
 }

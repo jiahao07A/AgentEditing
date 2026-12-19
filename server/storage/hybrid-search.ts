@@ -3,6 +3,7 @@
 // standard constant). Both lanes run server-side in one call; the browser
 // provides the query text embedding (the local model lives in the renderer).
 import { searchContent } from './fulltext-search.ts';
+import { scopeContract, projectOfScope, validSemanticScope } from '../../shared/vector-inference-contract.ts';
 import { searchSemanticVectors } from './semantic-vectors.ts';
 import { sqliteStoreReady } from './sqlite-store.ts';
 
@@ -39,6 +40,7 @@ function rrfFuse(
 
 export interface HybridSearchOptions {
   projectId?: string;
+  visualScope?: string;
   limit?: number;
 }
 
@@ -68,8 +70,10 @@ export function hybridSearch(
     })));
   }
 
-  if (options.projectId && queryVector && queryVector.length === 512) {
-    const visualHits = searchSemanticVectors(options.projectId, queryVector, 50);
+  const scope = options.visualScope ?? options.projectId;
+  if (validSemanticScope(scope) && projectOfScope(scope) === options.projectId
+    && queryVector && queryVector.length === scopeContract(scope).embeddingDimension) {
+    const visualHits = searchSemanticVectors(scope, queryVector, 50);
     if (visualHits.length > 0) {
       lanes.push(visualHits.map((hit) => ({
         id: `visual:${hit.assetId}:${hit.sampleTime}`,

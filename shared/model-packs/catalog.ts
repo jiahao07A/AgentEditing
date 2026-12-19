@@ -1,4 +1,5 @@
-export type ModelPackId = 'rhythm-lite' | 'music-semantics-lite' | 'visual-semantics-lite';
+import { SEMANTIC_LARGE_CANDIDATE } from '../vector-inference-contract.ts';
+export type ModelPackId = 'rhythm-lite' | 'music-semantics-lite' | 'visual-semantics-lite' | 'visual-semantics-large';
 
 export type ModelPackCapability =
   | '节拍定位'
@@ -23,7 +24,7 @@ export interface ModelPackDefinition {
   readonly description: string;
   readonly modelId: string;
   readonly revision: string;
-  readonly license: 'MIT' | 'Apache-2.0';
+  readonly license: 'MIT' | 'Apache-2.0' | 'Unspecified';
   readonly sizeBytes: number;
   readonly recommendedMemoryBytes: number;
   readonly capabilities: readonly ModelPackCapability[];
@@ -156,6 +157,24 @@ export const MODEL_PACKS = [
       },
     ],
   },
+  {
+    id: 'visual-semantics-large',
+    label: 'Chinese-CLIP Large 336 Q4',
+    description: '桌面端实验模型，需单独建立索引。',
+    modelId: SEMANTIC_LARGE_CANDIDATE.modelId,
+    revision: SEMANTIC_LARGE_CANDIDATE.revision,
+    license: 'Unspecified',
+    sizeBytes: 316981579,
+    recommendedMemoryBytes: 16 * GIB,
+    capabilities: ['画面语义向量', '中文画面检索', '重复镜头检测'],
+    files: [
+      { path: 'onnx/model_q4.onnx', sizeBytes: 316539577, sha256: '1ccff68cd80ae802f50747f8e7a779bb3fb048e36d0b53090fe0c50e9dd2e5d5' },
+      { path: 'config.json', sizeBytes: 1017, sha256: '7a2f82244849d4160d62abb2fb2782f76067cee11a36a2e36552fab710cd1aff' },
+      { path: 'preprocessor_config.json', sizeBytes: 546, sha256: '9e70eac8910a815e4972b7153f5fafb9455dc6fcbc93c8e0f3a5eca778c72628' },
+      { path: 'tokenizer.json', sizeBytes: 439124, sha256: '7dfbf1966ebf99d471c3796e9b457329d2b2182b817e144f1e904b957745c839' },
+      { path: 'tokenizer_config.json', sizeBytes: 1315, sha256: '38fbc894183595cc1168e36150251b2fb658197b3a49f6908cce88ae22acd52a' },
+    ],
+  },
 ] as const satisfies readonly ModelPackDefinition[];
 
 export function modelPackDefinition(id: string): ModelPackDefinition | undefined {
@@ -167,6 +186,7 @@ const MUSIC_PACK_PAGE = { zh: '节拍与音乐分析', en: 'Beat and music analy
 const PACK_SETTINGS_PAGES = new Map<string, { readonly zh: string; readonly en: string }>([
   ['rhythm-lite', MUSIC_PACK_PAGE],
   ['music-semantics-lite', MUSIC_PACK_PAGE],
+  ['visual-semantics-large', { zh: '画面语义搜索', en: 'Visual semantic search' }],
   ['visual-semantics-lite', { zh: '画面语义搜索', en: 'Visual semantic search' }],
 ]);
 

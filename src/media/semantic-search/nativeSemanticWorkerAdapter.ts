@@ -6,7 +6,7 @@ import {
   type DesktopSemanticRequest,
   type DesktopSemanticResponse,
 } from '../../../shared/desktop-inference';
-import { SEMANTIC_INFERENCE_CONTRACT } from '../../../shared/vector-inference-contract';
+import { SEMANTIC_INFERENCE_CONTRACT, type SemanticContractId } from '../../../shared/vector-inference-contract';
 import { desktopNativeInferenceEnabled } from '../../transcript/desktop-inference-preference';
 import type {
   SemanticDevice, WorkerRequest, WorkerResponse, WorkerResult,
@@ -42,8 +42,8 @@ function desktopSemanticApi(): DesktopSemanticApi | null {
   return inference as DesktopSemanticApi;
 }
 
-function toDesktopRequest(request: WorkerRequest, requestId: string): DesktopSemanticRequest {
-  const common = { requestId, contractId: SEMANTIC_INFERENCE_CONTRACT.id } as const;
+function toDesktopRequest(request: WorkerRequest, requestId: string, contractId: SemanticContractId): DesktopSemanticRequest {
+  const common = { requestId, contractId } as const;
   if (request.type === 'load') return { ...common, action: 'load' };
   if (request.type === 'embed-text') return { ...common, action: 'embed-text', text: request.text };
   if (request.type === 'embed-image') {
@@ -110,7 +110,7 @@ export async function warmUpDesktopNativeSemantic(): Promise<boolean> {
     markNativeSemanticReady();
     return true;
   } catch {
-    nativeSemanticAvailable = false;
+    // A warm-up can race an explicit switch. Allow the next user request to retry.
     return false;
   }
 }
@@ -131,7 +131,10 @@ class NativeSemanticWorkerAdapter {
 
   private mode: AdapterMode = 'native';
 
-  constructor(api: DesktopSemanticApi) {
+  backend?: string;
+  private readonly contractId: SemanticContractId;
+  constructor(api: DesktopSemanticApi, contractId: SemanticContractId) {
+    this.contractId = contractId;
     this.api = api;
     this.unsubscribeProgress = api.subscribeProgress((progress) => this.handleProgress(progress));
   }
@@ -171,7 +174,7 @@ class NativeSemanticWorkerAdapter {
     const requestId = `semantic_${Date.now().toString(36)}_${nativeRequestSequence.toString(36)}_${pending.request.id}`;
     this.nativePending.set(requestId, pending);
     try {
-      void this.api.semantic(toDesktopRequest(pending.request, requestId))
+      void this.api.semantic(toDesktopRequest(pending.request, requestId, this.contractId))
         .then(
           (response) => this.handleNativeResponse(requestId, response),
           (reason) => this.failNative(reason),
@@ -197,14 +200,17 @@ class NativeSemanticWorkerAdapter {
     if (this.mode !== 'native') return;
     const pending = this.nativePending.get(requestId);
     if (!pending) return;
-    if (!isDesktopSemanticResponse(response)
+    if (!isDesktopSemanticResponse(response, this.contractId)
       || response.requestId !== requestId
       || !this.responseMatches(pending.request, response)) {
       this.failNative(new Error('Desktop semantic API returned an invalid response'));
       return;
     }
     this.nativePending.delete(requestId);
-    if (pending.request.type === 'load') markNativeSemanticReady();
+    if (pending.request.type !== 'find-duplicates') this.backend = response.backend;
+    if (pending.request.type === 'load') {
+      if (this.contractId === SEMANTIC_INFERENCE_CONTRACT.id) markNativeSemanticReady();
+    }
     this.emit({ id: pending.request.id, type: 'result', result: toWorkerResult(response) });
   }
 
@@ -215,6 +221,7 @@ class NativeSemanticWorkerAdapter {
   }
 
   private disableNative(pending: PendingAdapterRequest): void {
+    if (this.contractId !== SEMANTIC_INFERENCE_CONTRACT.id) return this.failBrowser(new Error('Desktop native inference disabled'));
     const replay = [...this.nativePending.values(), pending];
     const requestIds = [...this.nativePending.keys()];
     this.nativePending.clear();
@@ -225,6 +232,8 @@ class NativeSemanticWorkerAdapter {
 
   private failNative(_reason: unknown): void {
     if (this.mode !== 'native') return;
+    if (this.contractId !== SEMANTIC_INFERENCE_CONTRACT.id) return this.failBrowser(_reason);
+    if (String(_reason).includes('Semantic model busy')) return this.failBrowser(_reason);
     nativeSemanticAvailable = false;
     const replay = [...this.nativePending.values()];
     const requestIds = [...this.nativePending.keys()];
@@ -235,6 +244,7 @@ class NativeSemanticWorkerAdapter {
   }
 
   private startBrowserFallback(replay: PendingAdapterRequest[]): void {
+    this.backend = this.lastDevice ?? undefined;
     const requiresModel = replay.some(({ request }) => request.type !== 'find-duplicates');
     if (!requiresModel) {
       this.activateBrowser(replay);
@@ -251,6 +261,7 @@ class NativeSemanticWorkerAdapter {
 
   private launchBootstrap(device: SemanticDevice): void {
     this.mode = 'starting-browser';
+    this.backend = device;
     this.bootstrapDevice = device;
     this.bootstrapId = Number.MAX_SAFE_INTEGER;
     this.browserWorker?.terminate();
@@ -355,12 +366,12 @@ class NativeSemanticWorkerAdapter {
   }
 }
 
-export function createNativeSemanticWorkerAdapter(): Worker | null {
-  if (!nativeSemanticAvailable || !desktopNativeInferenceEnabled()) return null;
+export function createNativeSemanticWorkerAdapter(id: SemanticContractId = SEMANTIC_INFERENCE_CONTRACT.id): Worker | null {
+  if ((!nativeSemanticAvailable && id === SEMANTIC_INFERENCE_CONTRACT.id) || !desktopNativeInferenceEnabled()) return null;
   const api = desktopSemanticApi();
   if (!api) return null;
   try {
-    return new NativeSemanticWorkerAdapter(api) as unknown as Worker;
+    return new NativeSemanticWorkerAdapter(api, id) as unknown as Worker;
   } catch {
     nativeSemanticAvailable = false;
     return null;

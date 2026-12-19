@@ -1,5 +1,6 @@
 /// <reference lib="webworker" />
 import { AutoProcessor, AutoTokenizer, ChineseCLIPModel, RawImage, env } from '@huggingface/transformers';
+import { SEMANTIC_INFERENCE_CONTRACT } from '../../../shared/vector-inference-contract';
 import { findDuplicateAssetsPacked, normalizeVector } from './vectorSearch';
 import {
   MAX_SEMANTIC_QUERY_LENGTH, SEMANTIC_MODEL_ID, SEMANTIC_MODEL_REVISION,
@@ -11,7 +12,7 @@ type Processor = Awaited<ReturnType<typeof AutoProcessor.from_pretrained>>;
 type Tokenizer = Awaited<ReturnType<typeof AutoTokenizer.from_pretrained>>;
 type ModelInputs = Record<string, unknown>;
 type ProgressInfo = { progress?: number; file?: string };
-const MODEL_INPUT_EDGE = 224;
+const MODEL_INPUT_EDGE = SEMANTIC_INFERENCE_CONTRACT.inputEdge;
 const RGBA_CHANNELS = 4;
 
 let model: Model | null = null;
@@ -60,7 +61,7 @@ async function loadModel(request: Extract<WorkerRequest, { type: 'load' }>): Pro
     ChineseCLIPModel.from_pretrained(SEMANTIC_MODEL_ID, {
       revision: SEMANTIC_MODEL_REVISION,
       device: request.device,
-      dtype: 'q4',
+      dtype: SEMANTIC_INFERENCE_CONTRACT.dtype,
       progress_callback: progress,
     }),
   ]).then(([nextTokenizer, nextProcessor, nextModel]) => {

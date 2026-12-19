@@ -1,108 +1,122 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useT } from '../../i18n/locale';
 import { theme } from '../../theme';
 import {
-  fetchModelPackCatalog,
-  fetchModelPackTask,
-  installModelPack,
+  cancelModelPackInstall, deleteModelPack, fetchModelPackCatalog, installModelPack,
 } from '../../../shared/model-packs/client';
-import type { ModelPackStatus, ModelPackTask } from '../../../shared/model-packs/catalog';
+import type { ModelPackCatalogEntry } from '../../../shared/model-packs/catalog';
+import { useActiveSemanticScope, useCurrentSemanticProject,
+  forgetLargeSelections, invalidateSemanticSession, otherSlot, resetSlot, selectedIndex } from '../../media/semantic-search/semanticSelection';
+import { clearSemanticVectors } from '../../media/semantic-search/vectorStore';
+import { prepareSemanticModel } from '../../media/semantic-search/prepareSemanticModel';
+import { readSamplingConfig, uniformFrameCount } from '../../media/semantic-search/samplingConfig';
+import { isSemanticMedia } from '../../media/semantic-search/mediaFrames';
 
-const SEMANTIC_PACK_ID = 'visual-semantics-lite' as const;
-const PACK_POLL_MS = 1500;
-
-/**
- * 画面语义搜索模型包管理（设置 → 本地模型 → 画面语义搜索）。
- * 只负责模型包的探测 / 下载 / 状态；索引与搜索在媒体池面板内完成。
- */
 export function SemanticModelPackPane() {
   const t = useT();
-  const [status, setStatus] = useState<ModelPackStatus | 'checking' | 'skipped'>('checking');
-  const [progress, setProgress] = useState(0);
-  const [error, setError] = useState<string | null>(null);
+  const project = useCurrentSemanticProject();
+  const active = useActiveSemanticScope(project?.id ?? '');
+  const config = readSamplingConfig();
+  const estimate = project?.assets.filter(isSemanticMedia).reduce((sum, asset) => sum +
+    (asset.kind === 'video' ? uniformFrameCount(asset.durationInFrames / project.fps, config) : 1), 0);
+  const [packs, setPacks] = useState<readonly ModelPackCatalogEntry[]>([]);
+  const [revision, reload] = useState(0);
+  const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-
-  const probe = useCallback(async () => {
-    try {
-      const packs = await fetchModelPackCatalog();
-      const pack = packs.find((entry) => entry.id === SEMANTIC_PACK_ID);
-      setStatus(pack?.status ?? 'skipped');
-    } catch {
-      setStatus('skipped');
-    }
-  }, []);
-
+  const [progress, setProgress] = useState('');
+  const operation = useRef<AbortController | null>(null);
+  useEffect(() => () => operation.current?.abort(), [project?.id]);
   useEffect(() => {
-    void probe();
-  }, [probe]);
+    let alive = true;
+    let timer: number | undefined;
+    const poll = async () => {
+      try {
+        const catalog = await fetchModelPackCatalog();
+        if (!alive) return;
+        const visual = catalog.filter(p => p.id.startsWith('visual-semantics-'));
+        setPacks(visual);
+        if (visual.some(p => p.status === 'downloading')) timer = window.setTimeout(poll, 1200);
+      } catch (reason) { if (alive) setError(String(reason)); }
+    };
+    void poll();
+    return () => { alive = false; window.clearTimeout(timer); };
+  }, [revision]);
 
-  const install = useCallback(async () => {
+  async function run(action: (signal: AbortSignal) => Promise<unknown>) {
+    if (operation.current) return;
+    const controller = new AbortController();
+    operation.current = controller;
     setBusy(true);
-    setError(null);
-    try {
-      await installModelPack(SEMANTIC_PACK_ID, {});
-      // Poll until the task leaves the downloading state.
-      const poll = async (): Promise<void> => {
-        const task: ModelPackTask | null = await fetchModelPackTask(SEMANTIC_PACK_ID);
-        if (!task) {
-          await probe();
-          setBusy(false);
-          return;
-        }
-        setProgress(task.bytesTotal > 0 ? (task.bytesDone / task.bytesTotal) * 100 : 0);
-        if (task.status === 'downloading') {
-          window.setTimeout(() => void poll(), PACK_POLL_MS);
-        } else {
-          await probe();
-          setBusy(false);
-        }
-      };
-      await poll();
-    } catch (installError) {
-      setError(installError instanceof Error ? installError.message : String(installError));
+    setError('');
+    try { await action(controller.signal); }
+    catch (reason) { if (!controller.signal.aborted) setError(String(reason)); }
+    finally {
+      operation.current = null;
       setBusy(false);
+      setProgress('');
+      reload(n => n + 1);
     }
-  }, [probe]);
+  }
 
-  const ready = status === 'installed';
-  const absent = status === 'absent' || status === 'error';
-  const downloading = status === 'downloading' || busy;
-
-  return (
-    <section style={sectionStyle} aria-labelledby="semantic-pack-heading">
-      <div>
-        <div id="semantic-pack-heading" style={{ fontSize: 12.5, fontWeight: 650 }}>
-          {t('画面语义搜索模型包')}
-        </div>
-        <div style={{ marginTop: 3, fontSize: 11.5, color: theme.textDim }}>
-          {t('按画面内容搜索素材的本地向量模型（约 178MB）。模型在本机运行，素材不会上传。')}
-        </div>
-      </div>
-      {error && <div role="alert" style={errorStyle}>{t('操作失败：{err}', { err: error })}</div>}
-      {status === 'checking' && <div style={hintStyle}>{t('读取中…')}</div>}
-      {status === 'skipped' && <div style={hintStyle}>{t('未检测到模型包服务。')}</div>}
-      {absent && (
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 8 }}>
-          <button type="button" style={{ ...smallBtn, ...primaryBtn }} disabled={busy} onClick={() => void install()}>
-            {t('下载并启用')}
-          </button>
-        </div>
-      )}
-      {downloading && (
-        <div style={{ marginTop: 8 }}>
-          <progress max={100} value={progress} style={{ width: '100%', height: 5, accentColor: theme.accent }} />
-          <div style={{ marginTop: 4, fontSize: 11, color: theme.textDim }}>
-            {Math.round(progress)}% · {t('下载中…')}
-          </div>
-        </div>
-      )}
-      {ready && (
+  return <section style={sectionStyle}>
+    <strong>{t('画面语义搜索模型包')}</strong>
+    {estimate !== undefined && <div style={hintStyle}>{t('全量重建预计采样帧数（未计镜头切分）')} · {estimate}</div>}
+    <div style={hintStyle}>{t('模型仅在本机运行。首次切换需建立独立索引，完成前沿用原模型。关闭设置会暂停，下次可继续。')}</div>
+    {error && <div role="alert" style={errorStyle}>{error}
+      <button style={smallBtn} onClick={() => { setError(''); reload(n => n + 1); }}>{t('重试')}</button>
+    </div>}
+    {!packs.length && !error && <span>{t('读取中…')}</span>}
+    {packs.map(pack => {
+      const large = pack.id === 'visual-semantics-large';
+      if (large && !window.openChatCutDesktop?.inference) return null;
+      const scope = project && selectedIndex(project.id, large);
+      const selected = scope === active;
+      const downloading = pack.status === 'downloading';
+      const ready = pack.status === 'installed';
+      return <div key={pack.id} style={{ ...sectionStyle, borderTop: '1px solid ' + theme.border }}>
+        <strong>{large ? 'Large 336 Q4 · 768D' : 'Base 224 Q4 · 512D'} {selected && '✓'}</strong>
         <div style={hintStyle}>
-          {t('已安装。打开媒体池 → 语义搜索面板即可索引素材并按画面搜索。')}
+          {t('下载大小')} {(pack.sizeBytes / 1e6).toFixed(1)} MB · {t('已占用')} {(pack.installedBytes / 1e6).toFixed(1)} MB
+          · {t('建议内存')} {pack.recommendedMemoryBytes / 2 ** 30} GiB
+          {large && <div>{t('实验模型，需要桌面原生推理。优先使用 GPU，失败时回退 CPU。权重许可未标明。')}</div>}
         </div>
-      )}
-    </section>
-  );
+        {pack.status === 'error' && <div style={errorStyle}>{pack.error}</div>}
+        {downloading && <progress max={pack.sizeBytes} value={pack.task?.bytesDone ?? 0} />}
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+          {!ready && <button style={{ ...smallBtn, ...primaryBtn }} disabled={busy}
+            onClick={() => void run(() => downloading ? cancelModelPackInstall(pack.id, {}) : installModelPack(pack.id, {}))}>
+            {downloading ? t('取消下载') : t('下载并校验')}
+          </button>}
+          {ready && project && !selected && <button style={{ ...smallBtn, ...primaryBtn }} disabled={busy}
+            onClick={() => void run(signal => prepareSemanticModel(project, large, signal, setProgress))}>
+            {t('准备索引并切换')}
+          </button>}
+          {ready && <button style={smallBtn} disabled={busy} onClick={() => {
+            if (window.confirm(t('卸载此模型？已建索引将保留。'))) void run(async () => {
+              await deleteModelPack(pack.id, {});
+              if (large) forgetLargeSelections();
+              if (selected) invalidateSemanticSession();
+            });
+          }}>{t('卸载模型')}</button>}
+          {scope && <button style={smallBtn} disabled={busy} onClick={() => {
+            if (window.confirm(t('删除此模型在当前工程的索引？模型和原始素材将保留。')))
+              void run(async () => {
+                if (selected) invalidateSemanticSession();
+                for (const slot of [scope, otherSlot(scope)]) {
+                  await clearSemanticVectors(slot);
+                  localStorage.removeItem('cc.semanticRebuild.' + slot);
+                  localStorage.removeItem('cc.semanticLocal.' + slot);
+                  localStorage.removeItem('cc.semanticPolicy.' + slot);
+                  localStorage.removeItem('cc.semanticFence.' + slot);
+                }
+                resetSlot(scope);
+              });
+          }}>{t('删除工程索引')}</button>}
+        </div>
+      </div>;
+    })}
+    {progress && <div role="status">{progress} <button style={smallBtn} onClick={() => operation.current?.abort()}>{t('取消')}</button></div>}
+  </section>;
 }
 
 const sectionStyle: React.CSSProperties = {

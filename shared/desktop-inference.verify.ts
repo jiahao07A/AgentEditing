@@ -14,7 +14,7 @@ import {
 import {
   CLAP_INFERENCE_CONTRACT,
   RHYTHM_INFERENCE_CONTRACT,
-  SEMANTIC_INFERENCE_CONTRACT,
+  SEMANTIC_INFERENCE_CONTRACT, SEMANTIC_LARGE_CANDIDATE,
 } from './vector-inference-contract.ts';
 import {
   preferredNativeInferenceBackend,
@@ -227,6 +227,15 @@ assert.equal(isDesktopInferenceCapabilities({
   hardware: { ...linuxNvidiaHardware, gpus: [{ active: true, vendor: 'bogus' }] },
 }), false);
 
+const largeId = SEMANTIC_LARGE_CANDIDATE.id;
+const largeResponse = {
+  requestId: 'semantic-1234', backend: 'directml',
+  result: { type: 'embedding', vector: Array(768).fill(0) },
+};
+assert.equal(parseDesktopSemanticRequest({ requestId: 'semantic-1234', action: 'load', contractId: largeId }).contractId, largeId);
+assert.equal(isDesktopSemanticResponse(largeResponse, largeId), true);
+assert.equal(isDesktopSemanticResponse(largeResponse), false);
+assert.throws(() => parseDesktopSemanticRequest({ ...duplicateRequest(1), contractId: largeId }));
 const semanticVector = Array(SEMANTIC_INFERENCE_CONTRACT.embeddingDimension).fill(0);
 assert.equal(isDesktopSemanticResponse({
   requestId: 'semantic-1234',

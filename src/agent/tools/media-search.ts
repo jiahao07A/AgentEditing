@@ -1,3 +1,5 @@
+import { LARGE_SCOPE_PREFIX } from '../../../shared/vector-inference-contract';
+import { activeSemanticScope, indexRevision, resolveSemanticScope } from '../../media/semantic-search/semanticSelection';
 import type { AgentContext } from '../context';
 import { SemanticClient } from '../../media/semantic-search/semanticClient';
 import { loadWithFallback } from '../../media/semantic-search/semanticOperations';
@@ -60,7 +62,9 @@ export async function execSearchMedia(args: SearchMediaArgs, ctx: AgentContext):
   let visualWarning: string | undefined;
 
   if (requested.has('visual')) {
-    const scopeId = ctx.getProjectId?.() ?? ctx.getDoc().activeTimelineId;
+    const projectId = ctx.getProjectId?.() ?? doc.activeTimelineId;
+    const scopeId = await resolveSemanticScope(projectId);
+    const revision = indexRevision();
     const records = await readFreshVectors(scopeId, assets.filter(isSemanticMedia), () => {
       visualWarning = 'Only cached visual indexes were available.';
     }).catch(error => {
@@ -68,19 +72,21 @@ export async function execSearchMedia(args: SearchMediaArgs, ctx: AgentContext):
       return [];
     });
     if (records.length) {
-      const client = new SemanticClient();
+      const client = SemanticClient.forScope(scopeId);
       const controller = new AbortController();
       try {
         const preferred = typeof navigator !== 'undefined' && 'gpu' in navigator ? 'webgpu' : 'wasm';
         await loadWithFallback(client, preferred, controller.signal, (device) => client.load(device));
         const vector = await client.embedText(query);
-        visual = visualMediaSearchHits(visualSegments(records, vector, assets, fps, Math.max(0, Number(args.minSeconds) || 0), limit), assets);
+        visual = visualMediaSearchHits(visualSegments(records, vector, assets, fps, Math.max(0, Number(args.minSeconds) || 0), limit,
+          readSamplingConfig(scopeId.startsWith(LARGE_SCOPE_PREFIX))), assets);
       } catch (error) {
         visualWarning = error instanceof Error ? error.message : String(error);
       } finally {
         client.dispose();
       }
     }
+    if (indexRevision() !== revision || activeSemanticScope(projectId) !== scopeId) return { error: 'Semantic index changed. Retry.' };
   }
 
   if (ctx.getDoc() !== doc) return { error: 'Project changed during search. Retry.' };

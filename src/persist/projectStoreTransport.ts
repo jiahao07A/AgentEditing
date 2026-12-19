@@ -166,6 +166,10 @@ async function requestHttp(request: ProjectStoreRequest, signal?: AbortSignal): 
       path = '/project/purge';
       init = postJson(init, headers, request);
       break;
+    case 'semantic-vectors-publish':
+      path = '/semantic-vectors/publish';
+      init = postJson(init, headers, request);
+      break;
     case 'semantic-vectors-upsert':
       path = '/semantic-vectors/upsert';
       init = postJson(init, headers, request);

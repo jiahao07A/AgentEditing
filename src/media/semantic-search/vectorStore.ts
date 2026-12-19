@@ -1,4 +1,7 @@
+import { intactGroups, validEmbedding } from './vectorIntegrity';
+import { projectOfScope, scopeContract, SEMANTIC_LARGE_CANDIDATE } from '../../../shared/vector-inference-contract';
 import { sourceRevisionOf } from '../../editor/mediaSourceRevision';
+import { hasPendingSlot, pendingPolicy } from './semanticSelection';
 import type { MediaAsset } from '../../editor/types';
 import { SEMANTIC_MODEL_VERSION, type HybridTextHit, type SemanticVectorRecord, type SemanticMatch } from './types';
 import {
@@ -49,8 +52,12 @@ interface StoredVector {
   vector: Float32Array;
 }
 
+function versionFor(scopeId: string) {
+  return scopeContract(scopeId) === SEMANTIC_LARGE_CANDIDATE ? SEMANTIC_LARGE_CANDIDATE.id : SEMANTIC_MODEL_VERSION;
+}
+
 const recordKey = (record: SemanticVectorRecord) =>
-  `${SEMANTIC_MODEL_VERSION}:${record.scopeId}:${record.assetId}:${record.sourceRevision ?? 'legacy'}:${record.sampleTime.toFixed(SAMPLE_TIME_KEY_PRECISION)}`;
+  `${versionFor(record.scopeId)}:${record.scopeId}:${record.assetId}:${record.sourceRevision ?? 'legacy'}:${record.sampleTime.toFixed(SAMPLE_TIME_KEY_PRECISION)}`;
 
 function openDatabase(signal?: AbortSignal): Promise<IDBDatabase> {
   signal?.throwIfAborted();
@@ -118,7 +125,7 @@ export async function hybridSearchRemote(
       body: JSON.stringify({
         query,
         queryVector: queryVector ? toWireVector(queryVector) : undefined,
-        projectId: scopeId,
+        projectId: projectOfScope(scopeId), visualScope: scopeId,
         limit: readSamplingConfig().resultLimit,
       }),
       cache: 'no-store',
@@ -218,9 +225,9 @@ export async function readSemanticVectors(scopeId: string, ids?: ReadonlySet<str
       });
       const rows = ids && ids.size <= 128
         ? (await Promise.all([...ids].map(id => read(SCOPE_ASSET_INDEX, [scopeId, id])))).flat()
-        : await read(SCOPE_MODEL_INDEX, [scopeId, SEMANTIC_MODEL_VERSION]);
+        : await read(SCOPE_MODEL_INDEX, [scopeId, versionFor(scopeId)]);
       signal?.throwIfAborted();
-      return rows.filter(r => r.modelVersion === SEMANTIC_MODEL_VERSION && (!ids || ids.has(r.assetId)))
+      return rows.filter(r => r.modelVersion === versionFor(scopeId) && (!ids || ids.has(r.assetId)))
         .map(({ key: _key, modelVersion: _version, ...record }) => ({ ...record, scopeId }));
     } finally {
       signal?.removeEventListener('abort', abort);
@@ -234,14 +241,19 @@ export function replaceAssetVectors(
   scopeId: string,
   assetId: string,
   records: SemanticVectorRecord[],
+  staging = false,
 ): Promise<void> {
   return serializeScopeMutation(scopeId, async () => {
-    const generation = Date.now() + '-' + crypto.randomUUID();
+    if (records.some(r => r.scopeId !== scopeId || r.assetId !== assetId || !validEmbedding(scopeId, r.vector))) {
+      throw new Error('Invalid semantic vector or scope');
+    }
+    const generation = Date.now() + '-' + crypto.randomUUID() + '-n' + records.length;
     let saved = false;
     if (remoteSemanticAvailable()) {
       try {
         await requestProjectStore({
           operation: 'semantic-vectors-upsert',
+          ...(staging || hasPendingSlot(scopeId) ? { staging: true } : {}),
           scopeId,
           assetId,
           samples: records.map((record) => ({
@@ -256,8 +268,9 @@ export function replaceAssetVectors(
           })),
         });
         saved = true;
-      } catch {
-        // Retry on the next operation.
+      } catch (error) {
+        if (String(error).includes('Semantic staging slot already published')) throw error;
+        // A transport failure can retain a local copy for retry.
       }
     }
     // Either store can independently back a query.
@@ -273,7 +286,8 @@ export function replaceAssetVectors(
       if (!saved) throw error;
       // A rolled-back transaction can leave stale frames for the same source.
       // Never acknowledge success if that cache can still mask the replacement.
-      const previous = await readSemanticVectors(scopeId).catch(() => []);
+      if (typeof indexedDB === 'undefined') return;
+      const previous = await readSemanticVectors(scopeId, new Set([assetId]));
       if (previous.some(r => r.assetId === assetId)) throw error;
     });
   });
@@ -290,7 +304,7 @@ export async function pruneSemanticVectors(
   validSourceRevisions?: ReadonlyMap<string, string>,
 ): Promise<PruneSemanticResult> {
   return serializeScopeMutation(scopeId, async () => {
-    if (remoteSemanticAvailable()) {
+    if (remoteSemanticAvailable() && !hasPendingSlot(scopeId)) {
       try {
         await requestProjectStore({
           operation: 'semantic-vectors-prune',
@@ -304,10 +318,10 @@ export async function pruneSemanticVectors(
     }
     const existing = await readStoredVectors();
     const staleModelRemoved = existing.some((item) => item.scopeId === scopeId
-      && item.modelVersion !== SEMANTIC_MODEL_VERSION);
+      && item.modelVersion !== versionFor(scopeId));
     const staleSourceRemoved = validSourceRevisions !== undefined && existing.some((item) => (
       item.scopeId === scopeId
-      && item.modelVersion === SEMANTIC_MODEL_VERSION
+      && item.modelVersion === versionFor(scopeId)
       && validAssetIds.has(item.assetId)
       && item.sourceRevision !== validSourceRevisions.get(item.assetId)
     ));
@@ -329,7 +343,7 @@ export function shouldPruneVector(
 ): boolean {
   if (item.scopeId == null) return true;
   if (item.scopeId !== scopeId) return false;
-  return item.modelVersion !== SEMANTIC_MODEL_VERSION
+  return item.modelVersion !== versionFor(scopeId)
     || !validAssetIds.has(item.assetId)
     || (validSourceRevisions !== undefined
       && item.sourceRevision !== validSourceRevisions.get(item.assetId));
@@ -337,18 +351,18 @@ export function shouldPruneVector(
 
 export async function clearSemanticVectors(scopeId: string): Promise<void> {
   return serializeScopeMutation(scopeId, async () => {
-    if (remoteSemanticAvailable()) {
-      try {
-        await requestProjectStore({ operation: 'semantic-vectors-clear', scopeId });
-      } catch {
-        // Retry on the next operation.
-      }
+    if (projectStoreRemoteAvailable()) {
+      await requestProjectStore({ operation: 'semantic-vectors-clear', scopeId });
+      if (typeof indexedDB === 'undefined') return;
     }
-    const existing = await readStoredVectors();
-    await withStore<void>('readwrite', (store, resolve) => {
-      for (const item of existing) if (item.scopeId === scopeId) store.delete(item.key);
+    await withStore<void>('readwrite', (store, resolve, reject) => {
+      const request = store.index(SCOPE_MODEL_INDEX).getAllKeys([scopeId, versionFor(scopeId)]);
+      request.onerror = () => reject(request.error);
+      request.onsuccess = () => {
+        for (const key of request.result) store.delete(key);
+      };
       store.transaction.oncomplete = () => resolve();
-    }).catch(() => undefined);
+    });
   });
 }
 
@@ -364,7 +378,7 @@ async function readStoredVectors(): Promise<StoredVector[]> {
 function toStoredVector(record: SemanticVectorRecord): StoredVector {
   return {
     key: recordKey(record),
-    modelVersion: SEMANTIC_MODEL_VERSION,
+    modelVersion: versionFor(record.scopeId),
     scopeId: record.scopeId,
     assetId: record.assetId,
     sourceRevision: record.sourceRevision,
@@ -396,8 +410,11 @@ export async function recoverVectorCache(scopeId: string, revisions: ReadonlyMap
   local: SemanticVectorRecord[], localError?: unknown, onPartial?: () => void, signal?: AbortSignal) {
   signal?.throwIfAborted();
   const fresh = (r: SemanticVectorRecord) => revisions.has(r.assetId) && revisions.get(r.assetId) === r.sourceRevision;
-  const result = local.filter(fresh);
-  const policy = samplingKey();
+  const pinned = hasPendingSlot(scopeId);
+  const expected = pendingPolicy(scopeId);
+  const result = intactGroups(scopeId, local.filter(fresh), onPartial)
+    .filter(row => !expected || !row.samplingKey || row.samplingKey.split(':uniform:')[0] === expected);
+  const policy = expected ?? samplingKey();
   if (!revisions.size) return [];
   if (!projectStoreRemoteAvailable()) {
     if (localError) throw localError;
@@ -416,6 +433,7 @@ export async function recoverVectorCache(scopeId: string, revisions: ReadonlyMap
         return generation ? [[id, generation]] : [];
       }));
       let manifest: string | undefined;
+      let confirmed: Set<string> | undefined;
       let after = 0;
       const batch: SemanticVectorRecord[] = [];
       for (;;) {
@@ -426,13 +444,28 @@ export async function recoverVectorCache(scopeId: string, revisions: ReadonlyMap
         const version = JSON.stringify(page.manifest);
         if (after && version !== manifest) throw new Error('Index changed while reading pages');
         manifest = version;
+        if (Array.isArray(page.manifest)) confirmed = new Set(page.manifest.map(entry => entry[0]));
         batch.push(...page.records.filter(fresh));
         if (page.next === null) break;
         if (!(page.next > after)) throw new Error('Invalid vector cursor');
         after = page.next;
       }
-      for (const record of batch) {
+      // A complete manifest plus the legacy rows is authoritative for synced
+      // assets only. Never infer deletion from a failed or partial read.
+      if (confirmed) {
+        for (const row of batch) confirmed.add(row.assetId);
+        for (const id of assetIds) {
+          const cached = byId.get(id);
+          if (cached && !cached.pendingSync && !confirmed.has(id)) recovered.set(id, []);
+        }
+      }
+      for (const record of intactGroups(scopeId, batch, onPartial)) {
         const prior = byId.get(record.assetId);
+        if (pinned && prior) {
+          if (prior.generation !== record.generation) prior.pendingSync = true;
+          continue;
+        }
+        if (pinned && expected && record.samplingKey && record.samplingKey.split(':uniform:')[0] !== expected) continue;
         if (prior?.generation && (!record.generation || prior.generation >= record.generation)) continue;
         if (prior && !record.generation && record.samplingKey !== policy) continue;
         const group = recovered.get(record.assetId) ?? [];
@@ -445,6 +478,7 @@ export async function recoverVectorCache(scopeId: string, revisions: ReadonlyMap
     if (localError) throw error;
     onPartial?.();
   }
+  if (pinned) for (const row of result) if (byId.get(row.assetId)?.pendingSync) row.pendingSync = true;
   if (result.some(r => r.pendingSync && !recovered.has(r.assetId))) onPartial?.();
   return result.filter(r => !recovered.has(r.assetId)).concat([...recovered.values()].flat());
 }

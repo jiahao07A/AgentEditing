@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import pLimit from 'p-limit';
 import { createReadStream } from 'node:fs';
 import { realpath, stat } from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -17,7 +18,7 @@ import {
   type DesktopSemanticRequest,
   type DesktopSemanticResponse,
 } from '../shared/desktop-inference.ts';
-import { SEMANTIC_INFERENCE_CONTRACT } from '../shared/vector-inference-contract.ts';
+import { SEMANTIC_INFERENCE_CONTRACT, semanticContract, type SemanticContractId } from '../shared/vector-inference-contract.ts';
 import { resolveDesktopInferenceCapabilities } from './native-inference-policy.ts';
 import { lowerNativeWorkerPriority } from './native-worker-priority.ts';
 
@@ -55,11 +56,11 @@ function transformerRuntimeAvailable(): boolean {
   }
 }
 
-function semanticPack(): ModelPackDefinition {
-  const pack = modelPackDefinition('visual-semantics-lite');
-  if (!pack || pack.modelId !== SEMANTIC_INFERENCE_CONTRACT.modelId
-    || pack.revision !== SEMANTIC_INFERENCE_CONTRACT.revision) {
-    throw new Error('native semantic contract does not match the verified visual-semantics-lite pack');
+function semanticPack(id: SemanticContractId): ModelPackDefinition {
+  const pack = modelPackDefinition(id === SEMANTIC_INFERENCE_CONTRACT.id ? 'visual-semantics-lite' : 'visual-semantics-large');
+  if (!pack || pack.modelId !== semanticContract(id).modelId
+    || pack.revision !== semanticContract(id).revision) {
+    throw new Error('native semantic contract does not match the verified model pack');
   }
   return pack;
 }
@@ -70,8 +71,8 @@ async function sha256(path: string): Promise<string> {
   return hash.digest('hex');
 }
 
-async function inspectPack(cacheDir: string, cached: VerifiedPack | null): Promise<VerifiedPack> {
-  const pack = semanticPack();
+async function inspectPack(id: SemanticContractId, cacheDir: string, cached: VerifiedPack | null): Promise<VerifiedPack> {
+  const pack = semanticPack(id);
   const root = await realpath(join(cacheDir, pack.modelId));
   const records: Array<{ path: string; fingerprint: string }> = [];
   for (const file of pack.files) {
@@ -107,6 +108,9 @@ export class NativeSemanticService {
   private verifiedPack: VerifiedPack | null = null;
   private worker: UtilityProcess | null = null;
   private disposed = false;
+  // The worker itself runs one request at a time. Queue before switching
+  // contracts so a search cannot interrupt another model's in-flight frame.
+  private readonly schedule = pLimit(1);
 
   constructor(options: NativeSemanticServiceOptions) {
     this.origin = new URL(options.origin).origin;
@@ -136,27 +140,34 @@ export class NativeSemanticService {
     if (this.inflight.has(request.requestId)) throw new Error('duplicate native semantic request id');
     this.inflight.add(request.requestId);
     try {
-      if (request.action !== 'find-duplicates') {
-        this.verifiedPack = await inspectPack(this.cacheDir, this.verifiedPack);
-      }
-      if (this.disposed) throw new Error('native semantic service is disposed');
-      if (this.cancelRequested.has(request.requestId)) {
-        throw new DOMException('Native semantic request canceled', 'AbortError');
-      }
-      const worker = this.ensureWorker();
-      return await new Promise<DesktopSemanticResponse>((resolve, reject) => {
-        const timeoutMs = request.action === 'load' ? LOAD_TIMEOUT_MS : REQUEST_TIMEOUT_MS;
-        const timer = setTimeout(
-          () => this.failWorker(new Error('native semantic request timed out')),
-          timeoutMs,
-        );
-        this.pending.set(request.requestId, { resolve, reject, onProgress, timer });
-        worker.postMessage(request);
-      });
+      return await this.schedule(() => this.execute(request, onProgress));
     } finally {
       this.inflight.delete(request.requestId);
       this.cancelRequested.delete(request.requestId);
     }
+  }
+
+  private async execute(request: DesktopSemanticRequest, onProgress: (progress: DesktopInferenceProgress) => void) {
+    if (this.disposed || this.cancelRequested.has(request.requestId)) {
+      throw new DOMException('Native semantic request canceled', 'AbortError');
+    }
+    if (request.action !== 'find-duplicates') {
+      this.verifiedPack = await inspectPack(request.contractId, this.cacheDir, this.verifiedPack);
+    }
+    if (this.disposed) throw new Error('native semantic service is disposed');
+    if (this.cancelRequested.has(request.requestId)) {
+      throw new DOMException('Native semantic request canceled', 'AbortError');
+    }
+    const worker = this.ensureWorker(request.contractId);
+    return await new Promise<DesktopSemanticResponse>((resolve, reject) => {
+      const timeoutMs = request.action === 'load' ? LOAD_TIMEOUT_MS : REQUEST_TIMEOUT_MS;
+      const timer = setTimeout(
+        () => this.failWorker(new Error('native semantic request timed out')),
+        timeoutMs,
+      );
+      this.pending.set(request.requestId, { resolve, reject, onProgress, timer });
+      worker.postMessage(request);
+    });
   }
 
   cancel(requestId: string): void {
@@ -177,7 +188,14 @@ export class NativeSemanticService {
     this.failWorker(new Error('native semantic service is disposed'));
   }
 
-  private ensureWorker(): UtilityProcess {
+  private activeId: SemanticContractId = SEMANTIC_INFERENCE_CONTRACT.id;
+
+  private ensureWorker(id: SemanticContractId): UtilityProcess {
+    if (this.worker && this.activeId !== id) {
+      if (this.pending.size) throw new Error('Semantic model busy, retry after the current request');
+      this.resetWorker();
+    }
+    this.activeId = id;
     if (this.worker) return this.worker;
     const worker = utilityProcess.fork(
       fileURLToPath(new URL('./native-semantic-worker.mjs', import.meta.url)),
@@ -185,7 +203,7 @@ export class NativeSemanticService {
       { serviceName: 'AgentEditing Native Semantic Search' },
     );
     lowerNativeWorkerPriority(worker);
-    worker.on('message', (value: unknown) => this.handleWorkerMessage(value));
+    worker.on('message', (value: unknown) => { if (this.worker === worker) this.handleWorkerMessage(value); });
     worker.on('exit', (code) => {
       if (this.worker === worker) {
         this.failWorker(new Error(`native semantic process exited with code ${code}`));
@@ -194,6 +212,7 @@ export class NativeSemanticService {
     worker.postMessage({
       type: 'initialize',
       config: {
+        contractId: id,
         origin: this.origin,
         cacheDir: this.cacheDir,
         platform: this.platform,
@@ -221,7 +240,7 @@ export class NativeSemanticService {
       this.pending.get(message.progress.requestId)?.onProgress(message.progress);
       return;
     }
-    if (message.type === 'result' && isDesktopSemanticResponse(message.response)) {
+    if (message.type === 'result' && isDesktopSemanticResponse(message.response, this.activeId)) {
       this.settle(message.response.requestId, undefined, message.response);
       return;
     }

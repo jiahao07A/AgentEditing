@@ -34,6 +34,7 @@ export interface ProjectStoreHttpOperations {
     input: Extract<ProjectStoreRequest, { operation: 'export-recovery-lease' }>,
   ): Promise<ProjectStoreMutationResponse>;
   semanticVectorsUpsert(input: Extract<ProjectStoreRequest, { operation: 'semantic-vectors-upsert' }>): unknown;
+  semanticVectorsPublish(input: Extract<ProjectStoreRequest, { operation: 'semantic-vectors-publish' }>): unknown;
   semanticVectorsRead(input: Extract<ProjectStoreRequest, { operation: 'semantic-vectors-read' }>): unknown;
   semanticVectorsSearch(input: Extract<ProjectStoreRequest, { operation: 'semantic-vectors-search' }>): unknown;
   semanticVectorsPrune(input: Extract<ProjectStoreRequest, { operation: 'semantic-vectors-prune' }>): unknown;
@@ -191,6 +192,7 @@ async function handlePost(
   else if (req.url === '/merge') await handleMerge(req, res, operations);
   else if (req.url === '/project/purge') await handleProjectPurge(req, res, operations);
   else if (req.url === '/semantic-vectors/upsert') await handleSemanticVectors(req, res, operations, 'semantic-vectors-upsert');
+  else if (req.url === '/semantic-vectors/publish') await handleSemanticVectors(req, res, operations, 'semantic-vectors-publish');
   else if (req.url === '/semantic-vectors/read') await handleSemanticVectors(req, res, operations, 'semantic-vectors-read');
   else if (req.url === '/semantic-vectors/search') await handleSemanticVectors(req, res, operations, 'semantic-vectors-search');
   else if (req.url === '/semantic-vectors/prune') await handleSemanticVectors(req, res, operations, 'semantic-vectors-prune');
@@ -226,15 +228,23 @@ async function handleSemanticVectors(
   req: IncomingMessage,
   res: ServerResponse,
   operations: ProjectStoreHttpOperations,
-  operation: 'semantic-vectors-upsert' | 'semantic-vectors-read' | 'semantic-vectors-search' | 'semantic-vectors-prune' | 'semantic-vectors-clear',
+  operation: 'semantic-vectors-publish' | 'semantic-vectors-upsert' | 'semantic-vectors-read' | 'semantic-vectors-search' | 'semantic-vectors-prune' | 'semantic-vectors-clear',
 ): Promise<void> {
   const body = await readBody(req);
+  if (operation === 'semantic-vectors-publish' && (body.operation !== operation || !isProjectStoreRequest(body))) {
+    sendProjectStoreJson(res, 400, { error: 'Invalid semantic publication' });
+    return;
+  }
   const dispatch: Record<string, (input: never) => unknown> = {
     'semantic-vectors-upsert': (input) => operations.semanticVectorsUpsert(input as never),
+    'semantic-vectors-publish': (input) => operations.semanticVectorsPublish(input as never),
     'semantic-vectors-read': (input) => ({ semanticVectors: operations.semanticVectorsRead(input as never) }),
     'semantic-vectors-search': (input) => operations.semanticVectorsSearch(input as never),
     'semantic-vectors-prune': (input) => operations.semanticVectorsPrune(input as never),
-    'semantic-vectors-clear': (input) => operations.semanticVectorsClear(input as never),
+    'semantic-vectors-clear': async (input) => {
+      await operations.semanticVectorsClear(input as never);
+      return { ok: true };
+    },
   };
   sendProjectStoreJson(res, 200, await dispatch[operation](body as never));
 }

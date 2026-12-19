@@ -1,3 +1,4 @@
+import { useActiveSemanticScope, useIndexRevision } from './semanticSelection';
 import { SegmentResults, ScopeControls } from './SegmentResults';
 import { scanConcurrency } from './indexSceneScan';
 import type { SearchScope, SearchFilters } from './segmentQuery';
@@ -16,6 +17,7 @@ import { useSemanticSearch } from './useSemanticSearch';
 import {
   DEFAULT_SAMPLING_CONFIG, SHORT_CLIP_FLOOR,
   normalizeSamplingConfig,
+  samplingPresets, uniformFrameCount, samplingKey,
   readSamplingConfig,
   writeSamplingConfig,
   type SemanticSamplingConfig,
@@ -31,7 +33,13 @@ interface SemanticSearchControlsProps {
   openRequest?: number;
 }
 
-export function SemanticSearchControls({ scope, scopeId, assets, onResultsChange, openRequest = 0 }: SemanticSearchControlsProps) {
+export function SemanticSearchControls(props: SemanticSearchControlsProps) {
+  const scopeId = useActiveSemanticScope(props.scopeId);
+  const revision = useIndexRevision();
+  return <ScopedSearch key={props.scopeId + ':' + revision} {...props} scopeId={scopeId} />;
+}
+
+function ScopedSearch({ scope, scopeId, assets, onResultsChange, openRequest = 0 }: SemanticSearchControlsProps) {
   const t = useT();
   const [filters, setFilters] = useState<SearchFilters>({});
   const [open, setOpen] = useState(false);
@@ -79,7 +87,7 @@ interface SemanticPanelProps {
   filters: SearchFilters;
   setFilters: (filters: SearchFilters) => void;
   searched: boolean;
-  outdated: boolean;
+  outdated: boolean | string;
   assets: MediaAsset[];
   names: Map<string, string>;
   query: string;
@@ -167,6 +175,7 @@ function SemanticPanel(props: SemanticPanelProps & {
   };
   return <section ref={props.panelRef} style={props.style} className="cc-semantic-panel" role="dialog" aria-label={t('本地语义搜索')}>
     <PanelHeader onClose={props.onClose} t={t} />
+    <small>{semantic.large ? 'Large 336' : 'Base 224'} {semantic.backend && !offline && ' · ' + semantic.backend}</small>
     {offline && <EnableView state={semantic.state} onEnable={() => void semantic.enable()}
           onInstall={() => void semantic.installAndEnable()} t={t} />}
     <ReadyView browserCpu={semantic.browserCpu} checkDuplicates={() => void semantic.checkDuplicates()} offline={offline} {...props} invalidate={() => void semantic.search('')} state={semantic.state} runSearch={runSearch} clearSearch={clearSearch}
@@ -219,7 +228,7 @@ function EnableView({ state, onEnable, onInstall, t }: ViewProps & {
   </div>;
 }
 
-interface ReadyViewProps extends ViewProps, Omit<SemanticPanelProps, 'semantic' | 'onClose'> {
+interface ReadyViewProps extends ViewProps, Omit<SemanticPanelProps, 'onClose'> {
   browserCpu: boolean;
   checkDuplicates: () => void;
   offline: boolean;
@@ -249,8 +258,9 @@ function ReadyView(props: ReadyViewProps) {
       props.invalidate();
     }} />
     {!props.offline && <IndexStatus {...props} />}
-    {props.outdated && <small>{t('索引使用旧采样策略，补建仅处理新素材，重建可应用当前设置。')}</small>}
-    {!busy && <SamplingSettings browserCpu={props.browserCpu} t={t} saved={() => { props.setSearchedQuery(''); props.invalidate(); }} />}
+    {props.outdated && <small>{props.outdated === 'mixed' ? t('索引包含不同采样策略，请重建后再补建。')
+      : t('索引使用旧采样策略，补建仅处理新素材，重建可应用当前设置。')}</small>}
+    {!busy && <SamplingSettings key={String(props.semantic.large)} large={props.semantic.large} assets={props.assets} fps={props.scope.fps} browserCpu={props.browserCpu} t={t} saved={() => { props.setSearchedQuery(''); props.invalidate(); }} />}
     {props.searched && !busy && !state.matches.length && !state.spoken.length && !state.textHits.length &&
       <p>{t('未找到匹配片段，请检查索引和筛选条件。')}</p>}
     {props.searched && state.partial && <small>{t('未能读取全部索引，结果可能不完整。')}</small>}
@@ -265,7 +275,7 @@ function LoadingView({ state, cancel, t }: ViewProps & { cancel: () => void }) {
   return <div className="cc-semantic-loading">
     <strong>{t('正在准备本地模型…')}</strong>
     <progress max={100} value={state.modelProgress} />
-    <span>{Math.round(state.modelProgress)}% · {state.device === 'webgpu' ? t('GPU 加速') : t('CPU 模式')}</span>
+    <span>{Math.round(state.modelProgress)}%</span>
     <button type="button" onClick={cancel}>{t('取消')}</button>
   </div>;
 }
@@ -280,7 +290,7 @@ function IndexStatus(props: ReadyViewProps) {
       ? state.totalAssets === 0 ? t('正在检查重复素材…') : t('已处理 {done} / {total}', { done: state.indexedAssets + state.skippedAssets, total: state.totalAssets })
       : t('已索引 {done} / {total} 个可视素材', { done: Math.min(state.indexedAssets, assets.length), total: assets.length })}</span></div>
     {indexing ? <button type="button" onClick={props.cancel}>{t('取消')}</button> : <div>
-      <button type="button" disabled={state.status === 'searching' || allIndexed || assets.length === 0} onClick={props.index}>{retry ? t('补建并重试') : t('索引新素材')}</button>
+      <button type="button" disabled={props.outdated === 'mixed' || state.status === 'searching' || allIndexed || assets.length === 0} onClick={props.index}>{retry ? t('补建并重试') : t('索引新素材')}</button>
       <button type="button" disabled={state.status === 'searching'} onClick={props.rebuild}>{t('重建')}</button>
       <button type="button" onClick={props.disable}>{t('停用本地模型')}</button>
     </div>}
@@ -347,27 +357,46 @@ function DuplicateResults({ state, names, t }: ViewProps & { names: Map<string, 
   </div>;
 }
 
-function SamplingSettings({ browserCpu, t, saved }: { browserCpu: boolean; t: Translate; saved: () => void }) {
-  const [draft, setDraft] = useState<SemanticSamplingConfig>(() => readSamplingConfig());
+function SamplingSettings({ large, assets, fps, browserCpu, t, saved }: {
+  large: boolean; assets: MediaAsset[]; fps: number; browserCpu: boolean; t: Translate; saved: () => void;
+}) {
+  const [draft, setDraft] = useState<SemanticSamplingConfig>(() => readSamplingConfig(large));
+  const estimate = useMemo(() => {
+    const config = normalizeSamplingConfig(draft);
+    return assets.reduce((sum, asset) => sum + (asset.kind === 'video'
+      ? uniformFrameCount(asset.durationInFrames / fps, config) : 1), 0);
+  }, [assets, fps, draft]);
+  const preset = Object.entries(samplingPresets).find(([, values]) =>
+    samplingKey({ ...draft, ...values }) === samplingKey(draft))?.[0];
   const update = (field: keyof SemanticSamplingConfig) => (
     event: React.ChangeEvent<HTMLInputElement>,
   ) => {
     setDraft((current) => ({ ...current, [field]: Number(event.target.value) }));
   };
   const save = () => {
-    writeSamplingConfig(normalizeSamplingConfig(draft));
-    setDraft(readSamplingConfig());
+    writeSamplingConfig(normalizeSamplingConfig(draft), large);
+    setDraft(readSamplingConfig(large));
     saved();
     showAppToast(t('搜索参数已保存，采样改动需重建索引。'));
   };
   const reset = () => {
-    writeSamplingConfig(DEFAULT_SAMPLING_CONFIG);
+    writeSamplingConfig(DEFAULT_SAMPLING_CONFIG, large);
     setDraft(DEFAULT_SAMPLING_CONFIG);
     saved();
     showAppToast(t('采样设置已恢复默认，重建索引后生效。'));
   };
   return <details className="cc-semantic-sampling">
     <summary>{t('采样设置')}</summary>
+    <label>{t('采样预设')}<select value={preset ?? 'custom'} onChange={event => {
+      const key = event.target.value as keyof typeof samplingPresets;
+      setDraft(current => ({ ...current, ...samplingPresets[key] }));
+    }}>
+      <option value="quick">{t('快速（默认）')}</option>
+      <option value="balanced">{t('均衡')} · 3s / 96</option>
+      <option value="fine">{t('精细采样')} · 1s / 240</option>
+      <option value="custom" disabled>{t('自定义')}</option>
+    </select></label>
+    <p className="cc-semantic-sampling-note">{t('全量重建预计采样帧数（未计镜头切分）')} · {estimate}</p>
     <label>{t('采样模式')}<select value={draft.enhanced ? 'dense' : 'fast'}
       onChange={e => setDraft({ ...draft, enhanced: e.target.value === 'dense' })}>
       <option value="dense">{t('场景检测与补帧')}</option><option value="fast">{t('快速（原版）')}</option>
@@ -380,9 +409,9 @@ function SamplingSettings({ browserCpu, t, saved }: { browserCpu: boolean; t: Tr
     </label>}
     <label>{t('最低相似度（实验）')}<input type="number" min={0} max={1} step={0.01}
       value={draft.minimumScore} onChange={update('minimumScore')} /></label>
-    <button type="button" onClick={() => setDraft(current => ({ ...current, minimumScore: SHORT_CLIP_FLOOR }))}>
+    {!large && <button type="button" onClick={() => setDraft(current => ({ ...current, minimumScore: SHORT_CLIP_FLOOR }))}>
       {t('短片低误报预设（可能漏掉弱匹配）')} · {SHORT_CLIP_FLOOR}
-    </button>
+    </button>}
     <p className="cc-semantic-sampling-note">{t('索引帧采样与搜索参数，网页与桌面端通用。改动索引相关项需重建索引生效。')}</p>
     <label>
       <span>{t('补帧及兜底间隔（秒）')}</span>

@@ -193,7 +193,7 @@ export async function kvGetFresh<T>(key: string): Promise<T | undefined> {
   // Session generation is the cross-port cutover fence. It must observe an
   // external clear before a new run writes, so never serve it from the TTL
   // cache. Other fresh reads retain the hydration round-trip optimization.
-  const cacheGeneration = !key.startsWith('agent-session-generation:');
+  const cacheGeneration = !key.startsWith('agent-session-generation:') && !key.startsWith('semantic-');
   const cached = cacheGeneration ? freshCache.get(key) : undefined;
   if (cached && Date.now() - cached.at < FRESH_CACHE_TTL_MS) {
     return cached.value as T | undefined;

@@ -1,3 +1,4 @@
+import { LARGE_SCOPE_PREFIX, SEMANTIC_LARGE_CANDIDATE } from '../../../shared/vector-inference-contract';
 import { createNativeSemanticWorkerAdapter } from './nativeSemanticWorkerAdapter';
 import { packSemanticVectors } from './vectorSearch';
 import { readSamplingConfig } from './samplingConfig';
@@ -35,6 +36,19 @@ export class SemanticClient {
   }
 
   private loaded = false;
+  get backend() {
+    return (this.worker as (Worker & { backend?: string }) | null)?.backend ?? this.requestedDevice;
+  }
+
+  static forScope(scopeId: string) {
+    if (!scopeId.startsWith(LARGE_SCOPE_PREFIX)) return new SemanticClient();
+    return new SemanticClient(() => {
+      const adapter = createNativeSemanticWorkerAdapter(SEMANTIC_LARGE_CANDIDATE.id);
+      if (!adapter) throw new Error('Large requires desktop native inference');
+      return adapter;
+    });
+  }
+
   get ready() { return this.loaded; }
 
   private requestedDevice?: SemanticDevice;

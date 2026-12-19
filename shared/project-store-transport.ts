@@ -86,7 +86,14 @@ export type ProjectStoreRequest =
   }
   // Semantic vectors (phase C): server-side sqlite-vec index.
   | {
+    operation: 'semantic-vectors-publish';
+    expectedGeneration: string | null;
+    scopeId: string;
+    generations: Record<string, string>;
+  }
+  | {
     operation: 'semantic-vectors-upsert';
+    staging?: boolean;
     scopeId: string;
     assetId: string;
     samples: Array<{

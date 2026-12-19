@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { DESKTOP_NATIVE_INFERENCE_KEY } from '../../transcript/desktop-inference-preference';
 import type { DesktopSemanticRequest } from '../../../shared/desktop-inference';
-import { SEMANTIC_INFERENCE_CONTRACT } from '../../../shared/vector-inference-contract';
+import { SEMANTIC_INFERENCE_CONTRACT, SEMANTIC_LARGE_CANDIDATE, LARGE_SCOPE_PREFIX } from '../../../shared/vector-inference-contract';
 import { DESKTOP_NATIVE_SEMANTIC_READY_KEY } from './nativeSemanticWorkerAdapter';
 
 const values = new Map<string, string>();
 const storage = {
+  removeItem: (key: string) => { values.delete(key); },
   getItem: (key: string) => values.get(key) ?? null,
   setItem: (key: string, value: string) => { values.set(key, value); },
 };
@@ -90,6 +91,25 @@ try {
   );
   worker.terminate();
 
+  const { SemanticClient } = await import('./semanticClient');
+  const { selectSemanticModel, activeSemanticScope, activateSlot, otherSlot } = await import('./semanticSelection');
+  const project = 'test-project';
+  const large = LARGE_SCOPE_PREFIX + project;
+  selectSemanticModel(project, true);
+  assert.equal(activeSemanticScope(project), large);
+  const client = SemanticClient.forScope(large);
+  await assert.rejects(client.load('webgpu'), /forced native failure/);
+  assert.equal(browserRequests, 1, 'never query a Large index using browser Base embeddings');
+  assert.equal(nativeRequests.at(-1)?.contractId, SEMANTIC_LARGE_CANDIDATE.id);
+  client.dispose();
+  assert.equal(activeSemanticScope(project), large);
+  activateSlot(otherSlot(large));
+  assert.equal(activeSemanticScope(project), large + '~next');
+  selectSemanticModel(project, false);
+  assert.equal(activeSemanticScope(project), project);
+  selectSemanticModel(project, true);
+  assert.equal(activeSemanticScope(project), large + '~next');
+  assert.equal(activeSemanticScope('other'), 'other');
 } finally {
   Object.defineProperty(globalThis, 'window', { configurable: true, value: originalWindow });
   Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: originalStorage });

@@ -1,3 +1,5 @@
+import { LARGE_SCOPE_PREFIX } from '../../shared/vector-inference-contract';
+import { checkStagingSlot, commitIndex, selectedIndex, hasPendingSlot } from '../media/semantic-search/semanticSelection';
 import assert from 'node:assert/strict';
 import type { ProjectDoc } from '../editor/types';
 import { CURRENT_PROJECT_VERSION } from '../../shared/project-version';
@@ -56,7 +58,54 @@ const versionDoc = (name: string): ProjectDoc => ({
 resetProjectStoreMemory();
 assert.equal(await hasProjectHistory(), false, 'brand-new store has no project history');
 
-const project = await createProject('仅有工程', emptyDoc);
+const project = await createProject('仅有工程', versionDoc('Test'));
+const originPrefs = new Map<string, string>();
+Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+  getItem: (key: string) => originPrefs.get(key) ?? null,
+  setItem: (key: string, value: string) => originPrefs.set(key, value),
+  removeItem: (key: string) => originPrefs.delete(key),
+} });
+try {
+  const next = project.id + '~next';
+  await commitIndex(next, [{ assetId: 'a', scopeId: next, generation: '200-verified-n1',
+    vector: new Float32Array(512), sampleTime: 0 }], false);
+  originPrefs.set('cc.semanticRebuild.' + project.id, 'pending');
+  originPrefs.clear();
+  assert.equal((await loadProjectForEditing(project.id)).status, 'ok');
+  assert.equal(selectedIndex(project.id, false), next, 'a fresh origin restores the last verified slot');
+  assert.equal(selectedIndex(project.id, true), LARGE_SCOPE_PREFIX + project.id);
+  await kvSet('semantic-base:' + project.id, { next: false, generation: '300-verified-n1' });
+  await assert.rejects(checkStagingSlot(project.id), /another session/);
+  originPrefs.set('cc.semanticSlot.' + project.id, 'next');
+  await loadProjectForEditing(project.id);
+  assert.equal(selectedIndex(project.id, false), project.id, 'a returning origin must respect the latest published slot');
+  const local = { assetId: 'a', scopeId: next, generation: '400-local-n1', samplingKey: 'fast',
+    vector: new Float32Array(512), sampleTime: 0 };
+  const firstLarge = LARGE_SCOPE_PREFIX + project.id;
+  await commitIndex(firstLarge, [{ ...local, scopeId: firstLarge, pendingSync: true }], true);
+  assert.equal(hasPendingSlot(firstLarge), true, 'default Large slot is not evidence of an existing publication');
+  await commitIndex(next, [{ ...local, pendingSync: true }], false);
+  await assert.rejects(checkStagingSlot(project.id), /尚未同步/);
+  assert.equal(selectedIndex(project.id, false), next);
+  const { publishAfterRetry } = await import('../media/semantic-search/prepareSemanticModel');
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: { openChatCutDesktop: {
+    projectStore: async () => { throw new Error('publication offline'); },
+  } } });
+  try {
+    await assert.rejects(publishAfterRetry(next, [local], 1), /publication offline/);
+    assert.equal(originPrefs.get('cc.semanticLocal.' + project.id), next);
+    await assert.rejects(checkStagingSlot(project.id), /publication offline/);
+  } finally { Reflect.deleteProperty(globalThis, 'window'); }
+  await publishAfterRetry(next, [local, { ...local, assetId: 'b', samplingKey: 'dense1:3:96:96:60' }], 2);
+  assert.equal(hasPendingSlot(next), true, 'never publish a different policy from an interrupted attempt');
+  await publishAfterRetry(next, [local, { ...local, assetId: 'b', samplingKey: undefined }], 2);
+  await checkStagingSlot(project.id);
+  await commitIndex(next, [local, { ...local, assetId: 'c', pendingSync: true }], true);
+  assert.equal(originPrefs.has('cc.semanticLocal.' + project.id), false, 'a supplement is not a staged rebuild');
+  originPrefs.clear();
+  await loadProjectForEditing(project.id);
+  assert.equal(selectedIndex(project.id, false), next);
+} finally { Reflect.deleteProperty(globalThis, 'localStorage'); }
 assert.equal(await hasProjectHistory(), true, 'creating a project initializes the store');
 await saveChat(project.id, {
   messages: [],
@@ -69,6 +118,8 @@ assert.deepEqual(
   'unresolved Agent tool failures survive chat reloads',
 );
 const projectOwnedKeys = [
+  `semantic-base:${project.id}`,
+  `semantic-large:${project.id}`,
   `agent-runtime:${project.id}`,
   `agent-artifact:${project.id}:result_01`,
   `agent-session-generation:${project.id}`,
@@ -87,7 +138,7 @@ await kvSet('agent-artifact:another-project:keep', { marker: 'unrelated' });
 
 const clearedScopes: string[] = [];
 await purgeProject(project.id, { semanticCleanup: async (scopeId) => { clearedScopes.push(scopeId); } });
-assert.deepEqual(clearedScopes, [project.id], 'permanent purge clears semantic vectors for the project scope');
+assert.deepEqual(clearedScopes, [project.id, project.id + '~next', LARGE_SCOPE_PREFIX + project.id, LARGE_SCOPE_PREFIX + project.id + '~next'], 'permanent purge clears semantic vectors for the project scope');
 assert.deepEqual(await listProjects(), [], 'the final project is permanently deleted');
 assert.equal(await hasProjectHistory(), true, 'deleting the final project must not recreate the demo');
 const keysAfterPurge = await kvKeys();

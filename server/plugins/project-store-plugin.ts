@@ -25,6 +25,7 @@ import {
 import { handleProjectStoreRequest, sendProjectStoreJson } from '../project-store-http.ts';
 import {
   clearSemanticVectors,
+  publishSemanticVectors,
   pruneSemanticVectors,
   readVectorPage, searchSemanticVectors,
   upsertSemanticVectors,
@@ -68,11 +69,14 @@ const HTTP_OPERATIONS = {
   updateAgentRunLease: updateStoredAgentRunLease,
   updateExportRecoveryLease,
   // Semantic vectors (phase C): sqlite-vec server-side index.
+  semanticVectorsPublish: (request: { scopeId: string; generations: Record<string, string>; expectedGeneration: string | null }) =>
+    publishSemanticVectors(request.scopeId, request.generations, request.expectedGeneration),
   semanticVectorsUpsert: (request: {
+    staging?: boolean;
     scopeId: string;
     assetId: string;
     samples: Parameters<typeof upsertSemanticVectors>[2];
-  }) => upsertSemanticVectors(request.scopeId, request.assetId, request.samples),
+  }) => upsertSemanticVectors(request.scopeId, request.assetId, request.samples, request.staging),
   semanticVectorsRead: readVectorPage,
   semanticVectorsSearch: (request: { scopeId: string; queryVector: number[]; limit: number }) =>
     searchSemanticVectors(request.scopeId, request.queryVector, request.limit),
@@ -122,8 +126,9 @@ export function projectStorePlugin(options: { http?: boolean } = {}): Plugin {
           try {
             const body = await readBody(req);
             const query = typeof body.query === 'string' ? body.query.trim() : '';
-            const queryVector = Array.isArray(body.queryVector)
-              ? (body.queryVector as unknown[]).filter((v): v is number => typeof v === 'number')
+            const visualScope = typeof body.visualScope === 'string' ? body.visualScope : undefined;
+            const queryVector = Array.isArray(body.queryVector) && body.queryVector.every(Number.isFinite)
+              ? body.queryVector as number[]
               : undefined;
             const projectId = typeof body.projectId === 'string' ? body.projectId : undefined;
             const limit = typeof body.limit === 'number' ? body.limit : 20;
@@ -132,7 +137,7 @@ export function projectStorePlugin(options: { http?: boolean } = {}): Plugin {
               return;
             }
             sendProjectStoreJson(res, 200, {
-              hits: hybridSearch(query, queryVector, { projectId, limit }),
+              hits: hybridSearch(query, queryVector, { projectId, visualScope, limit }),
             });
           } catch (error) {
             const message = error instanceof Error ? error.message : String(error);

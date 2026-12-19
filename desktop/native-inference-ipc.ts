@@ -1,3 +1,4 @@
+import { SEMANTIC_LARGE_CANDIDATE } from '../shared/vector-inference-contract.ts';
 import { ipcMain, type IpcMainInvokeEvent, type WebContents } from 'electron';
 import {
   DESKTOP_INFERENCE_CHANNELS,
@@ -278,7 +279,8 @@ function registerInferenceHandlers(state: DesktopInferenceState): void {
   ipcMain.handle(DESKTOP_INFERENCE_CHANNELS.semantic, (event, value: unknown) => {
     state.assertTrusted(event);
     const request = parseDesktopSemanticRequest(value);
-    const residentBytes = request.action === 'find-duplicates' ? 0 : SEMANTIC_RESIDENT_BYTES;
+    const residentBytes = request.action === 'find-duplicates' ? 0
+      : request.contractId === SEMANTIC_LARGE_CANDIDATE.id ? modelPackResidentBytes('visual-semantics-large') : SEMANTIC_RESIDENT_BYTES;
     return state.request(event, request.requestId, requestInputBytes(request), 'semantic', residentBytes,
       (services, progress) => services.semantic.request(request, progress));
   });

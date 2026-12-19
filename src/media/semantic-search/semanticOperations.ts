@@ -62,8 +62,9 @@ export async function indexSemanticAssets(
   signal: AbortSignal,
   onProgress: (progress: IndexProgress) => void,
   fps = 30,
+  config = readSamplingConfig(),
+  staging = false,
 ): Promise<IndexProgress> {
-  const config = readSamplingConfig();
   const queue = indexQueue(assets, fps);
   const stop = new AbortController();
   const active = AbortSignal.any([signal, stop.signal]);
@@ -119,7 +120,7 @@ export async function indexSemanticAssets(
       }
       active.throwIfAborted();
       report('saving');
-      await replaceAssetVectors(scopeId, asset.id, records);
+      await replaceAssetVectors(scopeId, asset.id, records, staging);
       completed++;
       onProgress({ completed, skipped });
       const ms = Date.now() - task.started;
@@ -143,8 +144,30 @@ export function indexHealth(records: readonly SemanticVectorRecord[]) {
   return { fallbackCount: fallback.size, retryCount: failed.size, syncCount: unsynced.size };
 }
 
-export function pendingIndexAssets(assets: MediaAsset[], records: SemanticVectorRecord[], rebuild: boolean) {
-  const indexed = new Set(records.filter(r => !r.pendingSync && !r.samplingKey?.endsWith(':uniform:failed'))
+export function pendingIndexAssets(assets: MediaAsset[], records: SemanticVectorRecord[], rebuild: boolean, migrate = false) {
+  const indexed = new Set(records.filter(r => (!migrate || r.generation) && !r.pendingSync && !r.samplingKey?.endsWith(':uniform:failed'))
     .map(r => r.assetId));
   return assets.filter(asset => rebuild || !indexed.has(asset.id));
+}
+
+// Retrying a local-only generation should upload its original samples, even
+// if the user has since changed sampling presets. Do not decode them again.
+export async function syncCachedAssets(scope: string, assets: MediaAsset[], records: SemanticVectorRecord[],
+  signal: AbortSignal, staging = false) {
+  const byId = new Map<string, SemanticVectorRecord[]>();
+  for (const row of records) {
+    if ((!row.pendingSync && row.generation) || row.scopeId !== scope || row.samplingKey?.endsWith(':uniform:failed')) continue;
+    const group = byId.get(row.assetId) ?? [];
+    group.push(row);
+    byId.set(row.assetId, group);
+  }
+  const remaining: MediaAsset[] = [];
+  for (const asset of assets) {
+    signal.throwIfAborted();
+    const group = byId.get(asset.id);
+    if (group && group.every(row => row.sourceRevision === sourceRevisionOf(asset))) {
+      await replaceAssetVectors(scope, asset.id, group, staging);
+    } else remaining.push(asset);
+  }
+  return remaining;
 }

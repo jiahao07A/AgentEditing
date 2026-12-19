@@ -6,7 +6,9 @@ const rows = JSON.parse(readFileSync(process.argv[2], 'utf8'));
 const positives = rows.filter(r => r.labels.length);
 const negatives = rows.filter(r => !r.labels.length);
 assert(positives.length && negatives.length, 'Include both matched and no-match queries');
-for (const mode of ['A', 'B']) {
+const modes = rows.some(row => row.C || row.D) ? ['A', 'B', 'C', 'D'] : ['A', 'B'];
+for (const mode of modes) {
+  assert(rows.every(row => row[mode]?.hits && row[mode]?.warmMs), 'Incomplete comparison group ' + mode);
   const counts = positives.map(row => {
     const seen = new Set();
     return row[mode].hits.slice(0, 20).map(([id, start, end]) => {

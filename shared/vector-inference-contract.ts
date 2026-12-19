@@ -9,6 +9,35 @@ export const SEMANTIC_INFERENCE_CONTRACT = Object.freeze({
   duplicateResultLimit: 1_000,
 } as const);
 
+// Optional desktop model. Increment the contract version on revision or preprocessing changes.
+export const SEMANTIC_LARGE_CANDIDATE = Object.freeze({
+  id: 'chinese-clip-large-q4-336-v1',
+  modelId: 'Xenova/chinese-clip-vit-large-patch14-336px',
+  revision: 'cf71bcf65498f8f49c82d084e7a03673ac801ed7',
+  dtype: 'q4',
+  inputEdge: 336,
+  embeddingDimension: 768,
+} as const);
+
+export type SemanticContractId = typeof SEMANTIC_INFERENCE_CONTRACT.id | typeof SEMANTIC_LARGE_CANDIDATE.id;
+
+export function semanticContract(id: SemanticContractId) {
+  return id === SEMANTIC_LARGE_CANDIDATE.id ? SEMANTIC_LARGE_CANDIDATE : SEMANTIC_INFERENCE_CONTRACT;
+}
+
+export const LARGE_SCOPE_PREFIX = SEMANTIC_LARGE_CANDIDATE.id + '~';
+export function scopeContract(scope: string) {
+  return scope.startsWith(LARGE_SCOPE_PREFIX) ? SEMANTIC_LARGE_CANDIDATE : SEMANTIC_INFERENCE_CONTRACT;
+}
+export function projectOfScope(scope: string) {
+  const id = scope.startsWith(LARGE_SCOPE_PREFIX) ? scope.slice(LARGE_SCOPE_PREFIX.length) : scope;
+  return id.endsWith('~next') ? id.slice(0, -5) : id;
+}
+export function validSemanticScope(scope: unknown): scope is string {
+  return typeof scope === 'string' && /^[a-zA-Z0-9_-]{1,160}$/.test(
+    projectOfScope(scope));
+}
+
 export const CLAP_INFERENCE_CONTRACT = Object.freeze({
   id: 'clap-q8-48khz-v1',
   modelId: 'Xenova/clap-htsat-unfused',

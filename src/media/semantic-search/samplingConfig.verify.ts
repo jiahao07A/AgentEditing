@@ -3,6 +3,7 @@ import {
   DEFAULT_SAMPLING_CONFIG,
   normalizeSamplingConfig,
   readSamplingConfig,
+  slotSamplingConfig, samplingKey, slotPolicy,
   writeSamplingConfig,
 } from './samplingConfig';
 
@@ -73,5 +74,46 @@ assert.equal(
   2,
   'an explicit scene cap overrides the stored/default config',
 );
+
+const storage = new Map<string, string>();
+Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+  getItem: (key: string) => storage.get(key) ?? null,
+  setItem: (key: string, value: string) => storage.set(key, value),
+} });
+try {
+  writeSamplingConfig({ ...DEFAULT_SAMPLING_CONFIG, minimumScore: 0.39 });
+  assert.equal(readSamplingConfig(true).minimumScore, 0);
+  writeSamplingConfig({ ...DEFAULT_SAMPLING_CONFIG, minimumScore: 0.31 }, true);
+  assert.equal(readSamplingConfig(true).minimumScore, 0.31);
+  assert.equal(readSamplingConfig().minimumScore, 0.39);
+  const { beginRebuild, verifiedAssets, switchTarget } = await import('./prepareSemanticModel');
+  const policy = 'dense1:3:96:96:60';
+  const legacyFirst = [{}, { samplingKey: policy + ':uniform:unsupported' }];
+  assert.equal(slotPolicy(legacyFirst), policy);
+  assert.equal(slotPolicy([...legacyFirst, { samplingKey: 'fast' }]), null);
+  assert.equal(slotPolicy([{}]), undefined);
+  const changed = { ...DEFAULT_SAMPLING_CONFIG, intervalSeconds: 1, minimumScore: 0.31, resultLimit: 8 };
+  const retry = slotSamplingConfig(policy + ':uniform:unsupported', changed);
+  assert.equal(samplingKey(retry), policy);
+  assert.equal(retry.minimumScore, 0.31);
+  assert.equal(retry.resultLimit, 8);
+  assert.equal(slotSamplingConfig('invalid', changed), changed);
+  const first = beginRebuild('p~next', policy);
+  assert.equal(first.resume, false);
+  assert.equal(beginRebuild('p~next', policy).resume, true);
+  assert.equal(beginRebuild('p~next', policy + '0').resume, false);
+  const sample = { assetId: 'a', sampleTime: 0, scopeId: 'p~next', samplingKey: policy,
+    generation: first.since + '-uuid', vector: new Float32Array(512) };
+  assert.equal(verifiedAssets([sample], 'p~next', policy, first.since).size, 1);
+  assert.equal(verifiedAssets([sample], 'p~next', policy, first.since + 1).size, 0);
+  assert.equal(verifiedAssets([sample], 'p~next', 'other').size, 0);
+  assert.deepEqual(switchTarget('p~next', [sample], 1, 'other'), { scope: 'p~next', policy });
+  assert.deepEqual(switchTarget('p~next', [sample], 2, 'other'), { scope: 'p', policy: 'other' });
+  assert.equal(switchTarget('p~next', [sample, { ...sample, assetId: 'b', samplingKey: 'fast' }],
+    2, policy).scope, 'p', 'conflicting policies must be rebuilt separately');
+  assert.equal(switchTarget('p~next', [sample, { ...sample, assetId: 'b', samplingKey: undefined }],
+    2, policy).scope, 'p~next', 'legacy unversioned rows are still usable');
+  assert.equal(verifiedAssets([sample, { ...sample, vector: new Float32Array(768) }], 'p~next', policy).size, 0);
+} finally { Reflect.deleteProperty(globalThis, 'localStorage'); }
 
 console.log('samplingConfig.verify: all assertions passed');

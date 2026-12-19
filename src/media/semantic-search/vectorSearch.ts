@@ -22,7 +22,8 @@ function rankedDuplicateMatches(matches: DuplicateMatch[]): DuplicateMatch[] {
 
 export const dot = (left: ArrayLike<number>, right: ArrayLike<number>) => {
   let sum = 0;
-  const length = Math.min(left.length, right.length);
+  if (left.length !== right.length) return 0;
+  const length = left.length;
   for (let index = 0; index < length; index += 1) sum += Number(left[index] ?? 0) * Number(right[index] ?? 0);
   return sum;
 };
