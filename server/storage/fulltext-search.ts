@@ -176,7 +176,7 @@ export function searchContent(query: string, options: SearchOptions = {}): Searc
   if (!db) return [];
   const tokens = segmentForIndex(query.trim());
   if (!tokens) return [];
-  const bounded = Math.min(50, Math.max(1, Math.round(Number(options.limit) || 20)));
+  const bounded = Math.min(100, Math.max(1, Math.round(Number(options.limit) || 20)));
   let sql = `SELECT kind, project_id, ref, bm25(${FTS_TABLE}) AS score
     FROM ${FTS_TABLE} WHERE ${FTS_TABLE} MATCH ?`;
   const params: Array<string | number> = [tokens];

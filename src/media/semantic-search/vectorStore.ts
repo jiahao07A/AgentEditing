@@ -1,10 +1,12 @@
+import { sourceRevisionOf } from '../../editor/mediaSourceRevision';
+import type { MediaAsset } from '../../editor/types';
 import { SEMANTIC_MODEL_VERSION, type HybridTextHit, type SemanticVectorRecord, type SemanticMatch } from './types';
 import {
   projectStoreRemoteAvailable,
   projectStoreWriteCredential,
   requestProjectStore,
 } from '../../persist/projectStoreTransport';
-import { readSamplingConfig } from './samplingConfig';
+import { readSamplingConfig, samplingKey } from './samplingConfig';
 
 const DATABASE_NAME = 'openchatcut-semantic-index';
 const STORE_NAME = 'vectors';
@@ -12,8 +14,6 @@ const DATABASE_VERSION = 2;
 const SCOPE_MODEL_INDEX = 'by-scope-model';
 const SCOPE_ASSET_INDEX = 'by-scope-asset';
 const SAMPLE_TIME_KEY_PRECISION = 3;
-/** Session-level flag: once the server-side index proves unavailable, stay local. */
-let remoteSemanticFailed = false;
 type PromiseResolvers<T> = {
   promise: Promise<T>;
   resolve: (value: T | PromiseLike<T>) => void;
@@ -39,6 +39,9 @@ interface StoredVector {
   scopeId?: string;
   assetId: string;
   sampleTime: number;
+  pendingSync?: boolean;
+  generation?: string;
+  samplingKey?: string;
   sourceRevision?: string;
   sceneId?: string;
   sceneStart?: number;
@@ -49,7 +52,8 @@ interface StoredVector {
 const recordKey = (record: SemanticVectorRecord) =>
   `${SEMANTIC_MODEL_VERSION}:${record.scopeId}:${record.assetId}:${record.sourceRevision ?? 'legacy'}:${record.sampleTime.toFixed(SAMPLE_TIME_KEY_PRECISION)}`;
 
-function openDatabase(): Promise<IDBDatabase> {
+function openDatabase(signal?: AbortSignal): Promise<IDBDatabase> {
+  signal?.throwIfAborted();
   const { promise, resolve, reject } = promiseConstructor.withResolvers<IDBDatabase>();
   const request = indexedDB.open(DATABASE_NAME, DATABASE_VERSION);
   request.onupgradeneeded = () => {
@@ -64,8 +68,17 @@ function openDatabase(): Promise<IDBDatabase> {
       store.createIndex(SCOPE_ASSET_INDEX, ['scopeId', 'assetId']);
     }
   };
-  request.onsuccess = () => resolve(request.result);
-  request.onerror = () => reject(request.error ?? new Error('Unable to open semantic index'));
+  const abort = () => reject(signal?.reason);
+  signal?.addEventListener('abort', abort, { once: true });
+  request.onsuccess = () => {
+    signal?.removeEventListener('abort', abort);
+    if (signal?.aborted) request.result.close();
+    else resolve(request.result);
+  };
+  request.onerror = () => {
+    signal?.removeEventListener('abort', abort);
+    reject(request.error ?? new Error('Unable to open semantic index'));
+  };
   return promise;
 }
 
@@ -84,7 +97,7 @@ async function withStore<T>(
 }
 
 function remoteSemanticAvailable(): boolean {
-  return !remoteSemanticFailed && projectStoreRemoteAvailable() && projectStoreWriteCredential();
+  return projectStoreRemoteAvailable() && projectStoreWriteCredential();
 }
 
 function toWireVector(vector: ArrayLike<number>): number[] {
@@ -95,9 +108,8 @@ function toWireVector(vector: ArrayLike<number>): number[] {
 export async function hybridSearchRemote(
   scopeId: string,
   query: string,
-  queryVector: ArrayLike<number>,
+  queryVector?: ArrayLike<number>,
 ): Promise<{ visual: SemanticMatch[]; text: HybridTextHit[] } | null> {
-  if (remoteSemanticFailed) return null;
   if (!projectStoreRemoteAvailable()) return null;
   try {
     const response = await fetch('/api/project-store/hybrid-search', {
@@ -105,11 +117,12 @@ export async function hybridSearchRemote(
       headers: { 'Content-Type': 'application/json', 'sec-fetch-site': 'same-origin' },
       body: JSON.stringify({
         query,
-        queryVector: toWireVector(queryVector),
+        queryVector: queryVector ? toWireVector(queryVector) : undefined,
         projectId: scopeId,
-        limit: 24,
+        limit: readSamplingConfig().resultLimit,
       }),
       cache: 'no-store',
+      signal: AbortSignal.timeout(3000),
     });
     if (!response.ok) throw new Error(`hybrid search failed: ${response.status}`);
     const body = await response.json() as {
@@ -142,7 +155,6 @@ export async function hybridSearchRemote(
     }
     return { visual, text };
   } catch {
-    remoteSemanticFailed = true;
     return null;
   }
 }
@@ -153,7 +165,6 @@ export async function searchSemanticVectorsRemote(
   queryVector: ArrayLike<number>,
   limit?: number,
 ): Promise<SemanticMatch[] | null> {
-  if (remoteSemanticFailed) return null;
   if (!projectStoreRemoteAvailable()) return null;
   const config = readSamplingConfig();
   try {
@@ -184,27 +195,39 @@ export async function searchSemanticVectorsRemote(
       score: Math.max(0, 1 - hit.distance * hit.distance / 2),
     }));
   } catch {
-    remoteSemanticFailed = true; // e.g. server-side index unavailable (not migrated)
+    // Retry on the next operation.
     return null;
   }
 }
 
-export async function readSemanticVectors(scopeId: string): Promise<SemanticVectorRecord[]> {
-  return withStore('readonly', (store, resolve, reject) => {
-    const request = store.index(SCOPE_MODEL_INDEX).getAll(IDBKeyRange.only([scopeId, SEMANTIC_MODEL_VERSION]));
-    request.onerror = () => reject(request.error);
-    request.onsuccess = () => resolve((request.result as StoredVector[])
-      .map((item) => ({
-        scopeId,
-        assetId: item.assetId,
-        sourceRevision: item.sourceRevision,
-        sampleTime: item.sampleTime,
-        sceneId: item.sceneId,
-        sceneStart: item.sceneStart,
-        sceneEnd: item.sceneEnd,
-        vector: item.vector,
-      })));
-  });
+export async function readSemanticVectors(scopeId: string, ids?: ReadonlySet<string>, signal?: AbortSignal): Promise<SemanticVectorRecord[]> {
+  const db = await openDatabase(signal);
+  try {
+    signal?.throwIfAborted();
+    const tx = db.transaction(STORE_NAME, 'readonly');
+    const store = tx.objectStore(STORE_NAME);
+    const abort = () => {
+      try { tx.abort(); } catch { /* already complete */ }
+    };
+    signal?.addEventListener('abort', abort, { once: true });
+    try {
+      const read = (index: string, key: string[]) => new Promise<StoredVector[]>((resolve, reject) => {
+        const req = store.index(index).getAll(IDBKeyRange.only(key));
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(signal?.reason ?? req.error);
+      });
+      const rows = ids && ids.size <= 128
+        ? (await Promise.all([...ids].map(id => read(SCOPE_ASSET_INDEX, [scopeId, id])))).flat()
+        : await read(SCOPE_MODEL_INDEX, [scopeId, SEMANTIC_MODEL_VERSION]);
+      signal?.throwIfAborted();
+      return rows.filter(r => r.modelVersion === SEMANTIC_MODEL_VERSION && (!ids || ids.has(r.assetId)))
+        .map(({ key: _key, modelVersion: _version, ...record }) => ({ ...record, scopeId }));
+    } finally {
+      signal?.removeEventListener('abort', abort);
+    }
+  } finally {
+    db.close();
+  }
 }
 
 export function replaceAssetVectors(
@@ -213,6 +236,8 @@ export function replaceAssetVectors(
   records: SemanticVectorRecord[],
 ): Promise<void> {
   return serializeScopeMutation(scopeId, async () => {
+    const generation = Date.now() + '-' + crypto.randomUUID();
+    let saved = false;
     if (remoteSemanticAvailable()) {
       try {
         await requestProjectStore({
@@ -221,6 +246,7 @@ export function replaceAssetVectors(
           assetId,
           samples: records.map((record) => ({
             assetId: record.assetId,
+            generation, samplingKey: record.samplingKey,
             sampleTime: record.sampleTime,
             sourceRevision: record.sourceRevision,
             sceneId: record.sceneId,
@@ -229,21 +255,27 @@ export function replaceAssetVectors(
             vector: toWireVector(record.vector),
           })),
         });
+        saved = true;
       } catch {
-        remoteSemanticFailed = true;
+        // Retry on the next operation.
       }
     }
-    // Local cache stays in sync either way (offline fallback + IDB cache);
-    // a cache failure must never break indexing (server copy is authoritative).
+    // Either store can independently back a query.
     await withStore<void>('readwrite', (store, resolve, reject) => {
       const request = store.index(SCOPE_ASSET_INDEX).getAllKeys(IDBKeyRange.only([scopeId, assetId]));
       request.onerror = () => reject(request.error);
       request.onsuccess = () => {
         for (const key of request.result) store.delete(key);
-        for (const record of records) store.put(toStoredVector(record));
+        for (const record of records) store.put({ ...toStoredVector(record), generation, pendingSync: !saved });
         store.transaction.oncomplete = () => resolve();
       };
-    }).catch(() => undefined);
+    }).catch(async error => {
+      if (!saved) throw error;
+      // A rolled-back transaction can leave stale frames for the same source.
+      // Never acknowledge success if that cache can still mask the replacement.
+      const previous = await readSemanticVectors(scopeId).catch(() => []);
+      if (previous.some(r => r.assetId === assetId)) throw error;
+    });
   });
 }
 
@@ -267,7 +299,7 @@ export async function pruneSemanticVectors(
           validSourceRevisions: validSourceRevisions ? Object.fromEntries(validSourceRevisions) : undefined,
         });
       } catch {
-        remoteSemanticFailed = true;
+        // Retry on the next operation.
       }
     }
     const existing = await readStoredVectors();
@@ -309,7 +341,7 @@ export async function clearSemanticVectors(scopeId: string): Promise<void> {
       try {
         await requestProjectStore({ operation: 'semantic-vectors-clear', scopeId });
       } catch {
-        remoteSemanticFailed = true;
+        // Retry on the next operation.
       }
     }
     const existing = await readStoredVectors();
@@ -338,8 +370,81 @@ function toStoredVector(record: SemanticVectorRecord): StoredVector {
     sourceRevision: record.sourceRevision,
     sceneId: record.sceneId,
     sceneStart: record.sceneStart,
+    samplingKey: record.samplingKey,
     sceneEnd: record.sceneEnd,
     sampleTime: record.sampleTime,
     vector: new Float32Array(record.vector),
   };
+}
+
+// Use the same current snapshot for panel and Agent, including SQLite-only legacy assets.
+export async function readFreshVectors(scopeId: string, assets: MediaAsset[], onPartial?: () => void, signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  const revisions = new Map(assets.map(a => [a.id, sourceRevisionOf(a)]));
+  let localError: unknown;
+  if (!revisions.size) return [];
+  const timeout = AbortSignal.timeout(15000);
+  const local = await readSemanticVectors(scopeId, new Set(revisions.keys()),
+    signal ? AbortSignal.any([signal, timeout]) : timeout).catch(error => {
+    localError = error;
+    return [] as SemanticVectorRecord[];
+  });
+  return recoverVectorCache(scopeId, revisions, local, localError, onPartial, signal);
+}
+
+export async function recoverVectorCache(scopeId: string, revisions: ReadonlyMap<string, string>,
+  local: SemanticVectorRecord[], localError?: unknown, onPartial?: () => void, signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  const fresh = (r: SemanticVectorRecord) => revisions.has(r.assetId) && revisions.get(r.assetId) === r.sourceRevision;
+  const result = local.filter(fresh);
+  const policy = samplingKey();
+  if (!revisions.size) return [];
+  if (!projectStoreRemoteAvailable()) {
+    if (localError) throw localError;
+    return result;
+  }
+  const ids = [...revisions.keys()];
+  const byId = new Map(result.map(r => [r.assetId, r]));
+  const deadline = AbortSignal.timeout(15000);
+  const bounded = signal ? AbortSignal.any([signal, deadline]) : deadline;
+  const recovered = new Map<string, SemanticVectorRecord[]>();
+  try {
+    for (let i = 0; i < ids.length; i += 128) {
+      const assetIds = ids.slice(i, i + 128);
+      const known = Object.fromEntries(assetIds.flatMap(id => {
+        const generation = byId.get(id)?.generation;
+        return generation ? [[id, generation]] : [];
+      }));
+      let manifest: string | undefined;
+      let after = 0;
+      const batch: SemanticVectorRecord[] = [];
+      for (;;) {
+        bounded.throwIfAborted();
+        const response = await requestProjectStore({ operation: 'semantic-vectors-read', scopeId, assetIds, after, known }, bounded);
+        bounded.throwIfAborted();
+        const page = (response as { semanticVectors: { manifest?: unknown; next: number | null; records: SemanticVectorRecord[] } }).semanticVectors;
+        const version = JSON.stringify(page.manifest);
+        if (after && version !== manifest) throw new Error('Index changed while reading pages');
+        manifest = version;
+        batch.push(...page.records.filter(fresh));
+        if (page.next === null) break;
+        if (!(page.next > after)) throw new Error('Invalid vector cursor');
+        after = page.next;
+      }
+      for (const record of batch) {
+        const prior = byId.get(record.assetId);
+        if (prior?.generation && (!record.generation || prior.generation >= record.generation)) continue;
+        if (prior && !record.generation && record.samplingKey !== policy) continue;
+        const group = recovered.get(record.assetId) ?? [];
+        group.push(record);
+        recovered.set(record.assetId, group);
+      }
+    }
+  } catch (error) {
+    signal?.throwIfAborted();
+    if (localError) throw error;
+    onPartial?.();
+  }
+  if (result.some(r => r.pendingSync && !recovered.has(r.assetId))) onPartial?.();
+  return result.filter(r => !recovered.has(r.assetId)).concat([...recovered.values()].flat());
 }

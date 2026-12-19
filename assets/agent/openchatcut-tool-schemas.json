@@ -506,8 +506,45 @@
           "limit": {
             "type": "integer",
             "minimum": 1,
-            "maximum": 50,
-            "description": "Maximum hits per modality; defaults to 12."
+            "maximum": 100,
+            "description": "Maximum per modality, defaults to local search settings."
+          },
+          "assetIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Selected IDs, exclusive with folderId."
+          },
+          "folderId": {
+            "type": "string",
+            "description": "Empty string for root."
+          },
+          "recursive": {
+            "type": "boolean"
+          },
+          "type": {
+            "type": "string",
+            "description": "Media kind, e.g. video or image."
+          },
+          "favoritesOnly": {
+            "type": "boolean"
+          },
+          "unused": {
+            "type": "boolean"
+          },
+          "orientation": {
+            "type": "string",
+            "enum": [
+              "wide",
+              "tall",
+              "square"
+            ]
+          },
+          "minSeconds": {
+            "type": "number",
+            "minimum": 0,
+            "description": "Minimum usable visual segment duration."
           }
         },
         "required": [
@@ -5763,8 +5800,45 @@
           "limit": {
             "type": "integer",
             "minimum": 1,
-            "maximum": 50,
-            "description": "Maximum hits per modality; defaults to 12."
+            "maximum": 100,
+            "description": "Maximum per modality, defaults to local search settings."
+          },
+          "assetIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Selected IDs, exclusive with folderId."
+          },
+          "folderId": {
+            "type": "string",
+            "description": "Empty string for root."
+          },
+          "recursive": {
+            "type": "boolean"
+          },
+          "type": {
+            "type": "string",
+            "description": "Media kind, e.g. video or image."
+          },
+          "favoritesOnly": {
+            "type": "boolean"
+          },
+          "unused": {
+            "type": "boolean"
+          },
+          "orientation": {
+            "type": "string",
+            "enum": [
+              "wide",
+              "tall",
+              "square"
+            ]
+          },
+          "minSeconds": {
+            "type": "number",
+            "minimum": 0,
+            "description": "Minimum usable visual segment duration."
           }
         },
         "required": [

@@ -18,24 +18,24 @@ assert.deepEqual(
 );
 assert.deepEqual(
   normalizeSamplingConfig({ intervalSeconds: 30 }),
-  { intervalSeconds: 30, maxFallbackFrames: 12, maxSceneFrames: 96, resultLimit: 24, relativeFloor: 0.85, duplicateThreshold: 0.985, longVideoSeconds: 60 },
+  { scanLanes: 0, enhanced: true, minimumScore: 0, intervalSeconds: 30, maxFallbackFrames: 12, maxSceneFrames: 96, resultLimit: 24, relativeFloor: 0.85, duplicateThreshold: 0.985, longVideoSeconds: 60 },
   'partial patch keeps defaults for the remaining fields',
 );
 assert.deepEqual(
   normalizeSamplingConfig({ intervalSeconds: 0, maxFallbackFrames: 999, maxSceneFrames: -3 }),
-  { intervalSeconds: 1, maxFallbackFrames: 480, maxSceneFrames: 1, resultLimit: 24, relativeFloor: 0.85, duplicateThreshold: 0.985, longVideoSeconds: 60 },
+  { scanLanes: 0, enhanced: true, minimumScore: 0, intervalSeconds: 1, maxFallbackFrames: 480, maxSceneFrames: 1, resultLimit: 24, relativeFloor: 0.85, duplicateThreshold: 0.985, longVideoSeconds: 60 },
   'out-of-range values are clamped to the documented bounds',
 );
 assert.deepEqual(
   normalizeSamplingConfig({ intervalSeconds: 'abc', maxFallbackFrames: 5, maxSceneFrames: 5 }),
-  { intervalSeconds: 15, maxFallbackFrames: 5, maxSceneFrames: 5, resultLimit: 24, relativeFloor: 0.85, duplicateThreshold: 0.985, longVideoSeconds: 60 },
+  { scanLanes: 0, enhanced: true, minimumScore: 0, intervalSeconds: 15, maxFallbackFrames: 5, maxSceneFrames: 5, resultLimit: 24, relativeFloor: 0.85, duplicateThreshold: 0.985, longVideoSeconds: 60 },
   'non-numeric fields fall back independently',
 );
 assert.deepEqual(
   normalizeSamplingConfig({
     resultLimit: 0, relativeFloor: 2, duplicateThreshold: -1, longVideoSeconds: 5,
   }),
-  { intervalSeconds: 15, maxFallbackFrames: 12, maxSceneFrames: 96, resultLimit: 1, relativeFloor: 1, duplicateThreshold: 0, longVideoSeconds: 10 },
+  { scanLanes: 0, enhanced: true, minimumScore: 0, intervalSeconds: 15, maxFallbackFrames: 12, maxSceneFrames: 96, resultLimit: 1, relativeFloor: 1, duplicateThreshold: 0, longVideoSeconds: 10 },
   'search parameters are clamped to their documented bounds',
 );
 assert.deepEqual(

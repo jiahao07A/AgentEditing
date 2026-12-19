@@ -92,12 +92,21 @@ export type ProjectStoreRequest =
     samples: Array<{
       assetId: string;
       sampleTime: number;
+      generation?: string;
+      samplingKey?: string;
       sourceRevision?: string;
       sceneId?: string;
       sceneStart?: number;
       sceneEnd?: number;
       vector: number[];
     }>;
+  }
+  | {
+    operation: 'semantic-vectors-read';
+    known?: Record<string, string>;
+    scopeId: string;
+    assetIds: string[];
+    after: number;
   }
   | {
     operation: 'semantic-vectors-search';

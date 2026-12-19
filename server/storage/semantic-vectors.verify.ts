@@ -28,7 +28,7 @@ async function main(): Promise<void> {
       clearSemanticVectors,
       pruneSemanticVectors,
       resetSemanticVectorsForTests,
-      searchSemanticVectors,
+      readVectorPage, searchSemanticVectors,
       semanticVectorsAvailable,
       upsertSemanticVectors,
     } = await import('./semantic-vectors.ts');
@@ -48,10 +48,27 @@ async function main(): Promise<void> {
 
     // ── replace semantics: re-upserting an asset drops its old samples ──
     upsertSemanticVectors('project-a', 'asset-1', [
-      { assetId: 'asset-1', sampleTime: 0, sourceRevision: 'rev-2', vector: vector(1) },
+      { assetId: 'asset-1', sampleTime: 0, sourceRevision: 'rev-2', samplingKey: 'dense1', generation: '200-new', vector: vector(1) },
     ]);
 
     // ── search: query close to asset-1 → asset-1 first, distances ascending ──
+    const page = readVectorPage({ scopeId: 'project-a', assetIds: ['asset-1'], after: 0 });
+    assert.equal(page.records.length, 1);
+    assert.deepEqual(page.records[0]!.vector, vector(1).map(Math.fround));
+    assert.equal(page.records[0]!.generation, '200-new');
+    assert.equal(readVectorPage({ scopeId: 'project-a', assetIds: ['asset-1'], after: 0,
+      known: { 'asset-1': '200-new' } }).records.length, 0);
+    assert.equal(page.records[0]!.samplingKey, 'dense1');
+    assert.equal(page.records[0]!.sourceRevision, 'rev-2');
+    upsertSemanticVectors('pages', 'a', Array.from({ length: 130 }, (_, i) => ({
+      assetId: 'a', sourceRevision: 'rev', sampleTime: i, vector: vector(1),
+    })));
+    const request = { scopeId: 'pages', assetIds: ['a', 'b'], after: 0 };
+    const first = readVectorPage(request);
+    assert.equal(first.records.length, 128);
+    const last = readVectorPage({ ...request, after: first.next! });
+    assert.deepEqual(last.records.map(r => r.sampleTime), [128, 129]);
+    assert.equal(last.next, null);
     const hits = searchSemanticVectors('project-a', vector(1), 10);
     assert.equal(hits.length, 2, 'both assets remain searchable');
     assert.equal(hits[0]!.assetId, 'asset-1', 'the nearest asset must rank first');
@@ -105,6 +122,8 @@ async function main(): Promise<void> {
 
     console.log('✓ semantic-vectors verify: upsert/replace/search/scope-isolation/prune/clear/reopen all passed');
   } finally {
+    (await import('./semantic-vectors.ts')).resetSemanticVectorsForTests();
+    (await import('./sqlite-store.ts')).resetSqliteStoreForTests();
     if (previousEnv === undefined) delete process.env.OPENCHATCUT_SQLITE_STORE;
     else process.env.OPENCHATCUT_SQLITE_STORE = previousEnv;
     restoreHome();

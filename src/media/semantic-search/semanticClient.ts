@@ -34,17 +34,35 @@ export class SemanticClient {
     this.createWorker = createWorker;
   }
 
+  private loaded = false;
+  get ready() { return this.loaded; }
+
+  private requestedDevice?: SemanticDevice;
+
+  get usesBrowserCpu() {
+    const native = (this.worker as (Worker & { nativeActive?: boolean }) | null)?.nativeActive;
+    return this.requestedDevice === 'wasm' && !native;
+  }
+
   load(device: SemanticDevice, onProgress?: ProgressListener): Promise<void> {
-    return this.request({ id: this.nextId(), type: 'load', device }, onProgress).then(requireLoaded);
+    this.loaded = false;
+    this.requestedDevice = device;
+    const request = this.request({ id: this.nextId(), type: 'load', device }, onProgress);
+    const worker = this.worker;
+    return request.then(result => {
+      requireLoaded(result);
+      if (!worker || worker !== this.worker) throw semanticAbortError();
+      this.loaded = true;
+    });
   }
 
   embedText(text: string): Promise<number[]> {
     return this.request({ id: this.nextId(), type: 'embed-text', text }).then(requireVector);
   }
 
-  embedImage(frame: FramePixels): Promise<number[]> {
+  embedImage(frame: FramePixels, signal?: AbortSignal): Promise<number[]> {
     const request: WorkerRequest = { id: this.nextId(), type: 'embed-image', frame };
-    return this.request(request, undefined, [frame.data.buffer as ArrayBuffer]).then(requireVector);
+    return this.request(request, undefined, [frame.data.buffer as ArrayBuffer], signal).then(requireVector);
   }
 
   findDuplicateAssets(
@@ -149,6 +167,7 @@ export class SemanticClient {
   }
 
   private failAll(error: Error): void {
+    this.loaded = false;
     this.worker?.terminate();
     this.worker = null;
     for (const [id, pending] of this.pending) {
@@ -208,4 +227,18 @@ function isWorkerResult(value: unknown): value is WorkerResult {
       && typeof item.rightAssetId === 'string'
       && typeof item.score === 'number';
   });
+}
+
+// Keep model-free duplicate scans independent of the loaded inference backend.
+// Oversized native messages can fall back without replacing the inference worker.
+export async function scanDuplicates(records: SemanticVectorRecord[], signal: AbortSignal,
+  factory?: SemanticWorkerFactory) {
+  if (!records.length) return [];
+  const scanner = new SemanticClient(factory ?? (() =>
+    new Worker(new URL('./semantic.worker.ts', import.meta.url), { type: 'module' })));
+  try {
+    return await scanner.findDuplicateAssets(records, undefined, signal);
+  } finally {
+    scanner.dispose();
+  }
 }

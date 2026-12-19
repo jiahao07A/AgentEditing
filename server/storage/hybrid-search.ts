@@ -53,10 +53,10 @@ export function hybridSearch(
   options: HybridSearchOptions = {},
 ): HybridHit[] {
   if (!sqliteStoreReady()) return [];
-  const bounded = Math.min(50, Math.max(1, Math.round(Number(options.limit) || 20)));
+  const bounded = Math.min(100, Math.max(1, Math.round(Number(options.limit) || 20)));
   const lanes: Array<Array<{ id: string; hit: Omit<HybridHit, 'score'> }>> = [];
 
-  const textHits = searchContent(query, { projectId: options.projectId, limit: 50 });
+  const textHits = searchContent(query, { projectId: options.projectId, limit: Math.max(50, bounded) });
   if (textHits.length > 0) {
     lanes.push(textHits.map((hit) => ({
       id: `text:${hit.kind}:${hit.ref}`,

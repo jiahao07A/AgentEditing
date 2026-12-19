@@ -365,7 +365,7 @@ export function isProjectStoreRequest(value: unknown): value is ProjectStoreRequ
   if (value.operation === 'agent-run-lease') return isAgentRunLeaseRequest(value);
   if (value.operation === 'export-recovery-lease') return isExportRecoveryLeaseRequest(value);
   if (value.operation === 'semantic-vectors-upsert') {
-    return Object.keys(value).length === 3
+    return Object.keys(value).length === 4
       && typeof value.scopeId === 'string' && VALID_AGENT_PROJECT_ID.test(value.scopeId)
       && typeof value.assetId === 'string' && VALID_AGENT_PROJECT_ID.test(value.assetId)
       && Array.isArray(value.samples)
@@ -381,8 +381,18 @@ export function isProjectStoreRequest(value: unknown): value is ProjectStoreRequ
         && ((sample as { vector: unknown[] }).vector.length === SEMANTIC_EMBEDDING_DIMENSION)
       ));
   }
+  if (value.operation === 'semantic-vectors-read') {
+    return (Object.keys(value).length === 4 || (Object.keys(value).length === 5 && Object.hasOwn(value, 'known')))
+      && (value.known === undefined || (value.known !== null && typeof value.known === 'object'
+        && !Array.isArray(value.known) && Object.entries(value.known).length <= 128
+        && Object.entries(value.known).every(([id, v]) => VALID_AGENT_PROJECT_ID.test(id) && typeof v === 'string' && v.length <= 80)))
+      && typeof value.scopeId === 'string' && VALID_AGENT_PROJECT_ID.test(value.scopeId)
+      && Array.isArray(value.assetIds) && value.assetIds.length > 0 && value.assetIds.length <= 128
+      && value.assetIds.every(id => typeof id === 'string' && VALID_AGENT_PROJECT_ID.test(id))
+      && typeof value.after === 'number' && Number.isSafeInteger(value.after) && value.after >= 0;
+  }
   if (value.operation === 'semantic-vectors-search') {
-    return Object.keys(value).length === 3
+    return Object.keys(value).length === 4
       && typeof value.scopeId === 'string' && VALID_AGENT_PROJECT_ID.test(value.scopeId)
       && Array.isArray(value.queryVector)
       && value.queryVector.length === SEMANTIC_EMBEDDING_DIMENSION

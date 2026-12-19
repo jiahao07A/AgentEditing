@@ -19,6 +19,8 @@ const MODEL_VERSION = SEMANTIC_INFERENCE_CONTRACT.id;
 export interface SemanticVectorSample {
   assetId: string;
   sampleTime: number;
+  generation?: string;
+  samplingKey?: string;
   sourceRevision?: string;
   sceneId?: string;
   sceneStart?: number;
@@ -64,6 +66,13 @@ function openConnection(): DatabaseSync | null {
       embedding float[${VEC_DIMENSION}], scope_id text, asset_id text, sample_time float,
       source_revision text, scene_id text, scene_start float, scene_end float, model_version text
     )`);
+    // vec0 cannot ALTER an existing virtual table. Keep old vectors readable.
+    db.exec(`CREATE TABLE IF NOT EXISTS semantic_sampling (
+      scope_id TEXT, asset_id TEXT, sampling_key TEXT, PRIMARY KEY (scope_id, asset_id)
+    )`);
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('semantic_sampling') WHERE name='generation'").get()) {
+      db.exec('ALTER TABLE semantic_sampling ADD COLUMN generation TEXT');
+    }
     connection = db;
     return db;
   } catch {
@@ -109,7 +118,9 @@ export function upsertSemanticVectors(
   if (!validAssetId(scopeId) || !validAssetId(assetId)) throw new Error('invalid semantic vector scope/asset id');
   if (!Array.isArray(samples) || samples.length > 512) throw new Error('invalid semantic vector batch');
   for (const sample of samples) {
-    if (!validAssetId(sample.assetId) || !validVector(sample.vector)) {
+    if ((sample.generation !== undefined && (typeof sample.generation !== 'string' || sample.generation.length > 80))
+      || sample.assetId !== assetId || !validVector(sample.vector)
+      || (sample.samplingKey !== undefined && (typeof sample.samplingKey !== 'string' || sample.samplingKey.length > 128))) {
       throw new Error('invalid semantic vector sample');
     }
   }
@@ -134,6 +145,8 @@ export function upsertSemanticVectors(
         MODEL_VERSION,
       );
     }
+    db.prepare('INSERT OR REPLACE INTO semantic_sampling (scope_id, asset_id, sampling_key, generation) VALUES (?, ?, ?, ?)')
+      .run(scopeId, assetId, samples[0]?.samplingKey ?? null, samples[0]?.generation ?? null);
     db.exec('COMMIT');
   } catch (error) {
     db.exec('ROLLBACK');
@@ -208,11 +221,49 @@ export function pruneSemanticVectors(
       remove.run(row.rowid);
     }
   }
+  const forget = db.prepare('DELETE FROM semantic_sampling WHERE scope_id = ? AND asset_id = ?');
+  for (const id of new Set(rows.map(row => row.asset_id))) if (!valid.has(id)) forget.run(scopeId, id);
   return { staleModelRemoved, staleSourceRemoved };
 }
 
 /** Remove every vector of a scope. */
 export function clearSemanticVectors(scopeId: string): void {
   if (!validAssetId(scopeId)) throw new Error('invalid semantic vector scope id');
+  requireConnection().prepare('DELETE FROM semantic_sampling WHERE scope_id = ?').run(scopeId);
   requireConnection().prepare(`DELETE FROM ${VEC_TABLE} WHERE scope_id = ?`).run(scopeId);
+}
+
+// Recover a missing browser cache in bounded pages without applying a query TopK.
+export function readVectorPage({ scopeId, assetIds, after, known }: {
+  scopeId: string; assetIds: string[]; after: number; known?: Record<string, string>;
+}) {
+  if (!validAssetId(scopeId) || !Array.isArray(assetIds) || !assetIds.length || assetIds.length > 128
+    || !assetIds.every(validAssetId) || !Number.isSafeInteger(after) || after < 0) {
+    throw new Error('Invalid semantic vector page');
+  }
+  const keys = requireConnection().prepare(`SELECT asset_id, sampling_key, generation FROM semantic_sampling
+    WHERE scope_id = ? AND asset_id IN (${assetIds.map(() => '?').join(',')}) ORDER BY asset_id`)
+    .all(scopeId, ...assetIds) as Array<{ asset_id: string; sampling_key: string | null; generation: string | null }>;
+  const versions = new Map(keys.map(k => [k.asset_id, k]));
+  const manifest = keys.map(k => [k.asset_id, k.generation]);
+  assetIds = assetIds.filter(id => !versions.get(id)?.generation || known?.[id] !== versions.get(id)?.generation);
+  if (!assetIds.length) return { manifest, records: [], next: null };
+  const rows = requireConnection().prepare(`SELECT rowid, asset_id, sample_time, source_revision,
+    scene_id, scene_start, scene_end, embedding FROM ${VEC_TABLE}
+    WHERE scope_id = ? AND model_version = ? AND rowid > ?
+      AND asset_id IN (${assetIds.map(() => '?').join(',')}) ORDER BY rowid LIMIT 128`)
+    .all(scopeId, MODEL_VERSION, after, ...assetIds) as Array<{
+      rowid: number; asset_id: string; sample_time: number; source_revision: string;
+      scene_id: string; scene_start: number; scene_end: number; embedding: Uint8Array;
+    }>;
+  return {
+    manifest, next: rows.length === 128 ? rows.at(-1)!.rowid : null,
+    records: rows.map(row => ({
+      scopeId, samplingKey: versions.get(row.asset_id)?.sampling_key ?? undefined,
+      generation: versions.get(row.asset_id)?.generation ?? undefined, assetId: row.asset_id, sampleTime: row.sample_time, sourceRevision: row.source_revision,
+      sceneId: row.scene_id || undefined, sceneStart: row.scene_start < 0 ? undefined : row.scene_start,
+      sceneEnd: row.scene_end < 0 ? undefined : row.scene_end,
+      vector: Array.from(new Float32Array(Uint8Array.from(row.embedding).buffer)),
+    })),
+  };
 }

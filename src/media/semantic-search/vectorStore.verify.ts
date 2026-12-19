@@ -1,3 +1,5 @@
+import { samplingKey } from './samplingConfig';
+import { isProjectStoreRequest } from '../../../shared/project-store-validation';
 // Phase C verify: semantic vector store routes writes/search/prune/clear to
 // the project store (server → sqlite-vec) when reachable, keeps IndexedDB as
 // the offline fallback. Node run: window mock for the transport; the IDB
@@ -5,7 +7,7 @@
 import assert from 'node:assert/strict';
 import { SEMANTIC_MODEL_VERSION } from './types';
 import {
-  clearSemanticVectors,
+  clearSemanticVectors, readFreshVectors, recoverVectorCache,
   pruneSemanticVectors,
   replaceAssetVectors,
   searchSemanticVectorsRemote,
@@ -47,6 +49,8 @@ async function main(): Promise<void> {
     assetId: string;
     samples: Array<{ vector: number[] }>;
   };
+  assert.ok(isProjectStoreRequest(upsert));
+  assert.ok(isProjectStoreRequest({ operation: 'semantic-vectors-read', scopeId: 'project-a', assetIds: ['a'], after: 0 }));
   assert.equal(upsert.operation, 'semantic-vectors-upsert');
   assert.equal(upsert.scopeId, 'project-a');
   assert.equal(upsert.assetId, 'asset-1');
@@ -86,6 +90,41 @@ async function main(): Promise<void> {
   assert.equal(hits[0]!.sceneId, undefined, 'empty scene defaults must normalize to undefined');
   assert.ok(hits[0]!.score > 0.9, 'distance 0.2 → cosine score ≈ 0.98');
   assert.equal(hits[0]!.sourceRevision, 'rev-1');
+
+  const desktop = window.openChatCutDesktop!;
+  const original = desktop.projectStore;
+  Object.assign(desktop, { projectStore: async () => ({ semanticVectors: {
+    records: [record('asset-1', 0), record('asset-2', 1)], next: null,
+  } }) });
+  const recovered = await readFreshVectors('project-a', [{
+    id: 'asset-1', src: '/demo', name: 'demo', durationInFrames: 30, kind: 'video', sourceRevision: 'rev-1',
+  }]);
+  assert.equal(recovered.length, 1);
+  const old = { ...record('asset-1', 1), samplingKey: 'fast' };
+  const latest = { ...record('asset-1', 9), samplingKey: samplingKey() };
+  const revisions = new Map([['asset-1', 'rev-1']]);
+  Object.assign(desktop, { projectStore: async () => ({ semanticVectors: { records: [latest], next: null } }) });
+  assert.deepEqual(await recoverVectorCache('project-a', revisions, [old]), [latest]);
+  const updated = { ...latest, generation: '200-new' };
+  const previous = { ...latest, generation: '100-old', sampleTime: 1 };
+  Object.assign(desktop, { projectStore: async () => ({ semanticVectors: { records: [updated], next: null } }) });
+  assert.deepEqual(await recoverVectorCache('project-a', revisions, [previous]), [updated]);
+  const controller = new AbortController();
+  let pages = 0;
+  Object.assign(desktop, { projectStore: async () => {
+    pages++;
+    if (pages === 1) return { semanticVectors: { records: [updated], next: 1 } };
+    controller.abort();
+    return new Promise(() => {});
+  } });
+  await assert.rejects(recoverVectorCache('project-a', revisions, [previous], undefined, undefined, controller.signal),
+    { name: 'AbortError' });
+  assert.equal(pages, 2);
+  Object.assign(desktop, { projectStore: async () => { throw new Error('offline'); } });
+  let partial = false;
+  assert.deepEqual(await recoverVectorCache('project-a', revisions, [old], undefined, () => { partial = true; }), [old]);
+  assert.ok(partial);
+  Object.assign(desktop, { projectStore: original });
 
   // ── prune + clear → server requests ──
   await pruneSemanticVectors('project-a', new Set(['asset-1']));

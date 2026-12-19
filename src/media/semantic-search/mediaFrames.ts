@@ -1,3 +1,4 @@
+import { scanForIndex, type PendingScan, type ReportStage } from './indexSceneScan';
 import type { MediaAsset } from '../../editor/types';
 import type { FramePixels } from './types';
 import {
@@ -25,7 +26,9 @@ const throwIfAborted = (signal: AbortSignal) => {
 
 function waitForMedia(target: HTMLImageElement | HTMLVideoElement, eventName: string, signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => onError(), 20_000);
     const cleanup = () => {
+      clearTimeout(timer);
       target.removeEventListener(eventName, onReady);
       target.removeEventListener('error', onError);
       signal.removeEventListener('abort', onAbort);
@@ -155,13 +158,14 @@ export function sceneAwareSamplePlan(
 export async function detectSceneBoundaries(
   asset: MediaAsset,
   signal: AbortSignal,
+  minSceneMs = 250,
 ): Promise<number[] | null> {
   if (!asset.src.startsWith('/media/uploads/')) return null;
   try {
     const response = await fetch('/api/detect-scenes', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ src: asset.src, minSceneMs: 250, maxScenes: MAX_DETECTED_SCENES }),
+      body: JSON.stringify({ src: asset.src, minSceneMs, maxScenes: MAX_DETECTED_SCENES }),
       signal,
     });
     if (!response.ok) return null;
@@ -175,18 +179,61 @@ export async function detectSceneBoundaries(
   }
 }
 
-async function scenePlanForLongVideo(
-  asset: MediaAsset,
-  duration: number,
-  signal: AbortSignal,
-  config: SemanticSamplingConfig,
-): Promise<SceneSamplePlan[] | null> {
-  if (duration < config.longVideoSeconds) return null;
-  const boundaries = await detectSceneBoundaries(asset, signal);
-  return boundaries ? sceneAwareSamplePlan(duration, boundaries, config.maxSceneFrames) : null;
+export function enhancedPlan(duration: number, cuts: number[] | null, config = readSamplingConfig()): SceneSamplePlan[] {
+  if (!Number.isFinite(duration) || duration <= MIN_VIDEO_DURATION_SECONDS) return [{ sampleTime: 0 }];
+  const cap = cuts ? config.maxSceneFrames : config.maxFallbackFrames;
+  const shots = cuts ? sceneAwareSamplePlan(duration, cuts, Number.MAX_SAFE_INTEGER)
+    : [{ sampleTime: duration / 2, sceneStart: 0, sceneEnd: duration }];
+  if (shots.length > cap) {
+    if (cap < 3) return cap === 1 ? [shots[0]!] : [shots[0]!, shots.at(-1)!];
+    const inner = shots.slice(1, -1).sort((a,b) =>
+      (a.sceneEnd! - a.sceneStart!) - (b.sceneEnd! - b.sceneStart!));
+    const flash = inner.filter(s => s.sceneEnd! - s.sceneStart! <= 1);
+    const selected = new Set(evenlySelect(flash, cap - 2));
+    const other = shots.slice(1, -1).filter(s => !selected.has(s));
+    return [shots[0]!, ...selected, ...evenlySelect(other, cap - 2 - selected.size), shots.at(-1)!]
+      .sort((a, b) => a.sampleTime - b.sampleTime);
+  }
+  const counts = shots.map(() => 1);
+  for (let slot = shots.length; slot < cap; slot++) {
+    let best = -1, gap = 0;
+    shots.forEach((shot, i) => {
+      const length = shot.sceneEnd! - shot.sceneStart!;
+      const target = Math.max(length >= 1 ? 3 : 1, Math.ceil(length / config.intervalSeconds) + 1);
+      if (counts[i]! < target && length / counts[i]! > gap) {
+        best = i;
+        gap = length / counts[i]!;
+      }
+    });
+    if (best < 0) break;
+    counts[best] = counts[best]! + 1;
+  }
+  return shots.flatMap((shot, i) => {
+    const n = counts[i]!;
+    const start = shot.sceneStart!, length = shot.sceneEnd! - start;
+    const margin = Math.min(0.15, length / 10);
+    return Array.from({ length: n }, (_, j) => {
+      const sampleTime = n === 1 ? shot.sampleTime : start + margin + j * (length - 2 * margin) / (n - 1);
+      return cuts ? { ...shot, sampleTime } : { sampleTime };
+    });
+  });
 }
 
-async function sampleVideo(asset: MediaAsset, signal: AbortSignal): Promise<FramePixels[]> {
+export function nearlyStatic(a: FramePixels, b: FramePixels) {
+  if (a.sceneId !== b.sceneId || a.data.length !== b.data.length) return false;
+  let delta = 0, count = 0, changed = 0;
+  for (let i = 0; i < a.data.length; i += 4 * 17) {
+    for (let k = i; k < i + 3; k++) {
+      const difference = Math.abs(a.data[k]! - b.data[k]!);
+      if (difference > 40 && ++changed >= 6) return false;
+      delta += difference;
+      count++;
+    }
+  }
+  return delta < count * 1.5;
+}
+
+async function sampleVideo(asset: MediaAsset, signal: AbortSignal, config: SemanticSamplingConfig, report: ReportStage, pending?: PendingScan, fallback?: (reason: string) => void): Promise<FramePixels[]> {
   const video = document.createElement('video');
   video.crossOrigin = 'anonymous';
   video.preload = 'auto';
@@ -194,14 +241,21 @@ async function sampleVideo(asset: MediaAsset, signal: AbortSignal): Promise<Fram
   video.src = asset.src;
   try {
     await waitForMedia(video, 'loadeddata', signal);
-    const config = readSamplingConfig();
-    const plan = await scenePlanForLongVideo(asset, video.duration, signal, config)
-      ?? fallbackSamplePlan(video.duration, config);
+    const needsScan = config.enhanced || video.duration >= config.longVideoSeconds;
+    const cuts = pending ? await pending(report) : needsScan
+      ? await scanForIndex(asset.src, video.duration, config.enhanced ? 100 : 250, signal, report)
+      : null;
+    if (needsScan && cuts === null) fallback?.(asset.src.startsWith('/media/uploads/') ? 'failed' : 'unsupported');
+    const plan = config.enhanced ? enhancedPlan(video.duration, cuts, config)
+      : cuts ? sceneAwareSamplePlan(video.duration, cuts, config.maxSceneFrames)
+        : fallbackSamplePlan(video.duration, config);
     const frames: FramePixels[] = [];
-    for (const sample of plan) {
+    for (const [index, sample] of plan.entries()) {
+      report('sampling', index + 1, plan.length);
       throwIfAborted(signal);
       await seekVideo(video, sample.sampleTime, signal);
-      frames.push(capturePixels(video, video.videoWidth, video.videoHeight, sample));
+      const frame = capturePixels(video, video.videoWidth, video.videoHeight, sample);
+      if (!config.enhanced || !frames.length || !nearlyStatic(frames.at(-1)!, frame)) frames.push(frame);
     }
     return frames;
   } finally {
@@ -213,7 +267,7 @@ async function sampleVideo(asset: MediaAsset, signal: AbortSignal): Promise<Fram
 export const isSemanticMedia = (asset: MediaAsset) =>
   asset.kind === 'video' || asset.kind === 'image' || asset.kind === 'gif' || asset.kind === 'svg';
 
-export async function sampleAssetFrames(asset: MediaAsset, signal: AbortSignal): Promise<FramePixels[]> {
+export async function sampleAssetFrames(asset: MediaAsset, signal: AbortSignal, config = readSamplingConfig(), report: ReportStage = () => {}, pending?: PendingScan, fallback?: (reason: string) => void): Promise<FramePixels[]> {
   throwIfAborted(signal);
-  return asset.kind === 'video' ? sampleVideo(asset, signal) : sampleImage(asset, signal);
+  return asset.kind === 'video' ? sampleVideo(asset, signal, config, report, pending, fallback) : sampleImage(asset, signal);
 }

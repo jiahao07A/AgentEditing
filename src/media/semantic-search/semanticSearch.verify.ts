@@ -1,3 +1,4 @@
+import { scanDuplicates } from './semanticClient';
 import assert from 'node:assert/strict';
 import { SemanticClient } from './semanticClient';
 import { resolveSemanticPanelRect } from './semanticPanelPosition';
@@ -192,3 +193,27 @@ assert.equal(
   434,
   'the floating panel opens above the trigger near the viewport edge',
 );
+
+const reusableWorker = new FakeSemanticWorker();
+const reusable = new SemanticClient(() => reusableWorker as unknown as Worker);
+const loaded = reusable.load('wasm');
+reusableWorker.respond({ id: reusableWorker.requests[0]!.id, type: 'result', result: { type: 'loaded' } });
+await loaded;
+const abortFrame = new AbortController();
+const interrupted = reusable.embedImage({ data: new Uint8ClampedArray(4), width: 1, height: 1, sampleTime: 0 }, abortFrame.signal);
+abortFrame.abort();
+await assert.rejects(interrupted, { name: 'AbortError' });
+assert.equal(reusableWorker.terminated, false);
+assert.equal(reusable.ready, true);
+const separate = new FakeSemanticWorker();
+const scanTask = scanDuplicates(exactRecords, new AbortController().signal, () => separate as unknown as Worker);
+separate.respond({ id: separate.requests[0]!.id, type: 'result', result: { type: 'duplicates', matches: [] } });
+await scanTask;
+assert.equal(separate.terminated, true);
+assert.equal(reusableWorker.terminated, false);
+const afterCancel = reusable.embedText('test');
+reusableWorker.respond({ id: reusableWorker.requests[2]!.id, type: 'result',
+  result: { type: 'embedding', vector: Array(512).fill(0) } });
+assert.equal((await afterCancel).length, 512);
+reusable.dispose();
+assert.equal(reusable.ready, false);

@@ -9,6 +9,9 @@
 // always fall back to the defaults — bad storage must never break indexing.
 
 export interface SemanticSamplingConfig {
+  readonly enhanced: boolean;
+  readonly scanLanes: number;
+  readonly minimumScore: number;
   /** Fallback interval between samples when scene detection is unavailable (seconds). */
   readonly intervalSeconds: number;
   /** Hard cap on fallback-mode sample count (per asset). */
@@ -25,7 +28,11 @@ export interface SemanticSamplingConfig {
   readonly longVideoSeconds: number;
 }
 
+// Opt-in only. See semantic-baseline.md for the short-clip calibration set.
+export const SHORT_CLIP_FLOOR = 0.39;
+
 export const DEFAULT_SAMPLING_CONFIG: SemanticSamplingConfig = {
+  scanLanes: 0, enhanced: true, minimumScore: 0,
   intervalSeconds: 15,
   maxFallbackFrames: 12,
   maxSceneFrames: 96,
@@ -70,6 +77,9 @@ function finiteDuplicateThreshold(value: unknown, fallback: number): number {
 export function normalizeSamplingConfig(value: unknown): SemanticSamplingConfig {
   const record = (value && typeof value === 'object' ? value : {}) as Record<string, unknown>;
   return {
+    scanLanes: finiteInt(record.scanLanes, 0, 0, 3),
+    enhanced: record.enhanced !== false,
+    minimumScore: finiteRatio(record.minimumScore, 0),
     intervalSeconds: finiteInt(
       record.intervalSeconds, DEFAULT_SAMPLING_CONFIG.intervalSeconds, INTERVAL_MIN, INTERVAL_MAX,
     ),
@@ -91,8 +101,8 @@ export function normalizeSamplingConfig(value: unknown): SemanticSamplingConfig 
 }
 
 export function readSamplingConfig(): SemanticSamplingConfig {
-  if (typeof localStorage === 'undefined') return DEFAULT_SAMPLING_CONFIG;
   try {
+    if (typeof localStorage === 'undefined') return DEFAULT_SAMPLING_CONFIG;
     const raw = localStorage.getItem(SAMPLING_CONFIG_KEY);
     if (!raw) return DEFAULT_SAMPLING_CONFIG;
     return normalizeSamplingConfig(JSON.parse(raw));
@@ -102,10 +112,15 @@ export function readSamplingConfig(): SemanticSamplingConfig {
 }
 
 export function writeSamplingConfig(config: SemanticSamplingConfig): void {
-  if (typeof localStorage === 'undefined') return;
   try {
+    if (typeof localStorage === 'undefined') return;
     localStorage.setItem(SAMPLING_CONFIG_KEY, JSON.stringify(normalizeSamplingConfig(config)));
   } catch {
     // Best-effort: in-memory defaults stay active for this session.
   }
+}
+
+export function samplingKey(c = readSamplingConfig()) {
+  return [c.enhanced ? 'dense1' : 'fast', c.intervalSeconds, c.maxFallbackFrames,
+    c.maxSceneFrames, c.longVideoSeconds].join(':');
 }

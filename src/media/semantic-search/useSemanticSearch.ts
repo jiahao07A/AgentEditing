@@ -5,10 +5,12 @@ import {
 import type { MediaAsset } from '../../editor/types';
 import { sourceRevisionOf } from '../../editor/mediaSourceRevision';
 import { isSemanticMedia } from './mediaFrames';
-import { indexSemanticAssets, isAbortError, loadWithFallback } from './semanticOperations';
-import { SemanticClient } from './semanticClient';
-import { rankSemanticMatches } from './vectorSearch';
-import { clearSemanticVectors, hybridSearchRemote, pruneSemanticVectors, readSemanticVectors, searchSemanticVectorsRemote } from './vectorStore';
+import { type IndexProgress, indexHealth, pendingIndexAssets, indexSemanticAssets, isAbortError, loadWithFallback } from './semanticOperations';
+import { SemanticClient, scanDuplicates } from './semanticClient';
+import { scopedAssets, visualSegments, type SearchScope, type SearchFilters } from './segmentQuery';
+import { readSamplingConfig, samplingKey } from './samplingConfig';
+import { spokenMediaSearchHits, type SpokenMediaSearchHit } from '../searchMedia';
+import { hybridSearchRemote, pruneSemanticVectors, readFreshVectors } from './vectorStore';
 import { fetchModelPackCatalog, fetchModelPackTask, installModelPack } from '../../../shared/model-packs/client';
 import type { ModelPackId } from '../../../shared/model-packs/catalog';
 import {
@@ -22,9 +24,16 @@ export interface SemanticSearchState {
   status: SemanticStatus;
   device: SemanticDevice | null;
   modelProgress: number;
+  detail?: IndexProgress['detail'];
   indexedAssets: number;
   totalAssets: number;
   skippedAssets: number;
+  partial?: boolean;
+  fallbackCount?: number;
+  retryCount?: number;
+  syncCount?: number;
+  cachePartial?: boolean;
+  spoken: SpokenMediaSearchHit[];
   matches: SemanticMatch[];
   textHits: HybridTextHit[];
   duplicates: DuplicateMatch[];
@@ -36,7 +45,7 @@ export interface SemanticSearchState {
 
 const initialState: SemanticSearchState = {
   status: 'idle', device: null, modelProgress: 0, indexedAssets: 0, totalAssets: 0, skippedAssets: 0,
-  matches: [], textHits: [], duplicates: [], error: null, pack: 'skipped', packProgress: 0,
+  partial: false, matches: [], spoken: [], textHits: [], duplicates: [], error: null, pack: 'skipped', packProgress: 0,
 };
 
 const SEMANTIC_PACK_ID: ModelPackId = 'visual-semantics-lite';
@@ -65,9 +74,9 @@ interface SemanticSnapshot {
 }
 type SnapshotRef = MutableRefObject<SemanticSnapshot>;
 
-export function useSemanticSearch(scopeId: string, assets: MediaAsset[]) {
+export function useSemanticSearch(scopeId: string, assets: MediaAsset[], fps = 30) {
   const lifecycle = useSemanticLifecycle(scopeId, assets);
-  const index = useIndexSemantic(scopeId, assets, lifecycle, lifecycle.refresh);
+  const index = useIndexSemantic(scopeId, assets, lifecycle, lifecycle.refresh, fps);
   const startEnable = useEnableSemantic(lifecycle.client, lifecycle.operation, lifecycle.setState, lifecycle.refresh);
   const enable = useCallback(async () => {
     const ready = await startEnable();
@@ -120,12 +129,23 @@ export function useSemanticSearch(scopeId: string, assets: MediaAsset[]) {
     }
   }, [enable, setState]);
   const queries = useSemanticQueries(
-    lifecycle.client, lifecycle.records, lifecycle.snapshot, lifecycle.snapshotRef, lifecycle.setState,
+    lifecycle.client, lifecycle.snapshot, lifecycle.snapshotRef, lifecycle.setState,
   );
   const cancel = useCancelSemantic(
     lifecycle.client, lifecycle.operation, lifecycle.duplicateOperation, lifecycle.setState,
   );
-  return { state: lifecycle.state, enable, installAndEnable, index, cancel, ...queries };
+  const key = samplingKey();
+  const outdated = lifecycle.records.current.some(r => r.samplingKey?.split(':uniform:')[0] !== key);
+  const checkDuplicates = async () => {
+    lifecycle.setState(current => ({ ...current, status: 'indexing', detail: undefined, totalAssets: 0 }));
+    try {
+      await lifecycle.refresh(true);
+      lifecycle.setState(current => ({ ...current, status: 'ready' }));
+    } catch (error) {
+      if (!isAbortError(error)) setFailure(lifecycle.setState, error);
+    }
+  };
+  return { browserCpu: lifecycle.client.current.usesBrowserCpu, checkDuplicates, outdated, state: lifecycle.state, enable, installAndEnable, index, cancel: () => { queries.invalidate(); cancel(); }, ...queries };
 }
 
 interface SemanticRuntime {
@@ -150,11 +170,18 @@ function useSemanticLifecycle(scopeId: string, assets: MediaAsset[]) {
     operation, duplicateOperation, records, modelChanged, setState,
   }), [client, duplicateOperation, modelChanged, operation, records, setState]);
   const snapshot = useMemo<SemanticSnapshot>(() => ({ scopeId, assets }), [scopeId, assets]);
+  // Searching needs live metadata. Indexing only depends on the source bytes and representation.
+  const identity = useMemo(() => JSON.stringify([scopeId, assets.map(a =>
+    [a.id, a.kind, a.src, a.durationInFrames, sourceRevisionOf(a)])]), [scopeId, assets]);
+  const indexSnapshot = useRef({ identity, snapshot });
+  if (indexSnapshot.current.identity !== identity) indexSnapshot.current = { identity, snapshot };
+  const indexRef = useRef(snapshot);
+  indexRef.current = indexSnapshot.current.snapshot;
   const snapshotRef = useRef(snapshot);
   const previousScope = useRef(scopeId);
   snapshotRef.current = snapshot;
-  useSemanticSnapshotEffects(scopeId, assets, snapshot, snapshotRef, previousScope, runtime);
-  const refresh = useSemanticRefresh(snapshot, snapshotRef, runtime);
+  useSemanticSnapshotEffects(scopeId, indexRef.current.assets, indexRef.current, indexRef, previousScope, runtime);
+  const refresh = useSemanticRefresh(indexRef.current, indexRef, runtime);
   return { state, ...runtime, snapshot, snapshotRef, refresh };
 }
 
@@ -181,7 +208,7 @@ function useSemanticSnapshotEffects(
   }, [assets, previousScope, runtime, scopeId]);
   useEffect(
     () => pruneMissingAssets(
-      snapshot, snapshotRef, runtime.records, runtime.modelChanged, runtime.setState,
+      snapshot, snapshotRef, runtime.records, runtime.modelChanged, runtime.setState, runtime.client.current.ready,
     ),
     [runtime, snapshot, snapshotRef],
   );
@@ -196,25 +223,33 @@ function useSemanticRefresh(
   snapshot: SemanticSnapshot,
   snapshotRef: SnapshotRef,
   runtime: SemanticRuntime,
-): () => Promise<void> {
-  return useCallback(async () => {
+): (manual?: boolean) => Promise<void> {
+  return useCallback(async (manual = false) => {
     const controller = new AbortController();
     runtime.duplicateOperation.current?.abort();
     runtime.duplicateOperation.current = controller;
     try {
-      const stored = await readSemanticVectors(snapshot.scopeId);
-      if (snapshotRef.current !== snapshot) throw semanticStaleResultError();
-      const revisions = new Map(snapshot.assets.map((asset) => [asset.id, sourceRevisionOf(asset)]));
-      const nextRecords = stored.filter((record) => (
-        record.sourceRevision === revisions.get(record.assetId)
-      ));
-      const duplicates = await runtime.client.current.findDuplicateAssets(
-        nextRecords, undefined, controller.signal,
-      );
-      if (snapshotRef.current !== snapshot) throw semanticStaleResultError();
+      let cachePartial = false;
+      const nextRecords = await readFreshVectors(snapshot.scopeId, snapshot.assets.filter(isSemanticMedia),
+        () => { cachePartial = true; }, controller.signal);
+      if (controller.signal.aborted || snapshotRef.current !== snapshot) throw semanticStaleResultError();
+      // Keep duplicate comparison bounded independently of enhanced sampling density.
+      const grouped = new Map<string, SemanticVectorRecord[]>();
+      for (const r of nextRecords) {
+        const group = grouped.get(r.assetId) ?? [];
+        group.push(r);
+        grouped.set(r.assetId, group);
+      }
+      const samples = [...grouped.values()].flatMap(group => {
+        group.sort((a, b) => a.sampleTime - b.sampleTime);
+        return group.length <= 8 ? group : Array.from({ length: 8 }, (_, i) => group[Math.round(i * (group.length - 1) / 7)]!);
+      });
+      const duplicates = !manual && grouped.size > 250 ? [] : await scanDuplicates(samples, controller.signal);
+      if (controller.signal.aborted || snapshotRef.current !== snapshot) throw semanticStaleResultError();
       runtime.records.current = nextRecords;
       const indexedAssets = new Set(nextRecords.map((record) => record.assetId)).size;
-      runtime.setState((current) => ({ ...current, indexedAssets, duplicates }));
+      const health = indexHealth(nextRecords);
+      runtime.setState(current => ({ ...current, indexedAssets, duplicates, ...health, cachePartial }));
     } finally {
       if (runtime.duplicateOperation.current === controller) runtime.duplicateOperation.current = null;
     }
@@ -227,6 +262,7 @@ function pruneMissingAssets(
   records: MutableRefObject<SemanticVectorRecord[]>,
   modelChanged: MutableRefObject<boolean>,
   setState: StateSetter,
+  ready: boolean,
 ) {
   const revisions = new Map(snapshot.assets.map((asset) => [asset.id, sourceRevisionOf(asset)]));
   const ids = new Set(revisions.keys());
@@ -234,8 +270,11 @@ function pruneMissingAssets(
     record.sourceRevision === revisions.get(record.assetId)
   ));
   const indexedAssets = new Set(records.current.map((record) => record.assetId)).size;
+  const health = indexHealth(records.current);
   setState((current) => ({
-    ...current, indexedAssets,
+    ...current, indexedAssets, ...health, cachePartial: false,
+    status: ['loading', 'searching', 'indexing'].includes(current.status) ? (ready ? 'ready' : 'idle') : current.status,
+    spoken: [], textHits: [],
     matches: current.matches.filter((match) => (
       match.sourceRevision === revisions.get(match.assetId)
     )),
@@ -267,7 +306,9 @@ function useEnableSemantic(
     let ready = false;
     try {
       await loadWithFallback(client.current, preferred, controller.signal, load);
+      if (controller.signal.aborted) return false;
       await refresh();
+      if (controller.signal.aborted) return false;
       setState((current) => ({ ...current, status: 'ready', modelProgress: 100 }));
       ready = true;
     } catch (reason) {
@@ -304,93 +345,88 @@ function useIndexSemantic(
   assets: MediaAsset[],
   lifecycle: SemanticLifecycle,
   refresh: () => Promise<void>,
+  fps: number,
 ) {
-  return useCallback(async () => {
+  return useCallback(async (rebuild = false) => {
+    if (lifecycle.operation.current) return;
     const controller = new AbortController();
     lifecycle.operation.current = controller;
-    const indexedIds = new Set(lifecycle.records.current.map((record) => record.assetId));
-    const pending = assets.filter(isSemanticMedia).filter((asset) => !indexedIds.has(asset.id));
+    const pending = pendingIndexAssets(assets.filter(isSemanticMedia), lifecycle.records.current, rebuild);
     lifecycle.setState((current) => ({
-      ...current, status: 'indexing', totalAssets: pending.length, indexedAssets: 0, skippedAssets: 0, error: null,
+      ...current, status: 'indexing', detail: undefined, totalAssets: pending.length, indexedAssets: 0, skippedAssets: 0, error: null,
     }));
     try {
       const progress = await indexSemanticAssets(scopeId, lifecycle.client.current, pending, controller.signal, (next) => {
         if (!controller.signal.aborted) {
-          lifecycle.setState((current) => ({ ...current, indexedAssets: next.completed, skippedAssets: next.skipped }));
+          lifecycle.setState((current) => ({ ...current, detail: next.detail, indexedAssets: next.completed, skippedAssets: next.skipped }));
         }
-      });
+      }, fps);
+      if (controller.signal.aborted) return;
+      lifecycle.setState(current => ({ ...current, detail: { stage: 'refreshing', name: '', started: Date.now() } }));
       await refresh();
       if (!controller.signal.aborted) {
-        lifecycle.setState((current) => ({ ...current, status: 'ready', skippedAssets: progress.skipped }));
+        lifecycle.setState((current) => ({ ...current, status: 'ready', detail: undefined, skippedAssets: progress.skipped }));
       }
     } catch (reason) {
-      if (!isAbortError(reason)) setFailure(lifecycle.setState, reason);
+      if (!controller.signal.aborted && !isAbortError(reason)) setFailure(lifecycle.setState, reason);
     } finally {
       if (lifecycle.operation.current === controller) lifecycle.operation.current = null;
     }
-  }, [scopeId, assets, lifecycle, refresh]);
+  }, [scopeId, assets, lifecycle, refresh, fps]);
 }
 
 function useSemanticQueries(
   client: MutableRefObject<SemanticClient>,
-  records: MutableRefObject<SemanticVectorRecord[]>,
   snapshot: SemanticSnapshot,
   snapshotRef: SnapshotRef,
   setState: StateSetter,
 ) {
   const searchRequest = useRef(0);
-  const search = useCallback(async (text: string) => {
+  const reading = useRef<AbortController | null>(null);
+  useEffect(() => () => { reading.current?.abort(); }, [snapshot]);
+
+  const search = useCallback(async (text: string, scope?: SearchScope, filters: SearchFilters = {}) => {
+    reading.current?.abort();
     const request = searchRequest.current + 1;
     searchRequest.current = request;
     const query = text.trim();
-    if (!query) return setState((current) => ({ ...current, matches: [] }));
+    if (!query || !scope) return setState((current) => ({ ...current, partial: false, matches: [], spoken: [], textHits: [],
+      status: current.status === 'searching' ? 'ready' : current.status }));
     if (query.length > MAX_SEMANTIC_QUERY_LENGTH) {
       setFailure(setState, new Error('Semantic query exceeds the local limit'));
       return;
     }
-    setState((current) => ({ ...current, status: 'searching', matches: [], textHits: [], error: null }));
+    const assets = scopedAssets(snapshot.assets, scope, filters);
+    const config = readSamplingConfig();
+    const spoken = filters.mode === 'visual' ? [] : spokenMediaSearchHits(query, assets, config.resultLimit);
+    if (filters.mode === 'spoken') {
+      setState(current => ({ ...current, spoken, matches: [], textHits: [], error: null }));
+      return;
+    }
+    setState((current) => ({ ...current, status: 'searching', partial: false, matches: [], spoken: [], textHits: [], error: null }));
     try {
-      const vector = await client.current.embedText(query);
+      const controller = new AbortController();
+      reading.current = controller;
+      let partial = false;
+      const [vector, records] = await Promise.all([
+        client.current.embedText(query), readFreshVectors(snapshot.scopeId, assets.filter(isSemanticMedia), () => { partial = true; }, controller.signal),
+      ]);
       if (snapshotRef.current !== snapshot || searchRequest.current !== request) return;
-      // Phase C: server-side hybrid search (text FTS5 + visual sqlite-vec,
-      // RRF-fused) when available; otherwise local visual ranking only.
-      const hybrid = await hybridSearchRemote(snapshot.scopeId, query, vector);
+      const matches = visualSegments(records, vector, assets, scope.fps, filters.minSeconds, undefined, config);
+      const extra = filters.mode !== 'visual' && (!filters.range || filters.range === 'project')
+        && assets.length === snapshot.assets.length
+        ? await hybridSearchRemote(snapshot.scopeId, query) : null;
       if (snapshotRef.current !== snapshot || searchRequest.current !== request) return;
-      if (hybrid) {
-        setState((current) => ({
-          ...current,
-          status: 'ready',
-          matches: hybrid.visual,
-          textHits: hybrid.text,
-        }));
-      } else {
-        const matches = await searchSemanticVectorsRemote(snapshot.scopeId, vector)
-          ?? rankSemanticMatches(records.current, vector);
-        if (snapshotRef.current !== snapshot || searchRequest.current !== request) return;
-        setState((current) => ({ ...current, status: 'ready', matches, textHits: [] }));
-      }
+      const textHits = extra?.text.filter(h => h.kind !== 'transcript') ?? [];
+      setState(current => ({ ...current, status: 'ready', partial, matches, spoken, textHits }));
     } catch (reason) {
       if (snapshotRef.current === snapshot && searchRequest.current === request && !isAbortError(reason)) {
-        setFailure(setState, reason);
+        const status = client.current.ready ? 'ready' : 'error';
+        setState(current => ({ ...current, status, spoken, error: String(reason) }));
       }
     }
-  }, [client, records, setState, snapshot, snapshotRef]);
-  const reset = useCallback(async () => {
-    searchRequest.current += 1;
-    try {
-      await clearSemanticVectors(snapshot.scopeId);
-      if (snapshotRef.current !== snapshot) return false;
-      records.current = [];
-      setState((current) => ({
-        ...current, indexedAssets: 0, totalAssets: 0, skippedAssets: 0, matches: [], duplicates: [], error: null,
-      }));
-      return true;
-    } catch (reason) {
-      if (snapshotRef.current === snapshot) setFailure(setState, reason);
-      return false;
-    }
-  }, [records, setState, snapshot, snapshotRef]);
-  return { search, reset };
+  }, [client, setState, snapshot, snapshotRef]);
+  return { search, invalidate: () => { reading.current?.abort(); searchRequest.current++; } };
 }
 
 function useCancelSemantic(
@@ -406,7 +442,7 @@ function useCancelSemantic(
     duplicateOperation.current = null;
     client.current.cancel();
     setState((current) => ({
-      ...current, status: 'idle', device: null, modelProgress: 0, matches: [], error: null,
+      ...current, status: 'idle', device: null, modelProgress: 0, matches: [], spoken: [], textHits: [], error: null,
     }));
   }, [client, duplicateOperation, operation, setState]);
 }

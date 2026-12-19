@@ -127,6 +127,8 @@ class NativeSemanticWorkerAdapter {
   private bootstrapId: number | null = null;
   private bootstrapDevice: SemanticDevice | null = null;
   private lastDevice: SemanticDevice | null = null;
+  get nativeActive() { return this.mode === 'native'; }
+
   private mode: AdapterMode = 'native';
 
   constructor(api: DesktopSemanticApi) {

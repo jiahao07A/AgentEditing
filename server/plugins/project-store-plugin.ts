@@ -26,7 +26,7 @@ import { handleProjectStoreRequest, sendProjectStoreJson } from '../project-stor
 import {
   clearSemanticVectors,
   pruneSemanticVectors,
-  searchSemanticVectors,
+  readVectorPage, searchSemanticVectors,
   upsertSemanticVectors,
 } from '../storage/semantic-vectors.ts';
 import { searchContent } from '../storage/fulltext-search.ts';
@@ -73,6 +73,7 @@ const HTTP_OPERATIONS = {
     assetId: string;
     samples: Parameters<typeof upsertSemanticVectors>[2];
   }) => upsertSemanticVectors(request.scopeId, request.assetId, request.samples),
+  semanticVectorsRead: readVectorPage,
   semanticVectorsSearch: (request: { scopeId: string; queryVector: number[]; limit: number }) =>
     searchSemanticVectors(request.scopeId, request.queryVector, request.limit),
   semanticVectorsPrune: (request: {
