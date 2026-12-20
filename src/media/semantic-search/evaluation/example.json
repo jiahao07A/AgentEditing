@@ -1,0 +1,45 @@
+{
+  "schemaVersion": 3, "protocol": "segment-v2", "timeUnit": "ms",
+  "datasetVersion": "toy-1", "split": "calibration", "hardware": "synthetic",
+  "groups": {
+    "E": {
+      "configId": "toy-E", "model": "demo", "revision": "v1", "sampling": "4-frames",
+      "rerank": true, "indexMs": 240, "peakMemoryBytes": 4096, "diskDeltaBytes": 512
+    }
+  },
+  "queries": [
+    {
+      "id": "q1", "category": "ordinary", "positive": true, "required": ["phone"],
+      "labels": [{"assetId": "a", "sourceRevision": "v1", "startMs": 8000, "endMs": 10000}],
+      "runs": {
+        "E": {
+          "datasetVersion": "toy-1", "configId": "toy-E", "status": "ok",
+          "coldMs": 100, "warm": [{"status": "ok", "firstMs": 10, "completeMs": 40}, {"status": "ok", "firstMs": 20, "completeMs": 50}, {"status": "ok", "firstMs": 30, "completeMs": 60}, {"status": "timeout", "elapsedMs": 500}],
+          "poolCandidateIds": ["wide", "exact"],
+          "candidates": [
+            {"id": "wide", "assetId": "a", "sourceRevision": "v1", "startMs": 0, "endMs": 60000, "sampleMs": 1000, "rawRank": 1, "rawScore": 0.95},
+            {"id": "exact", "assetId": "a", "sourceRevision": "v1", "startMs": 8000, "endMs": 10000, "sampleMs": 8000, "rawRank": 2, "rawScore": 0.9}
+          ],
+          "final": [
+            {"candidateId": "exact", "startMs": 8000, "endMs": 10000, "rank": 1, "score": 0.8, "conditions": ["phone"]},
+            {"candidateId": "wide", "startMs": 0, "endMs": 60000, "rank": 2, "score": 0.1, "conditions": ["phone"]}
+          ]
+        }
+      }
+    },
+    {
+      "id": "q2", "category": "noMatch", "positive": false, "required": [], "labels": [],
+      "runs": {
+        "E": {
+          "datasetVersion": "toy-1", "configId": "toy-E", "status": "ok",
+          "coldMs": 200, "warm": [{"status": "ok", "firstMs": 5, "completeMs": 35}, {"status": "ok", "firstMs": 15, "completeMs": 45}, {"status": "ok", "firstMs": 25, "completeMs": 55}],
+          "poolCandidateIds": [], "candidates": [], "final": []
+        }
+      }
+    },
+    {
+      "id": "q3", "category": "noMatch", "positive": false, "required": [], "labels": [],
+      "runs": {"E": {"datasetVersion": "toy-1", "configId": "toy-E", "status": "timeout", "elapsedMs": 500}}
+    }
+  ]
+}

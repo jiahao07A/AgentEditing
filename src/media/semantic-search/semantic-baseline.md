@@ -1,5 +1,18 @@
 # 语义片段检索对照评测
 
+## 当前评测入口（#7）
+
+新实验使用 [segment-v2 输入、判分与复算说明](evaluation/README.md)。完整示例见 [合成输入](evaluation/example.json) 和 [预期报告](evaluation/expected.json)。在仓库根目录使用 Node 24 运行以下命令。
+
+```powershell
+rtk node src/media/semantic-search/semantic-baseline.mjs src/media/semantic-search/evaluation/example.json --groups=E
+rtk npm run verify:semantic-sampling
+```
+
+以下内容保留历史口径。旧数组输入使用秒制和区间相交判分，不能和新报告直接比较。历史素材级数据也不能替代分段人工验收。
+
+## 历史 A/B 复算
+
 使用同一台设备、工程副本、固定帧率和 Chinese-CLIP Base Q4。选取 100–300 个有使用权的素材，冻结至少 50 条中文查询，覆盖短动作、长镜头、多条件、否定和无匹配。由人工先标注素材 ID 和可用秒区间。将校准集与验收集按素材分开，仅在校准集选择最低相似度。默认 0 仅排除非正分。可选短片预设的依据见下文。
 
 A 选择快速模式，B 选择场景检测与补帧。两组分别重建，使用一致的相对下限、绝对下限、范围与结果上限（至少 20），只搜画面。单独记录设备、模型版本、采样设置、重建时间、索引磁盘增量、冷启动到首次返回时间。每条查询预热后至少重复三次，记录从提交到渲染结果的毫秒数。用返回顺序记录素材与建议区间。原片、标签与结果保存在仓库外。

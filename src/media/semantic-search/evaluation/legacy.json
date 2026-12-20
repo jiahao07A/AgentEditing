@@ -1,0 +1,4 @@
+[
+  {"query":"demo","labels":[["a",8,10]],"A":{"hits":[["a",0,60]],"warmMs":[10,11,13]},"B":{"hits":[],"warmMs":[2,4,6]}},
+  {"query":"none","labels":[],"A":{"hits":[],"warmMs":[11,12,40]},"B":{"hits":[["a",1,3]],"warmMs":[1,3,5]}}
+]

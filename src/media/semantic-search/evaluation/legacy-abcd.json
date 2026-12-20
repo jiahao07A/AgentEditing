@@ -1,0 +1,4 @@
+[
+  {"query":"positive","labels":[["a",0.5,1.5]],"A":{"hits":[],"warmMs":[1]},"B":{"hits":[],"warmMs":[2]},"C":{"hits":[["a",1,3]],"warmMs":[3]},"D":{"hits":[["a",1.5,2]],"warmMs":[4]}},
+  {"query":"negative","labels":[],"A":{"hits":[],"warmMs":[5]},"B":{"hits":[],"warmMs":[6]},"C":{"hits":[],"warmMs":[7]},"D":{"hits":[],"warmMs":[8]}}
+]
