@@ -233,7 +233,11 @@ export function nearlyStatic(a: FramePixels, b: FramePixels) {
   return delta < count * 1.5;
 }
 
-async function sampleVideo(asset: MediaAsset, signal: AbortSignal, config: SemanticSamplingConfig, report: ReportStage, pending?: PendingScan, fallback?: (reason: string) => void): Promise<FramePixels[]> {
+// Optional observation for offline frame-time verification. The production path
+// neither creates VideoFrames nor changes the requested positions.
+type FrameObserver = (video: HTMLVideoElement, frame: FramePixels, retained: boolean) => void;
+
+async function sampleVideo(asset: MediaAsset, signal: AbortSignal, config: SemanticSamplingConfig, report: ReportStage, pending?: PendingScan, fallback?: (reason: string) => void, observe?: FrameObserver): Promise<FramePixels[]> {
   const video = document.createElement('video');
   video.crossOrigin = 'anonymous';
   video.preload = 'auto';
@@ -255,7 +259,9 @@ async function sampleVideo(asset: MediaAsset, signal: AbortSignal, config: Seman
       throwIfAborted(signal);
       await seekVideo(video, sample.sampleTime, signal);
       const frame = capturePixels(video, video.videoWidth, video.videoHeight, sample);
-      if (!config.enhanced || !frames.length || !nearlyStatic(frames.at(-1)!, frame)) frames.push(frame);
+      const keep = !config.enhanced || !frames.length || !nearlyStatic(frames.at(-1)!, frame);
+      observe?.(video, frame, keep);
+      if (keep) frames.push(frame);
     }
     return frames;
   } finally {
@@ -267,7 +273,7 @@ async function sampleVideo(asset: MediaAsset, signal: AbortSignal, config: Seman
 export const isSemanticMedia = (asset: MediaAsset) =>
   asset.kind === 'video' || asset.kind === 'image' || asset.kind === 'gif' || asset.kind === 'svg';
 
-export async function sampleAssetFrames(asset: MediaAsset, signal: AbortSignal, config = readSamplingConfig(), report: ReportStage = () => {}, pending?: PendingScan, fallback?: (reason: string) => void): Promise<FramePixels[]> {
+export async function sampleAssetFrames(asset: MediaAsset, signal: AbortSignal, config = readSamplingConfig(), report: ReportStage = () => {}, pending?: PendingScan, fallback?: (reason: string) => void, observe?: FrameObserver): Promise<FramePixels[]> {
   throwIfAborted(signal);
-  return asset.kind === 'video' ? sampleVideo(asset, signal, config, report, pending, fallback) : sampleImage(asset, signal);
+  return asset.kind === 'video' ? sampleVideo(asset, signal, config, report, pending, fallback, observe) : sampleImage(asset, signal);
 }

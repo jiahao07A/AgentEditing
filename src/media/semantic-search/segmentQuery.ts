@@ -51,20 +51,32 @@ export function visualSegments(records: SemanticVectorRecord[], vector: ArrayLik
     const duration = asset.durationInFrames / (fps || 30);
     const t = match.sampleTime;
     if (!(t >= 0 && t < duration && match.score > 0 && match.score >= config.minimumScore)) continue;
-    const estimated = match.sceneStart == null || match.sceneEnd == null;
-    const radius = Math.max(2, minSeconds / 2);
-    const left = Math.max(0, match.sceneStart ?? 0);
-    const right = Math.min(duration, match.sceneEnd ?? duration);
-    if (right - left < minSeconds || t < left || t >= right) continue;
-    const start = Math.max(left, Math.min(t - radius, right - radius * 2));
-    const end = Math.min(right, start + radius * 2);
-    candidates.push({ ...match, start, end, estimated });
+    const window = segmentWindow(match, duration, minSeconds);
+    if (window) candidates.push(window);
   }
   const floor = (candidates[0]?.score ?? 0) * config.relativeFloor;
-  const hits: SemanticMatch[] = [];
   const max = Math.max(1, Math.min(100, limit ?? config.resultLimit));
-  const ordered = candidates.filter(h => h.score >= floor)
-    .sort((a, b) => a.assetId.localeCompare(b.assetId) || a.start! - b.start!);
+  return mergeSegmentWindows(candidates.filter(h => h.score >= floor))
+    .slice(0, max).map((hit, i) => ({ ...hit, rank: i + 1 }));
+}
+
+// Shared with offline evaluation so observing the pre-merge windows never
+// requires a second implementation or a different production result limit.
+export function segmentWindow(match: SemanticMatch, duration: number, minSeconds: number) {
+  const t = match.sampleTime;
+  const estimated = match.sceneStart == null || match.sceneEnd == null;
+  const radius = Math.max(2, minSeconds / 2);
+  const left = Math.max(0, match.sceneStart ?? 0);
+  const right = Math.min(duration, match.sceneEnd ?? duration);
+  if (right - left < minSeconds || t < left || t >= right) return undefined;
+  const start = Math.max(left, Math.min(t - radius, right - radius * 2));
+  return { ...match, start, end: Math.min(right, start + radius * 2), estimated };
+}
+
+// Sort the caller's fresh list in place, as in visualSegments.
+export function mergeSegmentWindows(windows: SemanticMatch[]) {
+  const hits: SemanticMatch[] = [];
+  const ordered = windows.sort((a, b) => a.assetId.localeCompare(b.assetId) || a.start! - b.start!);
   for (const hit of ordered) {
     const last = hits.at(-1);
     if (last && last.assetId === hit.assetId && last.sceneId === hit.sceneId && last.end! >= hit.start!) {
@@ -72,6 +84,5 @@ export function visualSegments(records: SemanticVectorRecord[], vector: ArrayLik
       hits[hits.length - 1] = { ...best, start: last.start, end: Math.max(last.end!, hit.end!) };
     } else hits.push(hit);
   }
-  return hits.sort((a, b) => b.score - a.score || a.start! - b.start! || a.assetId.localeCompare(b.assetId))
-    .slice(0, max).map((hit, i) => ({ ...hit, rank: i + 1 }));
+  return hits.sort((a, b) => b.score - a.score || a.start! - b.start! || a.assetId.localeCompare(b.assetId));
 }
