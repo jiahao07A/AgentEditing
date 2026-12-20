@@ -45,7 +45,7 @@ function summarize(rows) {
     warmTimeouts: warm.filter(timeout).length,
     warmFailureRate: ratio(warm.filter(failed).length, warm.length),
     warmFallbackRate: ratio(warm.filter(fallback).length, warm.length),
-    coldMs: distribution(runs.filter(r => r.final).map(r => r.coldMs)),
+    coldMs: distribution(runs.filter(r => r.final && r.coldMs !== null).map(r => r.coldMs)),
     firstMs: distribution(warm.filter(t => t.firstMs !== undefined).map(t => t.firstMs)),
     completeMs: distribution(warm.filter(t => t.completeMs !== undefined).map(t => t.completeMs)),
     bestTiou: distribution(positives.map(d => d.bestTiou)),

@@ -4,6 +4,8 @@
 
 Qwen3-VL 2B 的视频帧序、时间信息、Windows CPU 成本和低显存 GPU 对照见 [#10 离线探测](qwen/README.md)。该实验只用合成片，不计入真实动作检索成绩。
 
+真实样本的视频向量检索、同帧静态对照、正倒序诊断和显存保护见 [#12 视频窗口实验](temporal/README.md)。
+
 [任务 #7](https://github.com/jiahao07A/AgentEditing/issues/7) · [v2 修订决定](https://github.com/jiahao07A/AgentEditing/issues/7#issuecomment-7881368285) · [首版判线](https://github.com/jiahao07A/AgentEditing/issues/7#issuecomment-7881157514) · [报告决策 #14](https://github.com/jiahao07A/AgentEditing/issues/14)
 
 脚本读取已经采集好的本地数据，校验后计分。它不会抽帧、调用模型、读取工程或自动测量耗时。人工标注和运行观测分别来自 #8、#9 及后续实验。合成样例只用于检查计分逻辑。
@@ -43,7 +45,7 @@ rtk npm run verify:semantic-sampling
 | 方向题 | `category` 为 direction 时另填 `pairId` 和 `variant`。real 为真实，reversed 为倒放诊断。相同 variant 与 pairId 应有两条相反查询，各自填正确区间，另一条提供反向区间。倒放素材用独立标识及对应时间坐标。其余类别为 multi、abstract、ordinary、noMatch。 |
 | 标注 | `assetId`、`sourceRevision`、`startMs`、`endMs`。每个区间已人工确认满足本题全部条件。允许多个相关区间。相同素材的标注不能混用版本，题内和相反动作对中均不可重复标注同一区间。 |
 | 运行 | `datasetVersion`、`configId` 必须与根对象和所属组一致。`status` 的四种情况见下文。 |
-| 有效响应 | `coldMs` 为冷启动至首次返回。填写 `candidates`、`poolCandidateIds`、`final` 和至少三次 `warm` 热尝试。 |
+| 有效响应 | `coldMs` 为冷启动至首次返回。填写 `candidates`、`poolCandidateIds`、`final` 和至少三次 `warm` 热尝试。仅 F 的全成功批次可在组配置显式指定 `coldScope: "shared-batch"`，此时首题记录整批首次返回，其余题的 `coldMs` 必须为 `null`。 |
 | 候选 | 题组内唯一 `id`、与标注同结构的四个源字段、窗口内的 `sampleMs`、从 1 连续递增的 `rawRank`、有限 `rawScore`。按原始顺序保存前 50 条，并连续保留到最后一个入围或返回的候选。未满 50 时如实记录。 |
 | 实际入围池 | `poolCandidateIds` 为硬筛和去重后真实入围的候选 ID，长度即池大小，可以为空。不得重复或引用不存在的候选。比如原始顺序 a、b、c 中 b 被合并，写 ["a","c"]。最终返回允许保留池外尾部。 |
 | 最终片段 | `candidateId` 唯一引用候选并继承其素材和版本。另给最终 `startMs`、`endMs`、名次 `rank`、有限分数 `score`、经过核对的条件 ID 数组 `conditions`。条件指这个返回区间实际满足的事实，不能照抄查询。按最终名次输入，并列使用 1、1、3，跨模型分数不直接比较。 |
@@ -75,7 +77,7 @@ rtk npm run verify:semantic-sampling
 | falsePositiveRate | 有效负例中最终返回非空的比例。 |
 | failureRate、fallbackRate | 按题计。主响应或热复测任一次出现故障（含回退）即为受影响题，回退题同理。分母为总题数。`errors`、`timeouts` 分别计受影响的题数，同题可同时出现两种原因，不能相加代替故障题数。 |
 | warmFailureRate、warmFallbackRate | 按热尝试计，含失败尝试，不含主响应。回退同时计入故障和对应原因次数。`warmErrors` 与 `warmTimeouts` 分别为错误和超时次数。 |
-| coldMs、firstMs、completeMs | 冷启动按有效题，热首屏和精排完成按各自的实际观测次数汇总。分布输出 n、最近秩 P50/P95 和 median，偶数样本的 median 取中间两数平均。建库和资源测量保留在 config。 |
+| coldMs、firstMs、completeMs | 冷启动默认按有效题，F 共享批次仅首题有一次冷启动观测。热首屏和精排完成按各自的实际观测次数汇总。分布输出 n、最近秩 P50/P95 和 median，偶数样本的 median 取中间两数平均。建库和资源测量保留在 config。 |
 
 ### 手算示例
 

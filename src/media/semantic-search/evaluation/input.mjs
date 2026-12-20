@@ -30,7 +30,7 @@ const attempt = byStatus([
 const run = byStatus([
   record({
     ...identity, status: { enum: ['ok', 'fallback'] }, reason: failure,
-    coldMs: duration, warm: list(attempt, 3),
+    coldMs: { anyOf: [duration, { type: 'null' }] }, warm: list(attempt, 3),
     poolCandidateIds: strings, candidates: list(candidate), final: list(result),
   }, ['reason']),
   record({ ...identity, status: failure, elapsedMs: duration, warm: list(attempt) }, ['warm']),
@@ -45,7 +45,8 @@ const validate = new Ajv({ strict: true, ownProperties: true, discriminator: tru
   groups: byGroup(record({
     configId: id, model: id, revision: id, sampling: id, rerank: { type: 'boolean' },
     indexMs: duration, peakMemoryBytes: integer, diskDeltaBytes: integer,
-  })),
+    coldScope: { const: 'shared-batch' },
+  }, ['coldScope'])),
   queries: list(query, 1),
 }));
 
@@ -132,6 +133,10 @@ export function inspect(input, selection) {
     const evidence = new Map(q.labels.map(label => [intervalKey(label), verified]));
     for (const g of declared) {
       check(q.runs[g], path + ' 缺组 ' + g);
+      const batch = input.groups[g].coldScope === 'shared-batch';
+      if (batch) check(g === 'F' && q.runs[g].status === 'ok', path + ' 共享启动只适用于完整的 F 批次');
+      if (q.runs[g].final) check((q.runs[g].coldMs === null) === (batch && i > 0),
+        path + ' 共享启动仅首题有冷启动观测，其余组逐题计时');
       validateRun(q.runs[g], input.groups[g], input.datasetVersion, path + '/runs/' + g);
       checkEvidence(q, g, q.runs[g], evidence);
     }
