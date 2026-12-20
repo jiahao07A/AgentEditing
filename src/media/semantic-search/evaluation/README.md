@@ -2,6 +2,8 @@
 
 真实 A–D 对照的采集、阈值锁定和候选流失复核见 [#9 本地实验说明](experiment.md)。原始素材、题库和运行报告仅限授权的隔离目录。
 
+Qwen3-VL 2B 的视频帧序、时间信息、Windows CPU 成本和低显存 GPU 对照见 [#10 离线探测](qwen/README.md)。该实验只用合成片，不计入真实动作检索成绩。
+
 [任务 #7](https://github.com/jiahao07A/AgentEditing/issues/7) · [v2 修订决定](https://github.com/jiahao07A/AgentEditing/issues/7#issuecomment-7881368285) · [首版判线](https://github.com/jiahao07A/AgentEditing/issues/7#issuecomment-7881157514) · [报告决策 #14](https://github.com/jiahao07A/AgentEditing/issues/14)
 
 脚本读取已经采集好的本地数据，校验后计分。它不会抽帧、调用模型、读取工程或自动测量耗时。人工标注和运行观测分别来自 #8、#9 及后续实验。合成样例只用于检查计分逻辑。
