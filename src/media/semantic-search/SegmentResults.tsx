@@ -8,28 +8,41 @@ export function ScopeControls({ scope, filters, spokenOnly, disabled, change }: 
   spokenOnly?: boolean; scope: SearchScope; filters: SearchFilters; disabled: boolean; change: (next: SearchFilters) => void;
 }) {
   const t = useT();
-  return <fieldset disabled={disabled} className="cc-segment-filters">
-    {!spokenOnly && <select aria-label={t('搜索内容')} value={filters.mode ?? 'mixed'}
-      onChange={e => change({ ...filters, mode: e.target.value as SearchFilters['mode'] })}>
-      <option value="mixed">{t('画面与文本')}</option><option value="visual">{t('仅画面')}</option><option value="spoken">{t('仅转写')}</option>
-    </select>}
-    <select aria-label={t('素材范围')} value={filters.range ?? 'project'}
-      onChange={e => change({ ...filters, range: e.target.value as SearchFilters['range'] })}>
-      <option value="project">{t('全工程')}</option><option value="folder">{t('当前目录')}</option>
-      <option value="tree">{t('含子目录')}</option><option value="selected">{t('已选素材')} ({scope.selected?.size ?? 0})</option>
-    </select>
-    <select aria-label={t('画幅')} value={filters.orientation ?? 'all'}
-      onChange={e => change({ ...filters, orientation: e.target.value })}>
-      <option value="all">{t('全部画幅')}</option><option value="wide">{t('横屏')}</option>
-      <option value="tall">{t('竖屏')}</option><option value="square">{t('方形')}</option>
-    </select>
-    <label><input type="checkbox" checked={!!filters.unused}
-      onChange={e => change({ ...filters, unused: e.target.checked })} />{t('未使用')}</label>
-    {filters.mode !== 'spoken' && <label>{t('画面至少')} <input type="number" min={0} step={0.1}
-      value={filters.minSeconds ?? 0} onChange={e => change({ ...filters, minSeconds: Math.max(0, Number(e.target.value)) })} /> {t('秒')}</label>}
-    <button type="button" onClick={() => change({})}>{t('重置范围')}</button>
-    <small>{t('沿用素材栏类型和收藏筛选')} · {scope.type === 'all' ? t('全部类型') : scope.type}{scope.favoritesOnly && ' · ' + t('仅收藏')}</small>
-  </fieldset>;
+  const ranges = {
+    project: t('全工程'), folder: t('当前目录'), tree: t('含子目录'),
+    selected: t('已选素材') + ' (' + (scope.selected?.size ?? 0) + ')',
+  };
+  const orientations: Record<string, string> = {
+    all: t('全部画幅'), wide: t('横屏'), tall: t('竖屏'), square: t('方形'),
+  };
+  const types: Record<string, string> = { video: t('视频'), image: t('图片'), audio: t('音频') };
+  const summary = [
+    t('筛选范围'), ranges[filters.range ?? 'project'],
+    scope.type && scope.type !== 'all' && (types[scope.type] ?? scope.type),
+    scope.favoritesOnly && t('仅收藏'),
+    filters.orientation && filters.orientation !== 'all' && orientations[filters.orientation],
+    filters.unused && t('仅未用于时间线'),
+    !spokenOnly && filters.minSeconds && '≥ ' + filters.minSeconds + ' ' + t('秒'),
+  ].filter(Boolean).join(' · ');
+  return <details className="cc-semantic-filter">
+    <summary>{summary}</summary>
+    <fieldset disabled={disabled} className="cc-segment-filters">
+      <select aria-label={t('素材范围')} value={filters.range ?? 'project'}
+        onChange={e => change({ ...filters, range: e.target.value as SearchFilters['range'] })}>
+        {Object.entries(ranges).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+      </select>
+      <select aria-label={t('画幅')} value={filters.orientation ?? 'all'}
+        onChange={e => change({ ...filters, orientation: e.target.value })}>
+        {Object.entries(orientations).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+      </select>
+      <label><input type="checkbox" checked={!!filters.unused}
+        onChange={e => change({ ...filters, unused: e.target.checked })} />{t('仅未用于时间线')}</label>
+      {!spokenOnly && <label>{t('画面至少')} <input type="number" min={0} step={0.1}
+        value={filters.minSeconds ?? 0} onChange={e => change({ ...filters, minSeconds: Math.max(0, Number(e.target.value)) })} /> {t('秒')}</label>}
+      <button type="button" onClick={() => change({ mode: filters.mode })}>{t('重置范围')}</button>
+      <small>{t('沿用素材栏类型和收藏筛选')}</small>
+    </fieldset>
+  </details>;
 }
 
 interface Clip {

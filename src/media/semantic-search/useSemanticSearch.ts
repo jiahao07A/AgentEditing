@@ -14,7 +14,8 @@ import { scopedAssets, visualSegments, type SearchScope, type SearchFilters } fr
 import { readSamplingConfig, samplingKey, slotPolicy, slotSamplingConfig } from './samplingConfig';
 import { spokenMediaSearchHits, type SpokenMediaSearchHit } from '../searchMedia';
 import { hybridSearchRemote, pruneSemanticVectors, readFreshVectors } from './vectorStore';
-import { fetchModelPackCatalog, fetchModelPackTask, installModelPack, MODEL_PACK_CATALOG_CHANGE_EVENT } from '../../../shared/model-packs/client';
+import { cancelModelPackInstall, installModelPack } from '../../../shared/model-packs/client';
+import { useVisualModelPacks } from './useVisualModelPacks';
 import type { ModelPackId } from '../../../shared/model-packs/catalog';
 import {
   MAX_SEMANTIC_QUERY_LENGTH,
@@ -26,7 +27,7 @@ export type SemanticStatus = 'idle' | 'loading' | 'ready' | 'indexing' | 'search
 export interface SemanticSearchState {
   status: SemanticStatus;
   device: SemanticDevice | null;
-  modelProgress: number;
+  modelProgress?: number;
   detail?: IndexProgress['detail'];
   indexedAssets: number;
   totalAssets: number;
@@ -41,18 +42,16 @@ export interface SemanticSearchState {
   textHits: HybridTextHit[];
   duplicates: DuplicateMatch[];
   error: string | null;
-
-  pack: 'checking' | 'absent' | 'downloading' | 'installed' | 'error' | 'skipped';
-  packProgress: number;
+  checkingDuplicates?: boolean;
+  rebuildError?: string;
+  packAction?: 'install' | 'cancel';
+  packError?: string;
 }
 
 const initialState: SemanticSearchState = {
-  status: 'idle', device: null, modelProgress: 0, indexedAssets: 0, totalAssets: 0, skippedAssets: 0,
-  partial: false, matches: [], spoken: [], textHits: [], duplicates: [], error: null, pack: 'skipped', packProgress: 0,
+  status: 'idle', device: null, indexedAssets: 0, totalAssets: 0, skippedAssets: 0,
+  partial: false, matches: [], spoken: [], textHits: [], duplicates: [], error: null,
 };
-
-const PACK_POLL_MS = 1500;
-const PACK_POLL_MAX_ROUNDS = 400; // ~10 minutes
 
 const preferredDevice = (): SemanticDevice => ('gpu' in navigator ? 'webgpu' : 'wasm');
 type StateSetter = Dispatch<SetStateAction<SemanticSearchState>>;
@@ -81,61 +80,40 @@ export function useSemanticSearch(scopeId: string, assets: MediaAsset[], fps = 3
       void enable();
     }
   }, [scopeId, packId, packStatus, enable]);
-  const setState = lifecycle.setState;
-  useEffect(() => {
-    if (packStatus !== 'idle' && packStatus !== 'error') return;
-    let token = 0;
-    let timer: number | undefined;
-    const poll = async () => {
-      const current = ++token;
-      window.clearTimeout(timer);
-      const entry = await fetchModelPackCatalog().then(packs => packs.find(p => p.id === packId)).catch(() => undefined);
-      if (current !== token) return;
-      const pack = entry?.status ?? 'skipped';
-      if (packId === 'visual-semantics-large' && (pack === 'absent' || pack === 'error')) {
-        selectSemanticModel(projectOfScope(scopeId), false);
-        return;
-      }
-      const task = entry?.task;
-      const packProgress = task?.bytesTotal ? Math.round(task.bytesDone * 100 / task.bytesTotal) : 0;
-      setState(state => ({ ...state, pack, packProgress }));
-      if (pack === 'downloading') timer = window.setTimeout(poll, PACK_POLL_MS);
-    };
-    void poll();
-    window.addEventListener(MODEL_PACK_CATALOG_CHANGE_EVENT, poll);
-    return () => {
-      token++;
-      window.clearTimeout(timer);
-      window.removeEventListener(MODEL_PACK_CATALOG_CHANGE_EVENT, poll);
-    };
-  }, [setState, packStatus, packId, scopeId]);
-
+  const offline = packStatus === 'idle' || packStatus === 'error';
+  const catalog = useVisualModelPacks(offline ? scopeId : null);
+  const pack = catalog.packs.find(p => p.id === packId);
+  const { packAction, packError } = lifecycle.state;
+  const catalogError = catalog.error || (!pack && catalog.packs.length ? 'Missing model: ' + packId : '');
   const installation = useRef(0);
-  useEffect(() => () => { installation.current++; }, [scopeId]);
-  const installAndEnable = useCallback(async () => {
-    const ticket = ++installation.current;
-    setState(current => ({ ...current, pack: 'downloading', packProgress: 0, error: null }));
-    try {
-      await installModelPack(packId, {});
-      for (let round = 0; round < PACK_POLL_MAX_ROUNDS; round += 1) {
-        await new Promise((resolve) => setTimeout(resolve, PACK_POLL_MS));
-        const task = await fetchModelPackTask(packId);
-        if (ticket !== installation.current) return;
-        // The catalog listener above owns progress for both install entry points.
-        if (task?.status !== 'downloading') break;
-      }
-      if (!(await fetchModelPackCatalog()).some(entry => entry.id === packId && entry.status === 'installed')) throw new Error('Model pack unavailable');
-      if (ticket !== installation.current) return;
-      setState((current) => ({ ...current, pack: 'installed', packProgress: 100 }));
-      await enable();
-    } catch {
-      if (ticket !== installation.current) return;
-      setState((current) => ({
-        ...current, pack: 'error', packProgress: 0,
-        error: '模型包下载失败，请到 设置 → 本地模型 重试',
-      }));
+  const autoEnable = useRef(false);
+  useEffect(() => () => { installation.current++; autoEnable.current = false; }, [scopeId]);
+  useEffect(() => {
+    if (!offline || packAction || !pack || catalog.error) return;
+    if (packId === 'visual-semantics-large' && (pack.status === 'absent' || pack.status === 'error')) {
+      selectSemanticModel(projectOfScope(scopeId), false);
+      return;
     }
-  }, [enable, setState, packId]);
+    if (!autoEnable.current || pack.status === 'downloading') return;
+    autoEnable.current = false;
+    if (pack.status === 'installed') void enable();
+  }, [pack, packAction, packId, scopeId, enable, offline, catalog.error]);
+
+  const changeDownload = async (action: 'install' | 'cancel') => {
+    const ticket = ++installation.current;
+    autoEnable.current = action === 'install';
+    lifecycle.setState(current => ({ ...current, packAction: action, packError: undefined }));
+    try {
+      if (action === 'cancel') await cancelModelPackInstall(packId, {});
+      else await installModelPack(packId, {});
+    } catch (reason) {
+      if (ticket !== installation.current) return;
+      autoEnable.current = false;
+      lifecycle.setState(current => ({ ...current, packError: String(reason) }));
+    } finally {
+      if (ticket === installation.current) lifecycle.setState(current => ({ ...current, packAction: undefined }));
+    }
+  };
   const queries = useSemanticQueries(
     lifecycle.client, lifecycle.snapshot, lifecycle.snapshotRef, lifecycle.setState,
   );
@@ -143,9 +121,14 @@ export function useSemanticSearch(scopeId: string, assets: MediaAsset[], fps = 3
     lifecycle.client, lifecycle.operation, lifecycle.duplicateOperation, lifecycle.setState,
   );
   const savedPolicy = slotPolicy(lifecycle.records.current);
-  const outdated = savedPolicy === null ? 'mixed' : savedPolicy !== undefined && savedPolicy !== samplingKey();
+  // Imports can abort the first pass before a single record or refresh. Read
+  // the same persisted policy that a subsequent supplement would use.
+  const pending = packStatus === 'ready' || packStatus === 'searching' ? pendingPolicy(scopeId) : undefined;
+  const desired = samplingKey();
+  const outdated = savedPolicy === null ? 'mixed'
+    : (savedPolicy !== undefined && savedPolicy !== desired) || (pending !== undefined && pending !== desired);
   const checkDuplicates = async () => {
-    lifecycle.setState(current => ({ ...current, status: 'indexing', detail: undefined, totalAssets: 0 }));
+    lifecycle.setState(current => ({ ...current, status: 'indexing', checkingDuplicates: true, detail: undefined, totalAssets: 0, error: null }));
     try {
       await lifecycle.refresh(true);
       lifecycle.setState(current => ({ ...current, status: 'ready' }));
@@ -153,7 +136,12 @@ export function useSemanticSearch(scopeId: string, assets: MediaAsset[], fps = 3
       if (!isAbortError(error)) setFailure(lifecycle.setState, error);
     }
   };
-  return { large: packId === 'visual-semantics-large', backend: lifecycle.client.current.backend, browserCpu: lifecycle.client.current.usesBrowserCpu, checkDuplicates, outdated, state: lifecycle.state, enable, installAndEnable, index, cancel: () => { queries.invalidate(); cancel(); }, ...queries };
+  return {
+    large: packId === 'visual-semantics-large', backend: lifecycle.client.current.backend,
+    browserCpu: lifecycle.client.current.usesBrowserCpu, checkDuplicates, outdated, state: lifecycle.state, enable,
+    pack, packAction, packError, catalogError, refreshCatalog: catalog.refresh, changeDownload, index,
+    cancel: () => { queries.invalidate(); cancel(); }, ...queries,
+  };
 }
 
 interface SemanticRuntime {
@@ -282,7 +270,7 @@ function pruneMissingAssets(
   const indexedAssets = new Set(records.current.map((record) => record.assetId)).size;
   const health = indexHealth(records.current);
   setState((current) => ({
-    ...current, indexedAssets, ...health, cachePartial: false,
+    ...current, indexedAssets, ...health, cachePartial: false, rebuildError: undefined,
     status: ['loading', 'searching', 'indexing'].includes(current.status) ? (ready ? 'ready' : 'idle') : current.status,
     spoken: [], textHits: [],
     matches: current.matches.filter((match) => (
@@ -311,7 +299,8 @@ function useEnableSemantic(
     const controller = new AbortController();
     operation.current = controller;
     const preferred = preferredDevice();
-    setState((current) => ({ ...current, status: 'loading', device: preferred, modelProgress: 0, error: null }));
+    setState((current) => ({ ...current, status: 'loading', detail: undefined, skippedAssets: 0, device: preferred,
+      modelProgress: undefined, error: null, rebuildError: undefined }));
     const load = (device: SemanticDevice, signal: AbortSignal) => loadOnDevice(client, device, signal, setState);
     let ready = false;
     try {
@@ -336,11 +325,15 @@ async function loadOnDevice(
   signal: AbortSignal,
   setState: StateSetter,
 ) {
-  setState((current) => ({ ...current, device }));
+  setState((current) => ({ ...current, device, modelProgress: undefined }));
   await client.current.load(device, (progress) => {
-    if (!signal.aborted && progress != null) setState((current) => ({ ...current, modelProgress: progress }));
+    if (signal.aborted) return;
+    const value = progress != null && Number.isFinite(progress) && progress >= 0 && progress <= 100
+      ? Math.round(progress) : undefined;
+    setState(current => current.modelProgress === value ? current : { ...current, modelProgress: value });
   });
   if (signal.aborted) throw new DOMException('Model loading canceled', 'AbortError');
+  setState(current => ({ ...current, modelProgress: undefined }));
 }
 
 interface SemanticLifecycle {
@@ -369,13 +362,23 @@ function useIndexSemantic(
     const policy = samplingKey(config);
     let pending = pendingIndexAssets(visual, lifecycle.records.current, rebuild, true);
     lifecycle.setState((current) => ({
-      ...current, status: 'indexing', detail: undefined, totalAssets: pending.length, indexedAssets: 0, skippedAssets: 0, error: null,
+      ...current, status: 'indexing', checkingDuplicates: false, detail: undefined,
+      totalAssets: rebuild ? 0 : pending.length, indexedAssets: rebuild ? current.indexedAssets : 0,
+      skippedAssets: 0, error: null, rebuildError: undefined,
     }));
+    let checkingSlot = rebuild;
     try {
       const generation = rebuild ? await checkStagingSlot(target) : null;
+      controller.signal.throwIfAborted();
+      checkingSlot = false;
+      if (rebuild) {
+        const totalAssets = pending.length;
+        lifecycle.setState(current => ({ ...current, totalAssets, indexedAssets: 0 }));
+      }
       if (!rebuild) {
         if (pending.length) await prepareSupplement(target, policy);
         pending = await syncCachedAssets(target, pending, lifecycle.records.current, controller.signal);
+        if (!controller.signal.aborted) lifecycle.setState(current => ({ ...current, totalAssets: pending.length }));
       }
       const attempt = rebuild ? beginRebuild(target, policy) : null;
       if (attempt?.resume) {
@@ -406,12 +409,19 @@ function useIndexSemantic(
       await refresh();
       if (!controller.signal.aborted) {
         await publishAfterRetry(scopeId, lifecycle.records.current, visual.length);
-        if (!controller.signal.aborted) lifecycle.setState(current => ({ ...current, status: 'ready',
-          syncCount: hasPendingSlot(scopeId) ? current.syncCount : indexHealth(lifecycle.records.current).syncCount,
-          detail: undefined, skippedAssets: progress.skipped }));
+        if (!controller.signal.aborted) {
+          const syncCount = hasPendingSlot(scopeId) ? undefined : indexHealth(lifecycle.records.current).syncCount;
+          lifecycle.setState(current => ({ ...current, status: 'ready',
+            syncCount: syncCount ?? current.syncCount, detail: undefined, skippedAssets: progress.skipped }));
+        }
       }
     } catch (reason) {
-      if (!controller.signal.aborted && !isAbortError(reason)) setFailure(lifecycle.setState, reason);
+      if (controller.signal.aborted || isAbortError(reason)) return;
+      if (checkingSlot) {
+        // No media or model operation has started. Keep the existing index and retry actions available.
+        const rebuildError = reason instanceof Error ? reason.message : String(reason);
+        lifecycle.setState(current => ({ ...current, status: 'ready', rebuildError }));
+      } else setFailure(lifecycle.setState, reason);
     } finally {
       if (lifecycle.operation.current === controller) lifecycle.operation.current = null;
     }
@@ -443,7 +453,8 @@ function useSemanticQueries(
     const config = readSamplingConfig(snapshot.scopeId.startsWith(LARGE_SCOPE_PREFIX));
     const spoken = filters.mode === 'visual' ? [] : spokenMediaSearchHits(query, assets, config.resultLimit);
     if (filters.mode === 'spoken') {
-      setState(current => ({ ...current, spoken, matches: [], textHits: [], error: null }));
+      setState(current => ({ ...current, spoken, matches: [], textHits: [], partial: false,
+        error: current.status === 'error' ? current.error : null }));
       return;
     }
     setState((current) => ({ ...current, status: 'searching', partial: false, matches: [], spoken: [], textHits: [], error: null }));
@@ -485,7 +496,7 @@ function useCancelSemantic(
     duplicateOperation.current = null;
     client.current.cancel();
     setState((current) => ({
-      ...current, status: 'idle', device: null, modelProgress: 0, matches: [], spoken: [], textHits: [], error: null,
+      ...current, status: 'idle', device: null, modelProgress: undefined, matches: [], spoken: [], textHits: [], error: null,
     }));
   }, [client, duplicateOperation, operation, setState]);
 }

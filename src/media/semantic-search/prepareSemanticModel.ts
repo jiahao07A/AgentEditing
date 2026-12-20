@@ -89,8 +89,8 @@ export async function prepareSemanticModel(project: SemanticProject, large: bool
     }
     const pending = assets.filter(asset => !existing.has(asset.id));
     await indexSemanticAssets(scope, client, pending, signal, progress => {
-      report([client.backend, (existing.size + progress.completed) + ' / ' + assets.length,
-        progress.detail?.name, progress.detail?.stage].filter(Boolean).join(' · '));
+      report([(existing.size + progress.completed) + ' / ' + assets.length,
+        progress.detail?.name].filter(Boolean).join(' · '));
     }, project.fps, slotSamplingConfig(policy), staging);
     signal.throwIfAborted();
     const final = await readFreshVectors(scope, assets, undefined, signal);
