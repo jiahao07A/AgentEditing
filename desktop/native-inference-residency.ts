@@ -55,9 +55,6 @@ export function estimateAsrResidentBytes(modelId: string, revision: string): num
 export function modelPackResidentBytes(id: ModelPackId): number {
   const pack = MODEL_PACKS.find((entry) => entry.id === id);
   if (!pack) throw new Error(`unknown native model pack: ${id}`);
-  // Large Q4 peaked at 1.2 GiB in the DirectML probe. Budget 2 GiB including
-  // scratch space, separately from the machine recommendation in the catalog.
-  if (id === 'visual-semantics-large') return 2 * GIB;
   return pack.recommendedMemoryBytes;
 }
 

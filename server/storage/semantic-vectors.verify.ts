@@ -1,4 +1,3 @@
-import { LARGE_SCOPE_PREFIX } from '../../shared/vector-inference-contract.ts';
 // Phase C verify: semantic vectors via sqlite-vec (server-side TopK search).
 // Real SQLite + the real vec0 extension: upsert / search ranking / scope
 // isolation / prune / clear, against a temporary HOME profile.
@@ -27,10 +26,9 @@ async function main(): Promise<void> {
     const { initializeSqliteProjectStore, resetSqliteStoreForTests } = await import('./sqlite-store.ts');
     const {
       clearSemanticVectors,
-      publishSemanticVectors,
       pruneSemanticVectors,
       resetSemanticVectorsForTests,
-      readVectorPage, searchSemanticVectors,
+      searchSemanticVectors,
       semanticVectorsAvailable,
       upsertSemanticVectors,
     } = await import('./semantic-vectors.ts');
@@ -48,61 +46,12 @@ async function main(): Promise<void> {
       { assetId: 'asset-2', sampleTime: 0, sourceRevision: 'rev-1', vector: vector(50) },
     ]);
 
-    const large = LARGE_SCOPE_PREFIX + 'project-a';
-    const embedding = [...vector(1), ...Array(256).fill(0)];
-    const sample = { assetId: 'asset-1', sampleTime: 3, sourceRevision: 'rev-1', vector: embedding };
-    const stage = large + '~next';
-    upsertSemanticVectors(stage, sample.assetId, [{ ...sample, generation: 'attempt-a' }], true);
-    upsertSemanticVectors(stage, sample.assetId, [{ ...sample, generation: 'attempt-b' }], true);
-    assert.throws(() => publishSemanticVectors(stage, { 'asset-1': 'attempt-a' }), /changed/);
-    assert.equal(publishSemanticVectors(stage, { 'asset-1': 'attempt-b' }).ok, true);
-    const { sqliteReadEntry } = await import('./sqlite-store.ts');
-    const pointer = await sqliteReadEntry('semantic-large:project-a');
-    const published = (pointer.value as { generation: string }).generation;
-    assert.ok(published);
-    assert.throws(() => publishSemanticVectors(stage, { 'asset-1': 'attempt-b' }), /publication changed/);
-    clearSemanticVectors(large);
-    assert.deepEqual(await sqliteReadEntry('semantic-large:project-a'), pointer);
-    assert.throws(() => upsertSemanticVectors(stage, sample.assetId, [{ ...sample,
-      generation: 'late-attempt-a', sampleTime: 9 }], true), /already published/);
-    assert.equal(searchSemanticVectors(stage, embedding, 1)[0]?.sampleTime, 3);
-    pruneSemanticVectors(stage, [sample.assetId], new Map([[sample.assetId, 'rev-2']]));
-    assert.deepEqual(readVectorPage({ scopeId: stage, assetIds: [sample.assetId], after: 0 }).manifest, []);
-    assert.throws(() => publishSemanticVectors(stage, { 'asset-1': 'attempt-b' }, published), /index changed/);
-    clearSemanticVectors(stage);
-    assert.equal((await sqliteReadEntry('semantic-large:project-a')).found, false);
-    assert.throws(() => upsertSemanticVectors('project-a', 'asset-1', [sample]));
-    upsertSemanticVectors(large, 'asset-1', [sample]);
-    assert.throws(() => searchSemanticVectors(large, vector(1), 1));
-    assert.equal(searchSemanticVectors(large, embedding, 1)[0]?.sampleTime, 3);
-    assert.equal(readVectorPage({ scopeId: large, assetIds: ['asset-1'], after: 0 }).records[0]?.vector.length, 768);
-    clearSemanticVectors(large);
-    assert.equal(searchSemanticVectors(large, embedding, 1).length, 0);
-    assert.equal(searchSemanticVectors('project-a', vector(1), 1)[0]?.sampleTime, 0);
-
     // ── replace semantics: re-upserting an asset drops its old samples ──
     upsertSemanticVectors('project-a', 'asset-1', [
-      { assetId: 'asset-1', sampleTime: 0, sourceRevision: 'rev-2', samplingKey: 'dense1', generation: '200-new', vector: vector(1) },
+      { assetId: 'asset-1', sampleTime: 0, sourceRevision: 'rev-2', vector: vector(1) },
     ]);
 
     // ── search: query close to asset-1 → asset-1 first, distances ascending ──
-    const page = readVectorPage({ scopeId: 'project-a', assetIds: ['asset-1'], after: 0 });
-    assert.equal(page.records.length, 1);
-    assert.deepEqual(page.records[0]!.vector, vector(1).map(Math.fround));
-    assert.equal(page.records[0]!.generation, '200-new');
-    assert.equal(readVectorPage({ scopeId: 'project-a', assetIds: ['asset-1'], after: 0,
-      known: { 'asset-1': '200-new' } }).records.length, 0);
-    assert.equal(page.records[0]!.samplingKey, 'dense1');
-    assert.equal(page.records[0]!.sourceRevision, 'rev-2');
-    upsertSemanticVectors('pages', 'a', Array.from({ length: 130 }, (_, i) => ({
-      assetId: 'a', sourceRevision: 'rev', sampleTime: i, vector: vector(1),
-    })));
-    const request = { scopeId: 'pages', assetIds: ['a', 'b'], after: 0 };
-    const first = readVectorPage(request);
-    assert.equal(first.records.length, 128);
-    const last = readVectorPage({ ...request, after: first.next! });
-    assert.deepEqual(last.records.map(r => r.sampleTime), [128, 129]);
-    assert.equal(last.next, null);
     const hits = searchSemanticVectors('project-a', vector(1), 10);
     assert.equal(hits.length, 2, 'both assets remain searchable');
     assert.equal(hits[0]!.assetId, 'asset-1', 'the nearest asset must rank first');
@@ -156,8 +105,6 @@ async function main(): Promise<void> {
 
     console.log('✓ semantic-vectors verify: upsert/replace/search/scope-isolation/prune/clear/reopen all passed');
   } finally {
-    (await import('./semantic-vectors.ts')).resetSemanticVectorsForTests();
-    (await import('./sqlite-store.ts')).resetSqliteStoreForTests();
     if (previousEnv === undefined) delete process.env.OPENCHATCUT_SQLITE_STORE;
     else process.env.OPENCHATCUT_SQLITE_STORE = previousEnv;
     restoreHome();

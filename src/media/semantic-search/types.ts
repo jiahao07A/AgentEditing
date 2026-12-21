@@ -10,9 +10,6 @@ export interface SemanticVectorRecord {
   assetId: string;
   sampleTime: number;
   /** Source bytes revision captured when this embedding was produced. */
-  generation?: string;
-  pendingSync?: boolean;
-  samplingKey?: string;
   sourceRevision?: string;
   sceneId?: string;
   sceneStart?: number;
@@ -21,10 +18,6 @@ export interface SemanticVectorRecord {
 }
 
 export interface SemanticMatch {
-  rank?: number;
-  start?: number;
-  end?: number;
-  estimated?: boolean;
   assetId: string;
   sampleTime: number;
   score: number;

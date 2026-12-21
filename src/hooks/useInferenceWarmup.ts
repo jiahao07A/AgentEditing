@@ -48,9 +48,7 @@ async function warmInstalledNativePacks(): Promise<void> {
     const { warmUpDesktopNativeClap } = await import('../audio/intelligence/nativeClapWorkerAdapter');
     await warmUpDesktopNativeClap();
   }
-  // Two installed models can have different project selections. Avoid evicting
-  // an active Large worker with speculative Base warm-up.
-  if (isInstalled('visual-semantics-lite') && !isInstalled('visual-semantics-large')) {
+  if (isInstalled('visual-semantics-lite')) {
     const { warmUpDesktopNativeSemantic } = await import('../media/semantic-search/nativeSemanticWorkerAdapter');
     await warmUpDesktopNativeSemantic();
   }

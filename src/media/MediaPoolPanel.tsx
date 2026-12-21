@@ -338,7 +338,6 @@ export function MediaPoolPanel({
       <input ref={inputRef} type="file" multiple hidden onChange={(event) => void pickFiles(event.target.files, currentFolderId)} />
       <input ref={relinkInputRef} type="file" hidden onChange={(event) => void pickRelinkFile(event.target.files)} />
       <MediaPoolToolbar
-        searchScope={{ currentFolderId, selected, usedAssetIds, folders, fps, type, favoritesOnly }}
         scopeId={semanticScopeId}
         assets={assets}
         query={query}

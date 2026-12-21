@@ -5,9 +5,8 @@ import type {
 import { isProjectStoreRequest } from '../shared/project-store-validation.ts';
 import {
   clearSemanticVectors,
-  publishSemanticVectors,
   pruneSemanticVectors,
-  readVectorPage, searchSemanticVectors,
+  searchSemanticVectors,
   upsertSemanticVectors,
 } from './storage/semantic-vectors.ts';
 import {
@@ -63,12 +62,8 @@ export async function executeProjectStoreRequest(
     case 'purge-project':
       await deleteStoredEntry(`project:${request.projectId}`);
       return { ok: true };
-    case 'semantic-vectors-publish':
-      return publishSemanticVectors(request.scopeId, request.generations, request.expectedGeneration);
     case 'semantic-vectors-upsert':
-      return { semanticVectors: upsertSemanticVectors(request.scopeId, request.assetId, request.samples, request.staging) };
-    case 'semantic-vectors-read':
-      return { semanticVectors: readVectorPage(request) };
+      return { semanticVectors: upsertSemanticVectors(request.scopeId, request.assetId, request.samples) };
     case 'semantic-vectors-search':
       return { semanticVectors: searchSemanticVectors(request.scopeId, request.queryVector, request.limit) };
     case 'semantic-vectors-prune':

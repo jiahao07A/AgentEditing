@@ -2,12 +2,12 @@ import { parseAgentSessionGenerationRecord } from './agent-session-generation.ts
 import type { ProjectStoreRequest } from './project-store-transport.ts';
 
 const VALID_KEY = /^(?!__proto__$)(?!prototype$)(?!constructor$)[a-zA-Z0-9:_-]{1,300}$/;const VALID_AGENT_PROJECT_ID = /^[a-zA-Z0-9_-]{1,160}$/;
-import { scopeContract, validSemanticScope } from './vector-inference-contract.ts';
+const SEMANTIC_EMBEDDING_DIMENSION = 512;
 const VALID_AGENT_ARTIFACT_ID = /^[a-zA-Z0-9_-]{1,20}$/;
 const VALID_SESSION_GENERATION = /^[a-zA-Z0-9_-]{1,80}$/;
 const VALID_UPLOAD_FINALIZE_HASH = /^[a-f0-9]{64}$/;
-const STRICT_PROJECT_SCOPED_KEY = /^(?:semantic-base|semantic-large|agent-runtime|agent-session-generation|external-proposal|offline-edit-session|project-edit-ownership|review):([a-zA-Z0-9_-]{1,160})$/;
-const STRICT_PROJECT_SCOPED_PREFIX = /^(?:semantic-base|semantic-large|agent-runtime|agent-artifact|agent-session-generation|agent-session-chat|agent-session-proposal|agent-session-runtime|agent-session-artifact|external-proposal|offline-edit-session|project-edit-ownership|review|upload-finalize):/;
+const STRICT_PROJECT_SCOPED_KEY = /^(?:agent-runtime|agent-session-generation|external-proposal|offline-edit-session|project-edit-ownership|review):([a-zA-Z0-9_-]{1,160})$/;
+const STRICT_PROJECT_SCOPED_PREFIX = /^(?:agent-runtime|agent-artifact|agent-session-generation|agent-session-chat|agent-session-proposal|agent-session-runtime|agent-session-artifact|external-proposal|offline-edit-session|project-edit-ownership|review|upload-finalize):/;
 const LEGACY_PROJECT_SCOPED_KEY = /^(?:project|chat|creative-mode|thumb|proposal|versions|jobs):(.+)$/;
 
 function sessionProjectId(key: string, namespace: string, trailingParts: number): string | undefined {
@@ -364,18 +364,9 @@ export function isProjectStoreRequest(value: unknown): value is ProjectStoreRequ
   if (value.operation === 'project-document-write') return isProjectDocumentWriteRequest(value);
   if (value.operation === 'agent-run-lease') return isAgentRunLeaseRequest(value);
   if (value.operation === 'export-recovery-lease') return isExportRecoveryLeaseRequest(value);
-  if (value.operation === 'semantic-vectors-publish') {
-    return Object.keys(value).length === 4 && validSemanticScope(value.scopeId)
-      && (value.expectedGeneration === null || (typeof value.expectedGeneration === 'string'
-        && value.expectedGeneration.length <= 80))
-      && !!value.generations && typeof value.generations === 'object' && !Array.isArray(value.generations)
-      && Object.keys(value.generations).length > 0
-      && Object.entries(value.generations).every(([id, gen]) =>
-        VALID_AGENT_PROJECT_ID.test(id) && typeof gen === 'string' && gen.length > 0 && gen.length <= 80);
-  }
   if (value.operation === 'semantic-vectors-upsert') {
-    return (Object.keys(value).length === 4 || (Object.keys(value).length === 5 && typeof value.staging === 'boolean'))
-      && validSemanticScope(value.scopeId)
+    return Object.keys(value).length === 3
+      && typeof value.scopeId === 'string' && VALID_AGENT_PROJECT_ID.test(value.scopeId)
       && typeof value.assetId === 'string' && VALID_AGENT_PROJECT_ID.test(value.assetId)
       && Array.isArray(value.samples)
       && value.samples.length <= 512
@@ -387,29 +378,19 @@ export function isProjectStoreRequest(value: unknown): value is ProjectStoreRequ
         && VALID_AGENT_PROJECT_ID.test((sample as { assetId: string }).assetId)
         && typeof (sample as { sampleTime?: unknown }).sampleTime === 'number'
         && Array.isArray((sample as { vector?: unknown }).vector)
-        && ((sample as { vector: unknown[] }).vector.length === scopeContract(value.scopeId as string).embeddingDimension)
+        && ((sample as { vector: unknown[] }).vector.length === SEMANTIC_EMBEDDING_DIMENSION)
       ));
   }
-  if (value.operation === 'semantic-vectors-read') {
-    return (Object.keys(value).length === 4 || (Object.keys(value).length === 5 && Object.hasOwn(value, 'known')))
-      && (value.known === undefined || (value.known !== null && typeof value.known === 'object'
-        && !Array.isArray(value.known) && Object.entries(value.known).length <= 128
-        && Object.entries(value.known).every(([id, v]) => VALID_AGENT_PROJECT_ID.test(id) && typeof v === 'string' && v.length <= 80)))
-      && validSemanticScope(value.scopeId)
-      && Array.isArray(value.assetIds) && value.assetIds.length > 0 && value.assetIds.length <= 128
-      && value.assetIds.every(id => typeof id === 'string' && VALID_AGENT_PROJECT_ID.test(id))
-      && typeof value.after === 'number' && Number.isSafeInteger(value.after) && value.after >= 0;
-  }
   if (value.operation === 'semantic-vectors-search') {
-    return Object.keys(value).length === 4
-      && validSemanticScope(value.scopeId)
+    return Object.keys(value).length === 3
+      && typeof value.scopeId === 'string' && VALID_AGENT_PROJECT_ID.test(value.scopeId)
       && Array.isArray(value.queryVector)
-      && value.queryVector.length === scopeContract(value.scopeId as string).embeddingDimension
+      && value.queryVector.length === SEMANTIC_EMBEDDING_DIMENSION
       && typeof value.limit === 'number';
   }
   if (value.operation === 'semantic-vectors-prune') {
     return Object.keys(value).length >= 2
-      && validSemanticScope(value.scopeId)
+      && typeof value.scopeId === 'string' && VALID_AGENT_PROJECT_ID.test(value.scopeId)
       && Array.isArray(value.validAssetIds)
       && value.validAssetIds.every((id) => typeof id === 'string' && VALID_AGENT_PROJECT_ID.test(id))
       && (value.validSourceRevisions === undefined
@@ -419,7 +400,7 @@ export function isProjectStoreRequest(value: unknown): value is ProjectStoreRequ
   }
   if (value.operation === 'semantic-vectors-clear') {
     return Object.keys(value).length === 2
-      && validSemanticScope(value.scopeId);
+      && typeof value.scopeId === 'string' && VALID_AGENT_PROJECT_ID.test(value.scopeId);
   }
   return false;
 }

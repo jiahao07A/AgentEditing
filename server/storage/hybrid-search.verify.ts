@@ -1,4 +1,3 @@
-import { LARGE_SCOPE_PREFIX } from '../../shared/vector-inference-contract.ts';
 // Phase C-3 verify: hybrid search fuses FTS5 text hits and sqlite-vec visual
 // hits with RRF. Real SQLite: index a chat + a caption and a vector asset in
 // one project, then confirm both lanes appear in the fused, ranked result.
@@ -47,13 +46,6 @@ async function main(): Promise<void> {
     ]);
 
     // ── hybrid: both lanes match the query ──
-    const visualScope = LARGE_SCOPE_PREFIX + 'project-a~next';
-    const large = [...vector(1), ...Array(256).fill(0)];
-    upsertSemanticVectors(visualScope, 'large-asset', [{ assetId: 'large-asset', sampleTime: 0, vector: large }]);
-    const fused = hybridSearch('黄昏的海边', large, { projectId: 'project-a', visualScope });
-    assert.ok(fused.some(h => h.assetId === 'large-asset'));
-    assert.ok(fused.some(h => h.kind === 'chat'));
-    assert.ok(!hybridSearch('黄昏的海边', large, { projectId: 'project-b', visualScope }).some(h => h.kind === 'visual'));
     const hits = hybridSearch('黄昏的海边', vector(1), { projectId: 'project-a', limit: 10 });
     assert.ok(hits.some((hit) => hit.kind === 'chat'), 'the text lane must contribute');
     assert.ok(hits.some((hit) => hit.kind === 'visual' && hit.assetId === 'asset-sunset'),

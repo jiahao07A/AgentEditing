@@ -3,7 +3,6 @@
 // standard constant). Both lanes run server-side in one call; the browser
 // provides the query text embedding (the local model lives in the renderer).
 import { searchContent } from './fulltext-search.ts';
-import { scopeContract, projectOfScope, validSemanticScope } from '../../shared/vector-inference-contract.ts';
 import { searchSemanticVectors } from './semantic-vectors.ts';
 import { sqliteStoreReady } from './sqlite-store.ts';
 
@@ -40,7 +39,6 @@ function rrfFuse(
 
 export interface HybridSearchOptions {
   projectId?: string;
-  visualScope?: string;
   limit?: number;
 }
 
@@ -55,10 +53,10 @@ export function hybridSearch(
   options: HybridSearchOptions = {},
 ): HybridHit[] {
   if (!sqliteStoreReady()) return [];
-  const bounded = Math.min(100, Math.max(1, Math.round(Number(options.limit) || 20)));
+  const bounded = Math.min(50, Math.max(1, Math.round(Number(options.limit) || 20)));
   const lanes: Array<Array<{ id: string; hit: Omit<HybridHit, 'score'> }>> = [];
 
-  const textHits = searchContent(query, { projectId: options.projectId, limit: Math.max(50, bounded) });
+  const textHits = searchContent(query, { projectId: options.projectId, limit: 50 });
   if (textHits.length > 0) {
     lanes.push(textHits.map((hit) => ({
       id: `text:${hit.kind}:${hit.ref}`,
@@ -70,10 +68,8 @@ export function hybridSearch(
     })));
   }
 
-  const scope = options.visualScope ?? options.projectId;
-  if (validSemanticScope(scope) && projectOfScope(scope) === options.projectId
-    && queryVector && queryVector.length === scopeContract(scope).embeddingDimension) {
-    const visualHits = searchSemanticVectors(scope, queryVector, 50);
+  if (options.projectId && queryVector && queryVector.length === 512) {
+    const visualHits = searchSemanticVectors(options.projectId, queryVector, 50);
     if (visualHits.length > 0) {
       lanes.push(visualHits.map((hit) => ({
         id: `visual:${hit.assetId}:${hit.sampleTime}`,

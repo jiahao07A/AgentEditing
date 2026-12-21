@@ -15,7 +15,7 @@ import {
   isDesktopInferenceRequestId,
   parseDesktopSemanticRequest,
 } from '../shared/desktop-inference.ts';
-import { SEMANTIC_INFERENCE_CONTRACT, semanticContract, type SemanticContractId } from '../shared/vector-inference-contract.ts';
+import { SEMANTIC_INFERENCE_CONTRACT } from '../shared/vector-inference-contract.ts';
 import {
   findDuplicateAssetsPackedInterruptible,
   normalizeVector,
@@ -72,8 +72,6 @@ function throwIfCanceled(requestId: string): void {
   }
 }
 
-let contract: ReturnType<typeof semanticContract> = SEMANTIC_INFERENCE_CONTRACT;
-
 function initialize(value: unknown): void {
   if (typeof value !== 'object' || value === null) {
     throw new Error('invalid native semantic configuration');
@@ -85,7 +83,6 @@ function initialize(value: unknown): void {
     || !isNativeModelBackend(config.preferredBackend)) {
     throw new Error('invalid native semantic configuration');
   }
-  contract = semanticContract((value as { contractId: SemanticContractId }).contractId);
   const origin = new URL(config.origin);
   if (origin.protocol !== 'http:' && origin.protocol !== 'https:') {
     throw new Error('invalid native semantic origin');
@@ -134,13 +131,13 @@ function postProgress(requestId: string, value: unknown): void {
 
 async function loadSharedInputs(requestId: string): Promise<SharedSemanticInputs> {
   const progress = (value: unknown) => postProgress(requestId, value);
-  const options = { revision: contract.revision, progress_callback: progress };
+  const options = { revision: SEMANTIC_INFERENCE_CONTRACT.revision, progress_callback: progress };
   const [tokenizer, processor] = await Promise.all([
-    AutoTokenizer.from_pretrained(contract.modelId, options),
-    AutoProcessor.from_pretrained(contract.modelId, options),
+    AutoTokenizer.from_pretrained(SEMANTIC_INFERENCE_CONTRACT.modelId, options),
+    AutoProcessor.from_pretrained(SEMANTIC_INFERENCE_CONTRACT.modelId, options),
   ]);
   const dummyTextInputs = tokenizer([''], { padding: true, truncation: true }) as unknown as ModelInputs;
-  const edge = contract.inputEdge;
+  const edge = SEMANTIC_INFERENCE_CONTRACT.inputEdge;
   const blank = new RawImage(new Uint8ClampedArray(edge * edge * RGBA_CHANNELS), edge, edge, RGBA_CHANNELS);
   const dummyImageInputs = await processor(blank) as unknown as ModelInputs;
   return {
@@ -156,9 +153,9 @@ async function loadModel(
   backend: DesktopInferenceBackend,
   inputs: SharedSemanticInputs,
 ): Promise<LoadedSemanticModel> {
-  const model = await ChineseCLIPModel.from_pretrained(contract.modelId, {
-    revision: contract.revision,
-    dtype: contract.dtype,
+  const model = await ChineseCLIPModel.from_pretrained(SEMANTIC_INFERENCE_CONTRACT.modelId, {
+    revision: SEMANTIC_INFERENCE_CONTRACT.revision,
+    dtype: SEMANTIC_INFERENCE_CONTRACT.dtype,
     device: backendDevice(backend),
     progress_callback: (value: unknown) => postProgress(requestId, value),
   });
@@ -257,7 +254,6 @@ async function handle(value: unknown): Promise<void> {
   const request = parseDesktopSemanticRequest(value);
   try {
     throwIfCanceled(request.requestId);
-    if (request.contractId !== contract.id) throw new Error('Semantic model mismatch');
     const response = await respond(request);
     throwIfCanceled(request.requestId);
     port.postMessage({ type: 'result', response });

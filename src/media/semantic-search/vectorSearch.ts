@@ -22,8 +22,7 @@ function rankedDuplicateMatches(matches: DuplicateMatch[]): DuplicateMatch[] {
 
 export const dot = (left: ArrayLike<number>, right: ArrayLike<number>) => {
   let sum = 0;
-  if (left.length !== right.length) return 0;
-  const length = left.length;
+  const length = Math.min(left.length, right.length);
   for (let index = 0; index < length; index += 1) sum += Number(left[index] ?? 0) * Number(right[index] ?? 0);
   return sum;
 };
@@ -39,7 +38,6 @@ export function rankSemanticMatches(
   records: readonly SemanticVectorRecord[],
   queryVector: ArrayLike<number>,
   limit?: number,
-  segments = false,
 ): SemanticMatch[] {
   const config = readSamplingConfig();
   const resultLimit = limit ?? config.resultLimit;
@@ -49,7 +47,7 @@ export function rankSemanticMatches(
   const best = new Map<string, SemanticMatch>();
   for (const record of records) {
     const score = dot(record.vector, normalizedQuery);
-    const key = segments ? JSON.stringify([record.assetId, record.sampleTime]) : `${record.assetId}:${record.sceneId ?? 'legacy'}`;
+    const key = `${record.assetId}:${record.sceneId ?? 'legacy'}`;
     const prev = best.get(key);
     if (!prev || score > prev.score) {
       best.set(key, {
@@ -64,7 +62,6 @@ export function rankSemanticMatches(
     }
   }
   const ranked = Array.from(best.values()).toSorted((left, right) => right.score - left.score);
-  if (segments) return ranked;
   // If it's obviously not as good as the best hit, don't sneak in to replenish the number. The highest score ≤0 indicates that the whole is irrelevant, and there is no lower limit at this time.
   // It is up to the caller to judge by looking at the scores, so as not to return any.
   const top = ranked[0]?.score ?? 0;

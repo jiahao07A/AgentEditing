@@ -1,5 +1,3 @@
-import { createServer } from 'node:http';
-import { once } from 'node:events';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -8,7 +6,7 @@ import { join } from 'node:path';
 import { ffmpegBin } from '../media-binaries.ts';
 import {
   addSceneEvidence,
-  detectScenesInFile, streamIndexScan,
+  detectScenesInFile,
   parseProgressTimeMs,
   sceneAnalysisFps,
 } from './scene-detection.ts';
@@ -70,14 +68,6 @@ try {
     '-f', 'lavfi', '-i', 'testsrc2=s=320x180:d=3:r=30',
     motionVideo,
   ]);
-  const flash = join(work, 'flash.mp4');
-  await run(ffmpegBin(), [
-    '-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i',
-    "color=black:s=320x180:d=3:r=30,drawbox=color=white:t=fill:enable='between(t,1,1.18)'", flash,
-  ]);
-  const cuts = await detectScenesInFile(flash, { minSceneMs: 100 });
-  assert.equal(cuts.scenes.length, 2);
-  assert.ok(cuts.scenes[1]!.timeMs - cuts.scenes[0]!.timeMs < 250);
   const progress: Array<{ phase: string; progress: number; processedMs: number }> = [];
   const result = await detectScenesInFile(video, {
     threshold: 0.2,
@@ -106,34 +96,6 @@ try {
     minSceneMs: 500,
   });
   assert.equal(continuousMotion.scenes.length, 0);
-  const closed = Promise.withResolvers<void>();
-  const server = createServer((req, res) => {
-    if (req.url === '/normal') return void streamIndexScan(res, flash, 100);
-    void streamIndexScan(res, video, 100, async (_, opts) => {
-      await new Promise<void>(resolve => opts!.signal!.addEventListener('abort', () => resolve(), { once: true }));
-      closed.resolve();
-      throw new Error('closed');
-    });
-  });
-  server.listen(0, '127.0.0.1');
-  try {
-    await once(server, 'listening');
-    const addr = server.address();
-    assert.ok(addr && typeof addr !== 'string');
-    const url = 'http://127.0.0.1:' + addr.port;
-    const response = await fetch(url + '/normal', { method: 'POST' });
-    assert.equal(JSON.parse((await response.text()).trim().split('\n').at(-1)!).cuts.length, 2);
-    const interrupt = new AbortController();
-    const running = await fetch(url, { method: 'POST', signal: interrupt.signal });
-    await running.body!.getReader().read();
-    interrupt.abort();
-    await Promise.race([closed.promise, new Promise((_, reject) => {
-      setTimeout(() => reject(new Error('disconnect did not stop detector')), 3000).unref();
-    })]);
-  } finally {
-    server.closeAllConnections();
-    server.close();
-  }
   console.log('scene-detection.verify: ok');
 } finally {
   await rm(work, { recursive: true, force: true });

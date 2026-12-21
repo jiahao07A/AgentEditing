@@ -1,4 +1,3 @@
-import { useSemanticProject } from '../media/semantic-search/semanticSelection';
 import { enqueueVisualAnalysis } from '../agent/progress/visual-analysis-jobs';
 import { useAutoMusicAnalysis } from '../audio/intelligence/useAutoMusicAnalysis';
 import { isolateVoiceOnSrc } from '../audio/isolateVoice';
@@ -40,7 +39,6 @@ export interface EditorProps {
 function useEditorBaseStage({ initial, project }: EditorProps) {
   const t = useT();
   const editor = useEditor(initial);
-  useSemanticProject(project.id, editor.state.assets, editor.state.fps);
   useAutoMusicAnalysis(editor.doc.assets);
   const selection = useEditorSelectionState(editor.state, editor.doc, editor.commands, project.id);
   return { ...editor, selection, t };

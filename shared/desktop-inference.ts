@@ -2,7 +2,7 @@ import { ASR_INFERENCE_CONTRACT } from './asr-inference-contract.ts';
 import {
   CLAP_INFERENCE_CONTRACT,
   RHYTHM_INFERENCE_CONTRACT,
-  SEMANTIC_INFERENCE_CONTRACT, SEMANTIC_LARGE_CANDIDATE, type SemanticContractId, semanticContract,
+  SEMANTIC_INFERENCE_CONTRACT,
 } from './vector-inference-contract.ts';
 
 export const DESKTOP_INFERENCE_CHANNELS = {
@@ -113,24 +113,24 @@ export interface DesktopPackedSemanticVectors {
 export type DesktopSemanticRequest =
   | {
       readonly requestId: string;
-      readonly contractId: SemanticContractId;
+      readonly contractId: typeof SEMANTIC_INFERENCE_CONTRACT.id;
       readonly action: 'load';
     }
   | {
       readonly requestId: string;
-      readonly contractId: SemanticContractId;
+      readonly contractId: typeof SEMANTIC_INFERENCE_CONTRACT.id;
       readonly action: 'embed-text';
       readonly text: string;
     }
   | {
       readonly requestId: string;
-      readonly contractId: SemanticContractId;
+      readonly contractId: typeof SEMANTIC_INFERENCE_CONTRACT.id;
       readonly action: 'embed-image';
       readonly frame: DesktopSemanticFrame;
     }
   | {
       readonly requestId: string;
-      readonly contractId: SemanticContractId;
+      readonly contractId: typeof SEMANTIC_INFERENCE_CONTRACT.id;
       readonly action: 'find-duplicates';
       readonly threshold: number;
       readonly vectors: DesktopPackedSemanticVectors;
@@ -307,7 +307,7 @@ function offsetsAreValid(offsets: Uint32Array, expectedEnd: number): boolean {
   return offsets[offsets.length - 1] === expectedEnd;
 }
 
-function validPackedSemanticVectors(value: unknown, contractId: SemanticContractId): value is DesktopPackedSemanticVectors {
+function validPackedSemanticVectors(value: unknown): value is DesktopPackedSemanticVectors {
   if (typeof value !== 'object' || value === null
     || !hasExactKeys(value, ['assetIds', 'assetVectorOffsets', 'vectorValueOffsets', 'values'])) return false;
   const vectors = value as Partial<DesktopPackedSemanticVectors>;
@@ -330,7 +330,7 @@ function validPackedSemanticVectors(value: unknown, contractId: SemanticContract
   }
   for (let index = 1; index < vectors.vectorValueOffsets.length; index += 1) {
     if (vectors.vectorValueOffsets[index]! - vectors.vectorValueOffsets[index - 1]!
-      !== semanticContract(contractId).embeddingDimension) return false;
+      !== SEMANTIC_INFERENCE_CONTRACT.embeddingDimension) return false;
   }
   return vectors.values.every(Number.isFinite);
 }
@@ -339,7 +339,7 @@ export function parseDesktopSemanticRequest(value: unknown): DesktopSemanticRequ
   if (typeof value !== 'object' || value === null) throw new Error('invalid desktop semantic request');
   const request = value as Partial<DesktopSemanticRequest>;
   const common = isDesktopInferenceRequestId(request.requestId)
-    && (request.contractId === SEMANTIC_INFERENCE_CONTRACT.id || request.contractId === SEMANTIC_LARGE_CANDIDATE.id);
+    && request.contractId === SEMANTIC_INFERENCE_CONTRACT.id;
   if (common && request.action === 'load'
     && hasExactKeys(value, ['requestId', 'contractId', 'action'])) {
     return { requestId: request.requestId!, contractId: request.contractId, action: 'load' };
@@ -359,7 +359,7 @@ export function parseDesktopSemanticRequest(value: unknown): DesktopSemanticRequ
     && hasExactKeys(value, ['requestId', 'contractId', 'action', 'threshold', 'vectors'])
     && typeof request.threshold === 'number' && Number.isFinite(request.threshold)
     && request.threshold >= 0 && request.threshold <= 1
-    && validPackedSemanticVectors(request.vectors, request.contractId)) {
+    && validPackedSemanticVectors(request.vectors)) {
     return {
       requestId: request.requestId!, contractId: request.contractId, action: 'find-duplicates',
       threshold: request.threshold, vectors: request.vectors,

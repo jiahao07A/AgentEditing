@@ -1,4 +1,3 @@
-import { projectScopes, forgetProjectIndexes, restoreSemanticSelection } from '../media/semantic-search/semanticSelection';
 export { loadProjectThumb, saveProjectThumb } from './projectThumbStore';
 export { flushChatWrites } from './chat-persist';
 import { flushChatWrites, resetChatWriteQueues, serializeChatWrite } from './chat-persist';
@@ -342,7 +341,6 @@ export async function loadProjectForEditing(
   }
   if (raw === undefined || raw === null) return { status: 'missing' };
   const doc = migrateProjectDoc(raw, options);
-  if (doc) await restoreSemanticSelection(id).catch(() => undefined);
   return doc ? { status: 'ok', doc } : { status: 'unreadable' };
 }
 
@@ -458,11 +456,11 @@ export interface ProjectPurgeOptions {
 }
 
 async function clearProjectSemanticVectors(id: string, options?: ProjectPurgeOptions): Promise<void> {
-  const clear = options?.semanticCleanup ?? clearSemanticVectors;
-  if (options?.semanticCleanup || typeof indexedDB !== 'undefined') {
-    for (const scope of projectScopes(id)) await clear(scope);
+  if (options?.semanticCleanup) {
+    await options.semanticCleanup(id);
+    return;
   }
-  forgetProjectIndexes(id);
+  if (typeof indexedDB !== 'undefined') await clearSemanticVectors(id);
 }
 
 /** Permanently remove project bytes and every project-owned persistence sidecar.

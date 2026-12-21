@@ -119,7 +119,7 @@ function postJson(
   return { ...init, method: 'POST', body: JSON.stringify(value) };
 }
 
-async function requestHttp(request: ProjectStoreRequest, signal?: AbortSignal): Promise<ProjectStoreResponse> {
+async function requestHttp(request: ProjectStoreRequest): Promise<ProjectStoreResponse> {
   const headers: Record<string, string> = {};
   let path = '';
   let init: RequestInit = { cache: 'no-store', headers };
@@ -166,16 +166,8 @@ async function requestHttp(request: ProjectStoreRequest, signal?: AbortSignal): 
       path = '/project/purge';
       init = postJson(init, headers, request);
       break;
-    case 'semantic-vectors-publish':
-      path = '/semantic-vectors/publish';
-      init = postJson(init, headers, request);
-      break;
     case 'semantic-vectors-upsert':
       path = '/semantic-vectors/upsert';
-      init = postJson(init, headers, request);
-      break;
-    case 'semantic-vectors-read':
-      path = '/semantic-vectors/read';
       init = postJson(init, headers, request);
       break;
     case 'semantic-vectors-search':
@@ -191,7 +183,7 @@ async function requestHttp(request: ProjectStoreRequest, signal?: AbortSignal): 
       init = postJson(init, headers, request);
       break;
   }
-  const response = await fetch(`${API_PATH}${path}`, { ...init, signal });
+  const response = await fetch(`${API_PATH}${path}`, init);
   if (!response.ok) {
     let details: { error?: string; code?: string; run?: unknown } = {};
     try {
@@ -214,18 +206,9 @@ async function requestHttp(request: ProjectStoreRequest, signal?: AbortSignal): 
 
 export async function requestProjectStore(
   request: ProjectStoreRequest,
-  signal?: AbortSignal,
 ): Promise<ProjectStoreResponse> {
-  signal?.throwIfAborted();
   const desktop = desktopTransport();
-  if (!desktop) return requestHttp(request, signal);
-  if (!signal) return desktop.projectStore(request);
-  return new Promise((resolve, reject) => {
-    const abort = () => reject(signal.reason);
-    signal.addEventListener('abort', abort, { once: true });
-    Promise.resolve().then(() => desktop.projectStore(request)).then(resolve, reject)
-      .finally(() => signal.removeEventListener('abort', abort));
-  });
+  return desktop ? desktop.projectStore(request) : requestHttp(request);
 }
 
 /** Fetch helper for editor-side HTTP endpoints (bootstrap, storage

@@ -1,15 +1,5 @@
 import assert from 'node:assert/strict';
-import { enhancedPlan, sceneAwareSamplePlan } from './mediaFrames';
-import { DEFAULT_SAMPLING_CONFIG, samplingPresets, uniformFrameCount, samplingKey } from './samplingConfig';
-
-for (const values of Object.values(samplingPresets)) {
-  const config = { ...DEFAULT_SAMPLING_CONFIG, ...values };
-  for (const seconds of [0, 0.25, 0.5, 1, 30, 300, 3600]) {
-    assert.equal(uniformFrameCount(seconds, config), enhancedPlan(seconds, null, config).length);
-  }
-  assert.equal(samplingKey(config), samplingKey({ ...config, resultLimit: 5, minimumScore: 0.4 }));
-}
-assert.equal(uniformFrameCount(3600, { ...DEFAULT_SAMPLING_CONFIG, ...samplingPresets.fine }), 240);
+import { sceneAwareSamplePlan } from './mediaFrames';
 
 const staticInterview = sceneAwareSamplePlan(30 * 60, []);
 assert.equal(staticInterview.length, 1, 'a long locked-off shot must not burn the semantic budget on duplicate frames');

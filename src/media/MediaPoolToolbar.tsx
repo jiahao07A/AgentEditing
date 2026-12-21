@@ -25,7 +25,6 @@ const SORT_OPTIONS = [['newest', '最新导入'], ['name', '名称 A–Z'], ['du
 const FILTER_OPTIONS = [['all', '全部'], ['video', '视频'], ['image', '图片'], ['gif', 'GIF'], ['svg', 'SVG'], ['audio', '音频'], ['document', '文档'], ['file', '其他文件']] as const;
 
 interface MediaPoolToolbarProps {
-  searchScope: import('./semantic-search/segmentQuery').SearchScope;
   scopeId: string;
   assets: MediaAsset[];
   query: string;
@@ -142,7 +141,7 @@ export function MediaPoolToolbar(props: MediaPoolToolbarProps) {
         <Icon name="search" size={16} />
         <input aria-label={t('搜索素材')} value={props.query} onChange={(event) => props.onQueryChange(event.target.value)} placeholder={t('搜索')} />
       </label>
-      <SemanticSearchControls scope={props.searchScope} scopeId={props.scopeId} assets={props.assets} onResultsChange={props.onSemanticResults} openRequest={props.semanticOpenRequest} />
+      <SemanticSearchControls scopeId={props.scopeId} assets={props.assets} onResultsChange={props.onSemanticResults} openRequest={props.semanticOpenRequest} />
       <button className="cc-media-icon cc-tip" aria-label={t('导入文件或文件夹')} data-tip={t('导入文件或文件夹')} aria-haspopup="dialog" disabled={props.busy} onClick={props.onUpload}><Icon name="upload" size={19} /></button>
         {props.onPickFolder && <button type="button" className="cc-media-icon cc-tip" aria-label={t('导入文件夹')} data-tip={t('导入文件夹')} disabled={props.busy} onClick={props.onPickFolder}><Icon name="folderPlus" size={19} /></button>}
       {props.busy && !props.watchBusy && props.onCancelImport && <button className="cc-media-icon cc-tip" aria-label={t('取消导入（已开始的文件将完成处理）')} data-tip={t('取消导入（已开始的文件将完成处理）')} onClick={props.onCancelImport}><Icon name="x" size={16} /></button>}

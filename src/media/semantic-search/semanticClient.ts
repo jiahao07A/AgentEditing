@@ -1,4 +1,3 @@
-import { LARGE_SCOPE_PREFIX, SEMANTIC_LARGE_CANDIDATE } from '../../../shared/vector-inference-contract';
 import { createNativeSemanticWorkerAdapter } from './nativeSemanticWorkerAdapter';
 import { packSemanticVectors } from './vectorSearch';
 import { readSamplingConfig } from './samplingConfig';
@@ -35,48 +34,17 @@ export class SemanticClient {
     this.createWorker = createWorker;
   }
 
-  private loaded = false;
-  get backend() {
-    return (this.worker as (Worker & { backend?: string }) | null)?.backend ?? this.requestedDevice;
-  }
-
-  static forScope(scopeId: string) {
-    if (!scopeId.startsWith(LARGE_SCOPE_PREFIX)) return new SemanticClient();
-    return new SemanticClient(() => {
-      const adapter = createNativeSemanticWorkerAdapter(SEMANTIC_LARGE_CANDIDATE.id);
-      if (!adapter) throw new Error('Large requires desktop native inference');
-      return adapter;
-    });
-  }
-
-  get ready() { return this.loaded; }
-
-  private requestedDevice?: SemanticDevice;
-
-  get usesBrowserCpu() {
-    const native = (this.worker as (Worker & { nativeActive?: boolean }) | null)?.nativeActive;
-    return this.requestedDevice === 'wasm' && !native;
-  }
-
   load(device: SemanticDevice, onProgress?: ProgressListener): Promise<void> {
-    this.loaded = false;
-    this.requestedDevice = device;
-    const request = this.request({ id: this.nextId(), type: 'load', device }, onProgress);
-    const worker = this.worker;
-    return request.then(result => {
-      requireLoaded(result);
-      if (!worker || worker !== this.worker) throw semanticAbortError();
-      this.loaded = true;
-    });
+    return this.request({ id: this.nextId(), type: 'load', device }, onProgress).then(requireLoaded);
   }
 
   embedText(text: string): Promise<number[]> {
     return this.request({ id: this.nextId(), type: 'embed-text', text }).then(requireVector);
   }
 
-  embedImage(frame: FramePixels, signal?: AbortSignal): Promise<number[]> {
+  embedImage(frame: FramePixels): Promise<number[]> {
     const request: WorkerRequest = { id: this.nextId(), type: 'embed-image', frame };
-    return this.request(request, undefined, [frame.data.buffer as ArrayBuffer], signal).then(requireVector);
+    return this.request(request, undefined, [frame.data.buffer as ArrayBuffer]).then(requireVector);
   }
 
   findDuplicateAssets(
@@ -181,7 +149,6 @@ export class SemanticClient {
   }
 
   private failAll(error: Error): void {
-    this.loaded = false;
     this.worker?.terminate();
     this.worker = null;
     for (const [id, pending] of this.pending) {
@@ -241,18 +208,4 @@ function isWorkerResult(value: unknown): value is WorkerResult {
       && typeof item.rightAssetId === 'string'
       && typeof item.score === 'number';
   });
-}
-
-// Keep model-free duplicate scans independent of the loaded inference backend.
-// Oversized native messages can fall back without replacing the inference worker.
-export async function scanDuplicates(records: SemanticVectorRecord[], signal: AbortSignal,
-  factory?: SemanticWorkerFactory) {
-  if (!records.length) return [];
-  const scanner = new SemanticClient(factory ?? (() =>
-    new Worker(new URL('./semantic.worker.ts', import.meta.url), { type: 'module' })));
-  try {
-    return await scanner.findDuplicateAssets(records, undefined, signal);
-  } finally {
-    scanner.dispose();
-  }
 }

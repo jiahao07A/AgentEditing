@@ -13,11 +13,6 @@ interface MediaSearchHitBase {
 
 export interface VisualMediaSearchHit extends MediaSearchHitBase {
   modality: 'visual';
-  rawSimilarity?: number;
-  rank?: number;
-  estimated?: boolean;
-  sceneStart?: number;
-  sceneEnd?: number;
   sampleTimeMs: number;
   sceneId?: string;
 }
@@ -75,16 +70,14 @@ export function visualMediaSearchHits(
       modality: 'visual',
       assetId: asset.id,
       sourceRevision,
-      sourceStartMs: match.start == null ? sourceStartMs : Math.round(match.start * 1000),
-      sourceEndMs: match.end == null ? sourceEndMs : Math.round(match.end * 1000),
-      rawSimilarity: match.score, rank: match.rank, estimated: match.estimated,
-      sceneStart: match.sceneStart, sceneEnd: match.sceneEnd,
+      sourceStartMs,
+      sourceEndMs,
       sampleTimeMs,
       sceneId: match.sceneId,
       score: visualScore(match.score),
     });
   }
-  return hits.toSorted((left, right) => (left.rank ?? 0) - (right.rank ?? 0) || right.score - left.score
+  return hits.toSorted((left, right) => right.score - left.score
     || left.sourceStartMs - right.sourceStartMs
     || left.assetId.localeCompare(right.assetId));
 }
@@ -163,7 +156,7 @@ export function buildMediaSearchResult(
   const visualHits = fresh
     .filter((hit): hit is VisualMediaSearchHit => hit.modality === 'visual')
     .map((hit) => ({ ...hit, score: clampScore(hit.score) }))
-    .toSorted((left, right) => right.score - left.score || (left.rank ?? 0) - (right.rank ?? 0) || left.sourceStartMs - right.sourceStartMs);
+    .toSorted((left, right) => right.score - left.score || left.sourceStartMs - right.sourceStartMs);
   const spokenHits = fresh
     .filter((hit): hit is SpokenMediaSearchHit => hit.modality === 'spoken')
     .map((hit) => ({ ...hit, score: clampScore(hit.score) }))

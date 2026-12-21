@@ -12,7 +12,6 @@ assert.equal(defaultNativeResidencyLimit(2 * 1024 ** 3), 1024 ** 3);
 assert.equal(defaultNativeResidencyLimit(64 * 1024 ** 3), 4 * 1024 ** 3);
 assert.equal(modelPackResidentBytes('rhythm-lite'), 1024 ** 3);
 assert.equal(modelPackResidentBytes('visual-semantics-lite'), 2 * 1024 ** 3);
-assert.equal(modelPackResidentBytes('visual-semantics-large'), 2 * 1024 ** 3);
 
 const tiny = ASR_MODELS.find((model) => model.id === 'tiny')!;
 assert.equal(estimateAsrResidentBytes(tiny.modelId, tiny.revision), 512 * 1024 ** 2);

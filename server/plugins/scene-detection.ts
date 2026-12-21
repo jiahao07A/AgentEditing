@@ -1,4 +1,3 @@
-import pLimit from 'p-limit';
 import type { Plugin } from 'vite';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { spawn } from 'node:child_process';
@@ -270,8 +269,6 @@ interface InternalJob extends SceneDetectionJobSnapshot {
   options: Pick<DetectScenesOptions, 'threshold' | 'minSceneMs' | 'maxScenes'>;
 }
 
-// A scan lives only as long as its response. Keep the slot until the child exits.
-const indexScans = pLimit(3);
 const jobs = new Map<string, InternalJob>();
 const terminalStatuses = new Set<SceneDetectionJobStatus>(['completed', 'failed', 'cancelled']);
 
@@ -367,32 +364,6 @@ async function evidenceFrame(file: string, fileSize: number, timeMs: number): Pr
   return pending;
 }
 
-export async function streamIndexScan(res: ServerResponse, file: string, minSceneMs?: number,
-  detect = detectScenesInFile): Promise<void> {
-  const controller = new AbortController();
-  const abort = () => controller.abort();
-  res.once('close', abort);
-  res.once('error', abort);
-  if (res.destroyed) return;
-  res.setHeader('Content-Type', 'application/x-ndjson');
-  res.setHeader('Cache-Control', 'no-store, no-transform');
-  res.write('{"progress":0}\n');
-  try {
-    await indexScans(async () => {
-      if (controller.signal.aborted) return;
-      const result = await detect(file, {
-        signal: controller.signal, minSceneMs, maxScenes: 500,
-        onProgress: ({ progress }) => {
-          if (!res.destroyed) res.write(JSON.stringify({ progress }) + '\n');
-        },
-      });
-      if (!res.destroyed) res.end(JSON.stringify({ cuts: result.scenes.map(s => s.timeMs / 1000) }) + '\n');
-    });
-  } catch {
-    if (!res.destroyed) res.end('{"failed":true}\n');
-  }
-}
-
 export function sceneDetectionPlugin(): Plugin {
   return {
     name: 'openchatcut-scene-detection',
@@ -416,13 +387,6 @@ export function sceneDetectionPlugin(): Plugin {
             return;
           }
 
-          if (pathname === '/index-stream' && req.method === 'POST') {
-            const body = await readJson(req) as { src?: string; minSceneMs?: number };
-            const media = mediaFromSrc(String(body.src ?? ''));
-            if ('error' in media) { sendJson(res, media.status, { error: media.error }); return; }
-            await streamIndexScan(res, media.file, body.minSceneMs);
-            return;
-          }
           if (pathname === '/jobs' && req.method === 'POST') {
             const body = (await readJson(req)) as {
               src?: string; threshold?: number; minSceneMs?: number; maxScenes?: number;

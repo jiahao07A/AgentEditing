@@ -2,7 +2,7 @@ import { ASR_INFERENCE_CONTRACT } from './asr-inference-contract.ts';
 import {
   CLAP_INFERENCE_CONTRACT,
   RHYTHM_INFERENCE_CONTRACT,
-  SEMANTIC_INFERENCE_CONTRACT, semanticContract, type SemanticContractId,
+  SEMANTIC_INFERENCE_CONTRACT,
 } from './vector-inference-contract.ts';
 import type {
   DesktopAsrChunk,
@@ -133,14 +133,14 @@ function isFiniteVector(value: unknown, dimension: number): value is readonly nu
     && value.every((entry) => typeof entry === 'number' && Number.isFinite(entry));
 }
 
-export function isDesktopSemanticResponse(value: unknown, id: SemanticContractId = SEMANTIC_INFERENCE_CONTRACT.id): value is DesktopSemanticResponse {
+export function isDesktopSemanticResponse(value: unknown): value is DesktopSemanticResponse {
   if (isDesktopModelLoadResponse(value)) return true;
   if (typeof value !== 'object' || value === null) return false;
   const response = value as Partial<DesktopSemanticResponse>;
   if (!isRequestId(response.requestId) || !isBackend(response.backend)
     || typeof response.result !== 'object' || response.result === null) return false;
   if (response.result.type === 'embedding') {
-    return isFiniteVector(response.result.vector, semanticContract(id).embeddingDimension);
+    return isFiniteVector(response.result.vector, SEMANTIC_INFERENCE_CONTRACT.embeddingDimension);
   }
   if (response.result.type !== 'duplicates' || !Array.isArray(response.result.matches)
     || response.result.matches.length > SEMANTIC_INFERENCE_CONTRACT.duplicateResultLimit) return false;

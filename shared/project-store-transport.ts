@@ -86,34 +86,18 @@ export type ProjectStoreRequest =
   }
   // Semantic vectors (phase C): server-side sqlite-vec index.
   | {
-    operation: 'semantic-vectors-publish';
-    expectedGeneration: string | null;
-    scopeId: string;
-    generations: Record<string, string>;
-  }
-  | {
     operation: 'semantic-vectors-upsert';
-    staging?: boolean;
     scopeId: string;
     assetId: string;
     samples: Array<{
       assetId: string;
       sampleTime: number;
-      generation?: string;
-      samplingKey?: string;
       sourceRevision?: string;
       sceneId?: string;
       sceneStart?: number;
       sceneEnd?: number;
       vector: number[];
     }>;
-  }
-  | {
-    operation: 'semantic-vectors-read';
-    known?: Record<string, string>;
-    scopeId: string;
-    assetIds: string[];
-    after: number;
   }
   | {
     operation: 'semantic-vectors-search';
