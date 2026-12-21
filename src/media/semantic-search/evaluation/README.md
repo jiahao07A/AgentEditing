@@ -12,7 +12,9 @@ Qwen3-VL 2B 的视频帧序、时间信息、Windows CPU 成本和低显存 GPU 
 
 [任务 #7](https://github.com/jiahao07A/AgentEditing/issues/7) · [v2 修订决定](https://github.com/jiahao07A/AgentEditing/issues/7#issuecomment-7881368285) · [首版判线](https://github.com/jiahao07A/AgentEditing/issues/7#issuecomment-7881157514) · [报告决策 #14](https://github.com/jiahao07A/AgentEditing/issues/14)
 
-脚本读取已经采集好的本地数据，校验后计分。它不会抽帧、调用模型、读取工程或自动测量耗时。人工标注和运行观测分别来自 #8、#9 及后续实验。合成样例只用于检查计分逻辑。
+脚本读取已经采集好的本地数据，校验后计分。它不会抽帧、调用模型、读取工程或自动测量耗时。标注来自 #8，运行观测来自 #9 及后续实验。合成样例只用于检查计分逻辑。
+
+**本轮标注来源。** 通常要求逐段人工确认正例。[#8 经用户批准的例外](https://github.com/jiahao07A/AgentEditing/issues/8#issuecomment-7882741899)采用 AI 初标、独立 AI 盲审和用户裁决 3 项争议。完整人工复核记录为 0，未决争议为 0。该版本仅用于本轮离线比较。后续新增时间窗的[核验方式和局限](comparison/README.md#条件证据如何影响比较)另列。[#14 人工预览豁免](https://github.com/jiahao07A/AgentEditing/issues/14#issuecomment-7899169957)只适用于本轮停止决定，不能据此认定用户能直接选片或节省工时。
 
 ## 运行和复核
 
@@ -47,14 +49,14 @@ rtk npm run verify:semantic-sampling
 | 每组资源 | `indexMs` 为实际建库耗时，`peakMemoryBytes` 为进程峰值字节，`diskDeltaBytes` 为独立空库建库前后的实测磁盘增量字节。统一测量范围，不能用向量理论大小代替。沿用旧索引时记录增量并在配置中说明。 |
 | 每题 | 唯一匿名 `id`、`category`、布尔值 `positive`、必要条件 ID 数组 `required`、标注数组 `labels`、与声明组完全一致的 `runs` 对象。只有 noMatch 为负例且标签为空。multi 至少两项必要条件。 |
 | 方向题 | `category` 为 direction 时另填 `pairId` 和 `variant`。real 为真实，reversed 为倒放诊断。相同 variant 与 pairId 应有两条相反查询，各自填正确区间，另一条提供反向区间。倒放素材用独立标识及对应时间坐标。其余类别为 multi、abstract、ordinary、noMatch。 |
-| 标注 | `assetId`、`sourceRevision`、`startMs`、`endMs`。每个区间已人工确认满足本题全部条件。允许多个相关区间。相同素材的标注不能混用版本，题内和相反动作对中均不可重复标注同一区间。 |
+| 标注 | `assetId`、`sourceRevision`、`startMs`、`endMs`。每个正例区间须按该数据版本获批的复核流程确认满足本题全部条件。允许多个相关区间。相同素材的标注不能混用版本，题内和相反动作对中均不可重复标注同一区间。 |
 | 运行 | `datasetVersion`、`configId` 必须与根对象和所属组一致。`status` 的四种情况见下文。 |
 | 有效响应 | `coldMs` 为冷启动至首次返回。填写 `candidates`、`poolCandidateIds`、`final` 和至少三次 `warm` 热尝试。仅 F 的全成功批次可在组配置显式指定 `coldScope: "shared-batch"`，此时首题记录整批首次返回，其余题的 `coldMs` 必须为 `null`。 |
 | 候选 | 题组内唯一 `id`、与标注同结构的四个源字段、窗口内的 `sampleMs`、从 1 连续递增的 `rawRank`、有限 `rawScore`。按原始顺序保存前 50 条，并连续保留到最后一个入围或返回的候选。未满 50 时如实记录。 |
 | 实际入围池 | `poolCandidateIds` 为硬筛和去重后真实入围的候选 ID，长度即池大小，可以为空。不得重复或引用不存在的候选。比如原始顺序 a、b、c 中 b 被合并，写 ["a","c"]。最终返回允许保留池外尾部。 |
 | 最终片段 | `candidateId` 唯一引用候选并继承其素材和版本。另给最终 `startMs`、`endMs`、名次 `rank`、有限分数 `score`、经过核对的条件 ID 数组 `conditions`。条件指这个返回区间实际满足的事实，不能照抄查询。按最终名次输入，并列使用 1、1、3，跨模型分数不直接比较。 |
 
-同一题中，按素材、版本、最终起止核对每项必要条件。人工正例已确认该精确区间满足全部条件，与其冲突的返回会被拒绝。起止不同的片段需另行核对。候选 ID、分组、条件顺序和无关条件不影响核对。同一返回区间有冲突时报告题号、区间和涉及的组，拒绝整份输入。每个重复片段只让首次出现的位置计分，后续仍占位，第六名不会递补。
+同一题中，按素材、版本、最终起止核对每项必要条件。冻结正例只对其精确区间确认全部条件，与其冲突的返回会被拒绝。起止不同的片段需另行核对。候选 ID、分组、条件顺序和无关条件不影响核对。同一返回区间有冲突时报告题号、区间和涉及的组，拒绝整份输入。每个重复片段只让首次出现的位置计分，后续仍占位，第六名不会递补。
 
 ### 运行状态和分母
 

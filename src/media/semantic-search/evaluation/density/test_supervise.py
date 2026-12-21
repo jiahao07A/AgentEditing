@@ -42,10 +42,9 @@ class Protection(unittest.TestCase):
             def finish(self):
                 calls.append("finish")
                 return "vram"
-        with (patch("supervise.perf_counter",side_effect=[.4,1.4,1.401]),
-              patch("supervise.stop_orphans",side_effect=lambda job:calls.append("stop"))):
-            released,elapsed,failure,stop = s.finish(Job(),Sensor())
-        self.assertEqual(calls,["stop","close","finish"])
+        with patch("isolation.clock", side_effect=[.4,1.4,1.401]):
+            released,elapsed,failure,stop = s.finish_job(Job(),Sensor())
+        self.assertEqual(calls,["close","finish"])
         self.assertTrue(released)
         self.assertAlmostEqual(elapsed,1)
         self.assertEqual(stop,1.401)
@@ -62,14 +61,13 @@ class Protection(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate(proof,expected|{"uuid":"another"})
 
-    def test_exited_launcher_with_live_child(self):
+    def test_cleanup_error_still_stops_sensor(self):
         from unittest.mock import MagicMock
-        job=MagicMock()
-        job.child.poll.return_value=0
-        with (patch.object(s.win32job,"QueryInformationJobObject",return_value={"ActiveProcesses":1}),
-              patch.object(s.win32job,"TerminateJobObject") as terminate):
-            s.stop_orphans(job)
-            terminate.assert_called_once_with(job.handle,1)
+        job, sensor = MagicMock(), MagicMock()
+        job.close.side_effect = OSError("job query failed")
+        with self.assertRaises(OSError):
+            s.finish_job(job, sensor)
+        sensor.finish.assert_called_once()
 
     def test_admission_rejects_bad_history(self):
         identity=dict(split="calibration",phase="probe",lock=None,device={"luid":"fixture"},spent=0,initial=6*s.GIB)

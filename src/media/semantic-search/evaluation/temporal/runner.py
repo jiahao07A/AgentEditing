@@ -11,7 +11,7 @@ import psutil
 from protocol import BUDGET, GIB, HERE, WIDTHS, VIDEO, STATIC, budget, cache_key, capture, plan, window_set
 from protocol import admission_lock, check_order, space
 from gpu_budget import Sampler, monitoring, RESERVE, MAX_GAP
-from isolation import ProbeJob, exclusive
+from isolation import ProbeJob, exclusive, finish_job
 from sources import verify
 from windows import read, require, save, sha
 
@@ -169,14 +169,10 @@ def supervise(runtime, source, root, split, phase):
                         sleep(.04)
                 state["status"] = stop or ("complete" if loaded and done and not job.child.returncode else "error")
             finally:
-                try:
-                    failure = sampler.finish()
-                    if failure:
-                        state["status"] = failure
-                finally:
-                    ended = clock()
-                    released = job.close()
-                state.update(elapsed=ended-start, released=released, releaseSeconds=clock()-ended,
+                released, release_seconds, failure, ended = finish_job(job, sampler)
+                if failure:
+                    state["status"] = failure
+                state.update(elapsed=ended-start, released=released, releaseSeconds=release_seconds,
                              exit=job.child.returncode, events=sha(events))
                 save(out / "monitor.json", sampler.samples)
                 samples = sampler.samples
@@ -185,11 +181,13 @@ def supervise(runtime, source, root, split, phase):
                              minFree=min([initial, *[x for _, x in samples]]),
                              maxGap=max(b-a for a, b in zip(times, times[1:])))
                 if (state["maxGap"] > MAX_GAP or state["minFree"] < RESERVE or not released
-                        or state["releaseSeconds"] > 10):
+                        or release_seconds > 10 or spent + state["elapsed"] > BUDGET):
                     state["status"] = "protection"
                 if not sampler.thread.is_alive():
                     try:
                         state["freeAfterExit"] = read_free()
+                        if state["freeAfterExit"] < RESERVE:
+                            state["status"] = "vram"
                     except Exception:
                         state["status"] = "monitor"
                 save(out / "status.json", state)

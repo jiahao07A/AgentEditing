@@ -59,12 +59,13 @@ class ProbeJob:
     def close(self):
         deadline = clock() + 10
         try:
-            if self.child.poll() is None:
+            # The launcher may have exited while a worker still owns GPU memory.
+            kind = win32job.JobObjectBasicAccountingInformation
+            if win32job.QueryInformationJobObject(self.handle, kind)["ActiveProcesses"]:
                 win32job.TerminateJobObject(self.handle, 1)
             self.child.wait(timeout=max(0, deadline - clock()))
             while True:
-                info = win32job.QueryInformationJobObject(
-                    self.handle, win32job.JobObjectBasicAccountingInformation)
+                info = win32job.QueryInformationJobObject(self.handle, kind)
                 if info["ActiveProcesses"] == 0:
                     return True
                 if clock() >= deadline:
@@ -74,3 +75,14 @@ class ProbeJob:
             return False
         finally:
             self.handle.Close()
+
+
+def finish_job(job, sampler):
+    """Keep sampling during job teardown. Release time is part of total elapsed time."""
+    begin = clock()
+    try:
+        released = job.close()
+    finally:
+        release_seconds = clock() - begin
+        failure = sampler.finish() if sampler is not None else None
+    return released, release_seconds, failure, clock()

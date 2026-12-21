@@ -65,15 +65,43 @@ rtk proxy "$py" -B "$probe/run.py" $root $group scale bench
 
 ## 离线复算
 
-复算只读取已有日志，无需加载模型。以下为重跑的 bench 编号。修复前的 b2、g1 缺少输入版本、完整输出和逐次监控，不补写为新版证据。原始观测只留在隔离目录。环境变量仅影响当前终端，退出探测进程和终端即可停止使用，编辑器没有指向该目录的配置。
+**复核正式成绩请从这里开始。** 使用 [#10 修复后配对记录](https://github.com/jiahao07A/AgentEditing/issues/10#issuecomment-7887513332)和[已登记清单摘要](https://github.com/jiahao07A/AgentEditing/issues/10#issuecomment-7887517277)。复算只读取日志，无需下载、加载模型或启动 GPU。上文的 `bench` 与下文的 `cuda1` 是新采集示例，不能替代冻结的 `scale3`。修复前的 b2、g1 及中断批次不参与合并。
+
+在当前 PowerShell 进程中，将 `AE_QWEN_PROBE` 指向主隔离目录 `issue-10-v1`，将 `AE_QWEN_F_CPU` 指向[另行获准的 F CPU 复测](https://github.com/jiahao07A/AgentEditing/issues/10#issuecomment-7887109831)目录 `issue-10-F-paired-v2`。F 的 GPU 与 E 的两端都来自主目录。保留旧 F 中断锁，不续跑或拼接旧批次。
 
 ```powershell
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
 $probe = 'src/media/semantic-search/evaluation/qwen'
 $root = (Resolve-Path -LiteralPath $env:AE_QWEN_PROBE).Path
+$fRoot = (Resolve-Path -LiteralPath $env:AE_QWEN_F_CPU).Path
 $py = Join-Path $root 'venv/Scripts/python.exe'
-rtk proxy "$py" -B "$probe/report.py" "$root/runs-v2/F-cpu-bench"
-rtk proxy "$py" -B "$probe/report.py" "$root/runs-v2/E-cpu-bench"
+$contracts = @{
+    F = 'c0ef8300d7d4231bd92bddf3f60b4f8cc493f80369cedc71ae44413b024f3560'
+    E = 'ebdbef91f98bea12573fe7c998585ed09b0f80c775e988be4c32975b14f902f3'
+}
+foreach ($group in 'F','E') {
+    $cpuRoot = if ($group -eq 'F') { $fRoot } else { $root }
+    $cpu = Join-Path $cpuRoot "runs-v2/$group-cpu-scale3"
+    $gpu = Join-Path $root "runs-v2/$group-cuda-scale3"
+    $json = rtk proxy "$py" -B "$probe/report.py" $cpu --compare $gpu
+    if ($LASTEXITCODE -ne 0) { throw "复算失败 $group" }
+    $report = ($json -join "`n") | ConvertFrom-Json
+    if ($report.status.contract -cne $contracts[$group] -or
+        $report.accelerator.status.contract -cne $contracts[$group]) {
+        throw "测量清单与登记版本不一致 $group"
+    }
+    [ordered]@{
+        group = $group
+        paired = $report.paired
+        cpuConfigurations = $report.cells.Count
+        gpuConfigurations = $report.accelerator.cells.Count
+        speedup = $report.speedup
+    } | ConvertTo-Json -Depth 6
+}
 ```
+
+核对时，F、E 共有输入分别为 46、47 种，各自 CPU 有 8 档完整批次，GPU 有 12 档。可从 `$report.cells` 和 `$report.accelerator.cells` 查看当前组的批次耗时。冷启动另取同目录同组同设备的 `cancel3`、`inputs3`、`scale3` 三份 `status.json` 中的 `cold`，核对各自的 `contract` 和释放状态，再取最近秩 P50、P95。CPU 触及批次上限的部分结果不计速度。
 
 - 每条合成片长 4 秒、8 fps、32 帧，分辨率 512 × 256。画面含可读帧号、五位帧码和移动目标。逐帧比对 FFmpeg 无损往返内容及 FFprobe 时间戳。没有验证变帧率素材。
 - 两套官方脚本均可能在解码异常后回退为空文本。原始文件 URI 在本机返回 0 帧，探测器在模型入口拒绝缺失视频的请求。文件对照仅将已知合成片还原为原生路径，沿用官方解码、采样、提示词和推理。详情见[路径复现](https://github.com/jiahao07A/AgentEditing/issues/10#issuecomment-7883930159)。
@@ -109,6 +137,8 @@ rtk proxy "$py" -B "$probe/report.py" "$root/runs-v2/$group-cpu-bench" --compare
 跨设备同输入对照若 F 余弦低于 0.99 或 E 绝对差超过 0.02，需另行核查。E 比较所有共同输入的分数，新版 F 比较所有共同输入的完整向量，旧版只能复核 6 种对照。两端都完成 3 轮的同档耗时才计算加速比。冷启动另列。显存分别报告整卡空闲量、PyTorch 分配与保留峰值。即便跨设备一致仍需真实动作评测，不能直接接入编辑器。
 
 ## 修复后的采集和复算
+
+新采集按作业对象的活动成员回收整个进程树，回收完成后才停止显存采样。释放耗时单列并包含在总时长内，监控失败、低于 2 GiB 或 10 秒内无法确认释放时拒绝通过。正式 `scale3` 是本次收尾修复之前的记录，原始 `elapsed` 不含之后单列的释放时间，不能用历史成绩证明新保护已实测。
 
 - 采集前校验官方模型、脚本、依赖版本、每条合成片摘要与 PTS，并保存 binding.json。重复输入逐条核对特征块、提示词、片源摘要、时间和设备参数。相同对照必须来自一致的清单，CPU 与 CUDA 构建按预登记的差异核对。
 - 父进程先将挂起的 Python 启动器绑定到 Windows 作业对象，之后才允许运行。监管进程突然退出时，系统会回收关联进程树。子进程优先上报显存、监控、OOM 或一般错误。没有完整状态、退出失败、资源触发或释放未确认时拒绝后续加载。失败记录保留原样。人工核查只适用于有唯一失败事件、已回收、模型就绪前发生 ValueError 的故障注入尝试，须另存原始状态和修复版代码的确切摘要及原因。性能失败不适用。

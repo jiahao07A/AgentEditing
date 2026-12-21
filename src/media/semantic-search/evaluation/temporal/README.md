@@ -2,6 +2,8 @@
 
 [实测结果与失败案例](RESULTS.md)。本轮保留 B，优先继续 #16 的短动作定位和重复窗口验证。
 
+**历史复核。** #6 后续修复调整了进程回收和显存监控顺序，运行器源码参与校验。复算 #12 已发布记录时使用提交 `94fe387d` 的原版代码与原校准锁，执行下文只读核验命令。新采集在回收完成后才停止监控，释放时长计入总预算。不得用新签名覆盖旧记录。
+
 [任务 #12](https://github.com/jiahao07A/AgentEditing/issues/12) · [运行前登记](https://github.com/jiahao07A/AgentEditing/issues/12#issuecomment-7887614042) · [低显存变更](https://github.com/jiahao07A/AgentEditing/issues/12#issuecomment-7887906054) · [原始计分规则](../README.md)
 
 本目录只做离线实验。需要本机授权的 #8 冻结副本、#9 第三轮记录和 #10 隔离环境。既有生产检索、用户工程和 Base/Large 索引保持原样。所有输入、输出和日志放在仓库外。公开记录只给汇总数据和匿名案例。

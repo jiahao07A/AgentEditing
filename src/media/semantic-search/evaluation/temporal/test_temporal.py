@@ -2,7 +2,7 @@
 import unittest
 import os
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import protocol
 from directions import verdict, verify_outputs
@@ -85,6 +85,40 @@ class Storage(unittest.TestCase):
 
 
 class LimitsAndLabels(unittest.TestCase):
+    def test_query_rejects_lost_monitor_during_release(self):
+        import runner
+        root = MagicMock()
+        out = root.__truediv__.return_value
+        out.name = "calibration-run-query"
+        log = (out / "events.jsonl").open.return_value.__enter__.return_value
+        log.read.return_value = b'{"event":"ready","time":1}\n{"event":"done"}\n'
+        with (patch("runner.admit", return_value=("test", 0, 0)),
+              patch("runner.subprocess.check_output", return_value="GPU-test"),
+              patch("runner.monitoring") as guard, patch("runner.space"), patch("runner.sha", return_value="digest"),
+              patch("runner.save") as save, patch("runner.Sampler") as monitor,
+              patch("runner.psutil.virtual_memory", return_value=MagicMock(available=16*GIB)),
+              patch("runner.ProbeJob") as probe, patch("runner.clock", return_value=1),
+              patch("isolation.clock", return_value=1.1),
+              patch("builtins.print")):
+            guard.return_value.__enter__.return_value = (lambda: 6*GIB, 6*GIB, "GPU-test")
+            job, sensor = probe.return_value, monitor.return_value
+            job.child.poll.return_value = job.child.returncode = 0
+            sensor.check.return_value = sensor.finish.return_value = None
+            sensor.thread.is_alive.return_value = False
+            sensor.samples = [(0, 6*GIB)]
+
+            def release():
+                if not sensor.finish.called:
+                    sensor.finish.return_value = "monitor"
+                return True
+
+            job.close.side_effect = release
+            with self.assertRaisesRegex(ValueError, "Stopped"):
+                runner.supervise(root, root, root, "calibration", "query")
+        state = save.call_args.args[1]
+        self.assertEqual(state["status"], "monitor")
+        self.assertTrue(state["released"])
+
     def test_combined_event_and_exclusion(self):
         q = dict(id="M20", category="multi")
         hit = segment(1000, 5200, role="hit", queryId="M20")

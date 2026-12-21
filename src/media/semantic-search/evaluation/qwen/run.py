@@ -11,10 +11,10 @@ import psutil
 
 from budget import space, COLD, SINGLE, BATCH, TOTAL, MIB
 from contract import binding, identity
-from isolation import ProbeJob, exclusive
+from isolation import ProbeJob, exclusive, finish_job
 
 from sources import verify, verify_file
-from gpu_budget import Sampler, monitoring, start_bytes
+from gpu_budget import RESERVE, Sampler, monitoring, start_bytes
 
 GIB = 1024 ** 3
 HERE = Path(__file__).resolve().parent
@@ -198,16 +198,16 @@ def supervise(root, group, task, out, precision, device, profile, monitor, spent
             stop = "error"
             raise
         finally:
-            try:
-                if sampler:
-                    stop = sampler.finish() or stop
-            finally:
-                stopped = clock()
-                released = job.close()
+            released, release_seconds, failure, stopped = finish_job(job, sampler)
+            stop = failure or stop
+            if not released or release_seconds > 10:
+                stop = "release"
+            elif measuring and spent + stopped - start > TOTAL:
+                stop = stop or "elapsed"
             result = dict(schema=2, contract=contract, group=group, task=task,
                           status=stop or ("complete" if done and child.returncode == 0 else "error"),
                           start=start, previousSeconds=spent, cold=ready, peak=peak, minFree=minimum,
-                          elapsed=stopped-start, release=clock()-stopped, released=released,
+                          elapsed=stopped-start, release=release_seconds, released=released,
                           exit=child.returncode, precision=precision, device=device, profile=profile)
             if monitor:
                 for t, free in sampler.samples:
@@ -217,6 +217,8 @@ def supervise(root, group, task, out, precision, device, profile, monitor, spent
                 try:
                     if not sampler.thread.is_alive():
                         gpu["freeAfterExit"] = read_free()
+                        if gpu["freeAfterExit"] < RESERVE:
+                            result["status"] = "vram"
                 except Exception:
                     result["status"] = "monitor"
                 result.update(gpu)

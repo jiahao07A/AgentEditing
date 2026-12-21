@@ -9,8 +9,8 @@ from unittest.mock import MagicMock, patch
 import psutil
 
 import budget
-from isolation import exclusive
-from run import previous_time
+from isolation import ProbeJob, exclusive, finish_job
+from run import previous_time, supervise
 
 HERE = Path(__file__).resolve().parent
 
@@ -20,6 +20,81 @@ def command(code):
 
 
 class Protection(unittest.TestCase):
+    def test_orphan_after_launcher_exit(self):
+        job = ProbeJob.__new__(ProbeJob)
+        job.handle = MagicMock()
+        job.child = MagicMock()
+        job.child.poll.return_value = 0
+        with (patch("isolation.win32job.QueryInformationJobObject",
+                    side_effect=[{"ActiveProcesses": 1}, {"ActiveProcesses": 0}]),
+              patch("isolation.win32job.TerminateJobObject") as terminate):
+            self.assertTrue(job.close())
+            terminate.assert_called_once_with(job.handle, 1)
+        job.handle.Close.assert_called_once()
+
+    def test_inherited_process_after_real_launcher_exit(self):
+        # The short-lived launcher leaves one dedicated, sleeping descendant.
+        script = """import subprocess
+child = subprocess.Popen([sys.executable, '-I', '-B', '-c', 'import time;time.sleep(25)'],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+print(child.pid, flush=True)
+"""
+        job = ProbeJob(command(script), subprocess.PIPE, subprocess.DEVNULL)
+        with job.child.stdout as pipe:
+            try:
+                self.assertEqual(job.child.wait(timeout=5), 0)
+                descendant = psutil.Process(int(pipe.readline()))
+                self.assertTrue(descendant.is_running())
+            finally:
+                released, seconds, failure, _ = finish_job(job, None)
+        self.assertTrue(released)
+        self.assertLess(seconds, 10)
+        self.assertIsNone(failure)
+        self.assertFalse(psutil.wait_procs([descendant], timeout=3)[1])
+
+    def test_release_timeout_is_not_success(self):
+        job = ProbeJob.__new__(ProbeJob)
+        job.handle = MagicMock()
+        job.child = MagicMock()
+        job.child.wait.side_effect = subprocess.TimeoutExpired("fixture", 10)
+        sensor = MagicMock()
+        sensor.finish.return_value = "monitor"
+        with (patch("isolation.win32job.QueryInformationJobObject", return_value={"ActiveProcesses": 1}),
+              patch("isolation.win32job.TerminateJobObject")):
+            released, _, failure, _ = finish_job(job, sensor)
+        self.assertFalse(released)
+        self.assertEqual(failure, "monitor")
+        job.handle.Close.assert_called_once()
+        sensor.finish.assert_called_once()
+
+    def test_scale_rejects_vram_loss_during_cleanup(self):
+        # Simulate a successful worker. The only bad reading arrives inside close().
+        out = MagicMock()
+        log = out.__truediv__.return_value
+        stream = log.open.return_value.__enter__.return_value
+        stream.read.return_value = b'{"event":"done","time":1}\n'
+        with (patch("run.ProbeJob") as probe, patch("run.Sampler") as monitor,
+              patch("run.psutil.virtual_memory", return_value=MagicMock(available=16*budget.GIB)),
+              patch("run.digest_file", return_value="digest"), patch("builtins.print")):
+            worker, sensor = probe.return_value, monitor.return_value
+            worker.child.poll.return_value = worker.child.returncode = 0
+            sensor.check.return_value = sensor.finish.return_value = None
+            sensor.thread.is_alive.return_value = False
+            sensor.samples = [(0, 4*budget.GIB)]
+
+            def release():
+                if not sensor.finish.called:
+                    sensor.finish.return_value = "vram"
+                return True
+
+            worker.close.side_effect = release
+            with self.assertRaises(SystemExit):
+                supervise(HERE, "F", "scale", out, "bfloat16", "cuda", "low",
+                          (lambda: 4*budget.GIB, 7*budget.GIB, "test"), 0, "test")
+        state = json.loads(log.write_text.call_args.args[0])
+        self.assertEqual(state["status"], "vram")
+        self.assertTrue(state["released"])
+
     def test_exclusion(self):
         script = "from isolation import exclusive\nwith exclusive(): print('ok')"
         with exclusive():

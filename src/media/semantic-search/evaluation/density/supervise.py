@@ -8,14 +8,13 @@ import sys
 from time import perf_counter, sleep
 
 import psutil
-import win32job
 
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent / "temporal")]
 from device import adapter, validate
 from protocol import BUDGET, GIB, START, space
 from gpu_budget import MAX_GAP, RESERVE, Sampler, monitoring
-from isolation import ProbeJob, exclusive
+from isolation import ProbeJob, exclusive, finish_job
 from windows import VERSION, read, save, sha, require
 
 
@@ -70,27 +69,6 @@ def previous(root, split, phase, spent, lock, device):
         validate(data["adapter"],device)
         require(sha(root/f"{split}-{phase[6:]}/vectors.json") == data["vectorHash"], "Changed vectors")
     return spent + state["elapsed"]
-
-
-def stop_orphans(job):
-    # Use membership, not a check of the launcher's lifetime, to avoid an exit race.
-    info = win32job.QueryInformationJobObject(job.handle, win32job.JobObjectBasicAccountingInformation)
-    if info["ActiveProcesses"]:
-        win32job.TerminateJobObject(job.handle, 1)
-
-
-def finish(job, sensor):
-    # Sample throughout job shutdown, even after the node launcher has exited.
-    begin = perf_counter()
-    try:
-        try:
-            stop_orphans(job)
-        finally:
-            released = job.close()
-    finally:
-        duration = perf_counter()-begin
-        failure = sensor.finish()
-    return released, duration, failure, perf_counter()
 
 
 def admit(root, split, phase, device):
@@ -167,7 +145,7 @@ def execute(base, runtime, root, split, phase):
                 else:
                     record["status"] = "complete" if job.child.returncode == 0 else "error"
             finally:
-                released, release_seconds, failure, end = finish(job,sensor)
+                released, release_seconds, failure, end = finish_job(job, sensor)
                 record.update(elapsed=end-start, released=released, releaseSeconds=release_seconds,
                               exit=job.child.returncode)
                 save(out/"monitor.json", sensor.samples)
