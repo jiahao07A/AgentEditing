@@ -1,3 +1,4 @@
+import { SharedMediaCheck } from './SharedMediaCheck';
 import type { ProjectDoc, TimelineState } from '../editor/types';
 import { useT } from '../i18n/locale';
 import { ExportDestinationBar } from './ExportDestinationBar';
@@ -94,6 +95,7 @@ export function ExportDialogMain({ state, project, model }: { state: TimelineSta
       <ExportMainHeader model={model} />
       <div className="cc-export-content" role="tabpanel" id={`cc-export-content-${model.tab}`}
         aria-labelledby={`cc-export-tab-${model.tab}`}>
+        <SharedMediaCheck project={project} />
         <ExportTabContent
           tab={model.tab} state={state} project={project} video={model.video} subtitles={model.subtitles}
           busy={!!workflow.busy} enabled={workflow.autoQaEnabled} qa={workflow.qa}

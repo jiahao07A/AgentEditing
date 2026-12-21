@@ -1,6 +1,7 @@
 import type { ModelMessage } from 'ai';
 import type { ProviderOptions } from '@ai-sdk/provider-utils';
 import type { AgentToolSchema } from './tool-schema';
+import { brollTools, isBrollRoster, isBrollRequest } from './broll/owners';
 import { hasMutationRoutingIntent, routedToolSelection } from './tool-routing';
 import { activatedToolNamesForResult } from './skills/skill-tool-activation';
 
@@ -141,6 +142,14 @@ export class ToolActivation {
     activeNames: Iterable<string> = [],
     allowSearch = true,
   ) {
+    const restored = [...activeNames];
+    if (isBrollRequest(latestUserText(messages)) || isBrollRoster(restored)) {
+      catalog = catalog.filter(schema => brollTools.includes(schema.name));
+      this.catalog = catalog;
+      this.byName = new Map(catalog.map(schema=>[schema.name,schema]));
+      this.activeNames = new Set(this.byName.keys());
+      return;
+    }
     this.catalog = catalog;
     this.byName = new Map(catalog.map((schema) => [schema.name, schema]));
     const routed = routedNames(catalog, messages);
@@ -149,7 +158,7 @@ export class ToolActivation {
       ...bootNames(),
       ...activatedToolNamesFromMessages(messages),
       ...routed.names,
-      ...activeNames,
+      ...restored,
     ].filter((name) => searchAllowed || name !== 'ToolSearch');
     this.activeNames = new Set(requested.filter((name) => this.byName.has(name)));
   }

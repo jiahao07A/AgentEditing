@@ -10,6 +10,10 @@ import {
 export type MgTier = 'speed' | 'balance' | 'quality';
 export const MG_TIERS: readonly MgTier[] = ['speed', 'balance', 'quality'];
 export type AgentCacheMode = 'short' | 'long';
+export type SharedMediaAccess = 'off' | 'text' | 'preview' | 'edit';
+export function sharedMediaAccess(value: unknown): SharedMediaAccess {
+  return value === 'text' || value === 'preview' || value === 'edit' ? value : 'off';
+}
 export const AGENT_CACHE_MODES: readonly AgentCacheMode[] = ['short', 'long'];
 export const DEFAULT_ACCEPTANCE_ITERATIONS = 3;
 export const MIN_ACCEPTANCE_ITERATIONS = 1;
@@ -25,6 +29,8 @@ export function isTurnTimeoutMinutes(value: unknown): value is number {
 }
 
 export interface AgentSettings {
+  /** Upper bound for explicitly scoped library requests in connected editor sessions. */
+  sharedMedia?: SharedMediaAccess;
   /** No wall-clock deadline for Codex or Claude Code unless explicitly set. */
   turnTimeoutMinutes?: number;
   /** MG quality file (default balance), injected through <agent_settings>. */
@@ -74,6 +80,7 @@ export function loadAgentSettings(): AgentSettings {
         ? parsed.cacheMode as AgentCacheMode
         : DEFAULT_AGENT_SETTINGS.cacheMode,
       serverRun: true, // server-side execution is the only Agent path (issue-less refactor); stored/old false is ignored.
+      ...(parsed.sharedMedia !== undefined ? { sharedMedia: sharedMediaAccess(parsed.sharedMedia) } : {}),
       autonomousAcceptance: parsed.autonomousAcceptance === true,
       maxAcceptanceIterations: normalizeAcceptanceIterations(parsed.maxAcceptanceIterations),
     };

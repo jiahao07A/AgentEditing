@@ -6,7 +6,7 @@ import {
   type ExternalEditSessionTerminalStatus,
 } from './external-edit-session';
 import { storedExternalSession } from './external-bridge-session';
-import { isProposalStale, type Proposal } from './proposal';
+import { isBrollProposal, isProposalStale, type Proposal } from './proposal';
 import { replayActions } from '../editor/store';
 import type { ProjectDoc } from '../editor/types';
 import { saveProject } from '../persist/projectStore';
@@ -126,7 +126,7 @@ export async function commitExternalProposal(
   input: CommitExternalProposalInput,
 ): Promise<ExternalProposalCommitResult> {
   const currentDoc = input.context.getDoc();
-  if (!input.force && isProposalStale(input.proposal, currentDoc)) {
+  if ((!input.force || isBrollProposal(input.proposal)) && isProposalStale(input.proposal, currentDoc)) {
     if (input.exposeProposal) {
       input.publishStale();
       return { status: 'stale-exposed' };
@@ -142,12 +142,14 @@ export async function commitExternalProposal(
   const result = replayActions(currentDoc, chosen.flatMap((operation) => operation.actions));
   const expectedRevision = revisionOf(currentDoc);
   const committed = await commitProposalDocument({
+    actions: chosen.flatMap(op => op.actions),
     projectId: input.projectId,
     before: currentDoc,
     result,
     versionLabel: '外部 Agent 修改前',
     signal: input.signal,
   }, {
+    deferConfirmation: true,
     saveVersion: input.persistence.saveAutomaticVersion,
     saveDoc: input.persistence.saveProject,
     getDoc: () => input.context.getDoc(),
@@ -180,7 +182,11 @@ export async function commitExternalProposal(
   }
   const interruption = applyLiveResultIfCurrent(input, expectedRevision, result);
   if (interruption) {
-    await restoreInterruptedApplyBeforePublication(input, interruption);
+    try {
+      await restoreInterruptedApplyBeforePublication(input, interruption);
+    } finally {
+      await committed.broll?.reconcileRollback();
+    }
     if (interruption.status === 'stale' && input.exposeProposal) {
       return { status: 'stale-exposed' };
     }
@@ -193,7 +199,13 @@ export async function commitExternalProposal(
           : 'The open editor could not apply the saved edit; the latest project was restored and the proposal remains pending.',
     );
   }
-  await publishAppliedProposal(input, chosen.length, currentDoc, result);
+  try {
+    await publishAppliedProposal(input, chosen.length, currentDoc, result);
+  } catch (error) {
+    await committed.broll?.reconcileRollback();
+    throw error;
+  }
+  committed.broll?.confirmed();
   return {
     status: 'committed', result,
     appliedOperationCount: chosen.length, indexUpdated: committed.save.indexUpdated,

@@ -22,6 +22,10 @@ export interface Operation {
   rationale?: string;
 }
 
+export function isBrollProposal(proposal: Proposal) {
+  return proposal.options[0]?.operations.some(op => op.actions.some(a => a.type === 'tl.broll')) ?? false;
+}
+
 export interface ProposalOption {
   id: string;
   label: string;
@@ -108,6 +112,17 @@ function impactOf(actions: AnyAction[]): string {
   if (del) parts.push(`−${del} 片段`);
   if (mod) parts.push(`${mod} 处改动`);
   return parts.join(' · ') || '无变化';
+}
+
+export function shotOperations(tool: string, args: Record<string, unknown>, actions: AnyAction[]): Operation[] {
+  if (!actions.some(a => a.type === 'tl.broll')) return [buildOperation(tool, args, actions)];
+  return actions.map(a => {
+    if (a.type !== 'tl.broll') throw Error('配片不得夹带其他改动');
+    const p = a.plan;
+    return { tool, args: { shot: p.shot }, actions: [a], action: p.replace ? '替换补画面' : '添加补画面',
+      target: p.shot + ' · ' + p.line, impact: p.select.name + ' · 源 f' + p.sourceIn + ' → 时间线 [' +
+        p.from + ', ' + p.to + ') · 静音', rationale: p.reason };
+  });
 }
 
 export function buildOperation(tool: string, args: Record<string, unknown>, actions: AnyAction[]): Operation {

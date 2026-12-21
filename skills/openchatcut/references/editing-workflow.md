@@ -35,6 +35,13 @@ Treat the live `load_skill` tool description as the current catalog. If a
 loaded skill lists support files, request the relevant one with its `file`
 argument.
 
+## Shared media and B-roll
+
+Use the connected editor's normal edit session. A client may attach the original user instruction in begin_edit_session request metadata under `agentediting/userRequest`. Without that metadata, send the verbatim instruction in `broll.request` on the first search_media call and wait for one scope confirmation before retrying the same call. Load `voiceover-broll` for automatic shot selection or replacement.
+The editor enforces its shared media setting for both internal and external clients.
+Use `search_media` with `sharedFolder` for catalog lookup, or start with `broll: {folder, use: "only"}`
+for a scoped edit. Use the session's existing approval mode and review the finished draft once.
+
 ## Apply edits
 
 - Use IDs returned by `read_project`, discovery tools, or prior receipts.

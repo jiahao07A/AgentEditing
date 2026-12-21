@@ -129,6 +129,7 @@ export function buildCommands(dispatch: ProjectDispatch, getDoc: () => ProjectDo
       setProjectFps: (fps) => dispatch({ type: 'tl.setFps', fps }),
       setTimelineHidden: (id, hidden) => dispatch({ type: 'tl.setHidden', id, hidden }),
       applyDoc: (doc) => dispatch({ type: 'tl.setDoc', doc }),
+      placeBroll: (plan) => dispatch({ type: 'tl.broll', plan }),
       batch: (actions, label, requireAll) => {
         if (actions.length) dispatch({ type: 'batch', actions, label, ...(requireAll ? { requireAll } : {}) });
       },
@@ -297,6 +298,7 @@ export function buildCommands(dispatch: ProjectDispatch, getDoc: () => ProjectDo
               durationInFrames: asset.durationInFrames,
               kind: asset.kind as Exclude<typeof asset.kind, 'motion-graphic'>,
               sourceAssetId: asset.id,
+              ...(asset.sharedSource ? { sharedSelect: asset.sharedSource.selection } : {}),
               name: asset.name,
               src: asset.src,
               sourceFilename: asset.sourceFilename,

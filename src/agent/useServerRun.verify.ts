@@ -89,6 +89,21 @@ assert.ok(!('turnTimeoutMinutes' in askPayload), 'omitted deadlines keep old pay
   assert.ok(choice);
   assert.deepEqual(choice.codexReasoningEfforts, ['low', 'high', 'max']);
   const draft = makeDraft(docFromTimeline({ fps: 30, width: 1920, height: 1080, items: [], selectedId: null }));
+  const instruction = '优先使用共享媒体夹中的「城市风光」给口播配片';
+  const scoped = await buildPreparedServerRun({
+    projectId: 'shared-media-project',
+    trimmed: instruction,
+    sendOptions: {},
+    settings: { ...DEFAULT_AGENT_SETTINGS, autonomousAcceptance:true },
+    ctx: { ...draft, getCreativeMode: () => null, getApprovalMode: () => 'auto', templates: [], audio: [] },
+    options: { enabled: true },
+    choice,
+  });
+  assert.equal(scoped.content,instruction);
+  assert.equal(scoped.payload.autonomousAcceptance,false);
+  assert.deepEqual(scoped.payload.tools.map(t=>t.name).sort(),
+    ['edit_item','search_media','view_asset_frames','view_timeline_frames']);
+  assert.doesNotMatch(scoped.payload.systemPrompt??'',/broll\.task=/);
   for (const [codexReasoningOverride, expected] of [
     [undefined, 'max'],
     [{ modelId: choice.id, effort: 'high' }, 'high'],

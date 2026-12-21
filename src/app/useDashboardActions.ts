@@ -35,6 +35,10 @@ function downloadBlob(blob: Blob, filename: string): void {
 async function exportProject(t: Translate, id: string, name: string): Promise<string> {
   const result = await buildProjectExport(id, name);
   downloadBlob(result.blob, result.filename);
+  if (result.restricted.length) {
+    return '已导出工程，以下原片未获分发许可，未随包携带：' + result.restricted.join('、') +
+      (result.mediaMissing.length ? '。另有缺失素材：' + result.mediaMissing.join('、') : '');
+  }
   return result.mediaMissing.length
     ? t('已导出「{name}」;{n} 个素材两端都取不到,未随包', { name, n: result.mediaMissing.length })
     : t('已导出「{name}」(含 {n} 个素材)', { name, n: result.mediaTotal });

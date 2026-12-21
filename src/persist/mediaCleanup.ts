@@ -6,6 +6,7 @@
 // Disk deletion goes through DELETE /upload (single segment security name on the server side); IDB media cache is cleared synchronously.
 // R2 cloud objects are deliberately not moved: local deletion is reversible (it can still be retrieved when returning to the source).
 import { deleteMediaBlob } from './mediaBlobStore';
+import { readBins } from '../media/shared/client';
 import { listPacks } from '../plugins/store';
 import { listProjectDocIds, listProjects, loadProject, loadRawProject, purgeProject } from './projectStore';
 import { listVersions, loadRawVersions } from './versionStore';
@@ -35,6 +36,8 @@ export async function listUploadFiles(): Promise<UploadFileInfo[]> {
  * ∪ Upload the LUT cube with the extension package installed (the reference is recorded in the shared extension storage, not in the project document. If it is missed, it will be accidentally killed).*/
 export async function collectAllUploadRefs(excludeId?: string): Promise<Set<string>> {
   const refs = new Set<string>();
+  const bins = await readBins();
+  for (const { asset } of bins.sources) refs.add(decodeURIComponent(asset.src));
   for (const id of await listProjectDocIds()) {
     if (id === excludeId) continue;
     // Version snapshots reference assets the CURRENT document may have
@@ -64,9 +67,13 @@ export async function collectAllUploadRefs(excludeId?: string): Promise<Set<stri
   return refs;
 }
 
+// Retain ambiguous aliases when the browser cannot know the volume's case rules.
+const referenceKey = (src: string) => src.replace(/[. ]+$/u, '').toUpperCase();
+
 /** Pure function: disk list − reference set = no owner file.*/
 export function unreferencedOf(files: UploadFileInfo[], refs: Set<string>): UploadFileInfo[] {
-  return files.filter((f) => !refs.has(MEDIA_PREFIX + f.name));
+  const keys = new Set(Array.from(refs, referenceKey));
+  return files.filter((f) => !keys.has(referenceKey(MEDIA_PREFIX + f.name)));
 }
 
 /** Delete an uploaded file (disk + IDB cache). Returns whether the server confirms.*/
@@ -125,9 +132,9 @@ export async function purgeProjectCascade(id: string): Promise<{ filesDeleted: n
   await purgeProject(id);
   let filesDeleted = 0;
   if (own.length) {
-    const refs = await collectAllUploadRefs();
+    const refs = new Set(Array.from(await collectAllUploadRefs(), referenceKey));
     for (const src of own) {
-      if (refs.has(src)) continue;
+      if (refs.has(referenceKey(src))) continue;
       if (await deleteUploadFile(src.slice(MEDIA_PREFIX.length))) filesDeleted += 1;
     }
   }

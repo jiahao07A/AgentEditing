@@ -6,6 +6,12 @@ import { createProject, listProjectDocIds, purgeProject } from './projectStore';
 import { kvGet, kvSet } from './sharedKv';
 import { listVersions, saveVersion } from './versionStore';
 import type { ProjectDoc } from '../editor/types';
+import { emptyBins } from '../../shared/shared-bins';
+
+globalThis.fetch = async input => {
+  assert.equal(input,'/api/shared-bins');
+  return Response.json({...emptyBins(),sources:[{asset:{src:'/media/uploads/shared.mp4'}}]});
+};
 
 // ── unreferencedOf:盘面 − 引用 ──────────────────────────────────────────
 {
@@ -46,6 +52,7 @@ import type { ProjectDoc } from '../editor/types';
   const p3 = await createProject('丙', doc(solo));
 
   let refs = await collectAllUploadRefs();
+  assert.ok(refs.has('/media/uploads/shared.mp4'));
   assert.ok(refs.has(shared) && refs.has(solo), '并集含全部引用');
 
   // 排除 p3 后 solo 无人引用 → 级联删应删;shared 因 p2 仍在 → 保

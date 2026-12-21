@@ -132,6 +132,33 @@ async function landOperations(
   persist: typeof saveProject,
 ): Promise<ProjectDoc | null> {
   const actions = operations.flatMap((operation) => operation.actions);
+  if (actions.some(a => a.type === 'tl.broll')) {
+    const before = turn.state.ctxRef.current.getDoc();
+    const result = replayActions(before, actions);
+    const { commitProposalDocument } = await import('./proposal-commit');
+    const outcome = await commitProposalDocument({
+      projectId: turn.projectId, before, result, actions, versionLabel: '口播配片前',
+      signal: turn.abortController.signal,
+    }, {
+      saveVersion: async () => { throw Error('缺少配片回撤检查'); },
+      saveDoc: persist, getDoc: () => turn.state.ctxRef.current.getDoc(),
+      isCurrent: () => turn.state.ctxRef.current.getDoc() === before,
+    });
+    if (outcome.status === 'save-failed' && !turn.abortController.signal.aborted &&
+        turn.state.ctxRef.current.getDoc() === before) {
+      // The checkpoint read confirmed the baseline. Keep the original actions
+      // for the standard approval handoff, never auto-replay them on completion.
+      turn.liveEdits = false;
+      turn.state.setMessages((messages) => [...messages, {
+        role: 'error', text: '配片尚未写入，请检查存储后在提案中重新选择镜头并应用。',
+      }]);
+      return null;
+    }
+    if (outcome.status !== 'saved') throw Error('配片保存未确认，请检查当前工程');
+    turn.state.ctxRef.current.commands.applyDoc(result);
+    recordRunSession(turn, operations, before, result);
+    return result;
+  }
   for (let attempt = 0; attempt < 3; attempt += 1) {
     const currentDoc = turn.state.ctxRef.current.getDoc();
     const afterDoc = replayActions(currentDoc, actions);

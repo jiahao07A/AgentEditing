@@ -273,6 +273,7 @@ export function claudeCodeMcpConfig(
   mcpUrl: string,
   mcpToken: string,
   approvalMode?: 'manual' | 'auto',
+  runId?: string,
 ): Record<string, unknown> {
   return {
     mcpServers: {
@@ -291,6 +292,7 @@ export function claudeCodeMcpConfig(
           // the server overrides begin_edit_session's approvalMode with this.
           // See server/external-agent/builtin-approval-mode.ts.
           ...(approvalMode ? { 'x-openchatcut-approval-mode': approvalMode } : {}),
+          ...(runId ? { 'x-agentediting-run': runId } : {}),
         },
       },
     },
@@ -301,11 +303,12 @@ async function withTempMcpConfig<T>(
   mcpUrl: string,
   mcpToken: string,
   approvalMode: 'manual' | 'auto' | undefined,
+  runId: string | undefined,
   run: (path: string) => Promise<T>,
 ): Promise<T> {
   const dir = await mkdtemp(join(tmpdir(), 'occ-claude-code-'));
   const path = join(dir, `mcp-${randomUUID()}.json`);
-  await writeFile(path, JSON.stringify(claudeCodeMcpConfig(mcpUrl, mcpToken, approvalMode)), 'utf8');
+  await writeFile(path, JSON.stringify(claudeCodeMcpConfig(mcpUrl, mcpToken, approvalMode, runId)), 'utf8');
   try {
     return await run(path);
   } finally {
@@ -346,7 +349,8 @@ export async function runClaudeCodeTurn(
   signal: AbortSignal,
 ): Promise<void> {
   if (signal.aborted) return;
-  await withTempMcpConfig(mcpUrl, mcpToken, request.approvalMode, async (mcpConfigPath) => {
+  const runId = /^run-(.+)-\d+$/.exec(request.requestId)?.[1];
+  await withTempMcpConfig(mcpUrl, mcpToken, request.approvalMode, runId, async (mcpConfigPath) => {
     const systemPrompt = request.system ? `${RUNTIME_RULES}\n\n${request.system}` : RUNTIME_RULES;
     // The system prompt goes in a file, never on the command line. OpenChatCut's
     // agent system prompt runs to tens of KB, and Windows caps a command line at

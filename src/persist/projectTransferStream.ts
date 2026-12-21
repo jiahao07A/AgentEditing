@@ -1,3 +1,4 @@
+import { sha256Blob } from './mediaBlobUpload';
 import type { ProjectDoc } from '../editor/types';
 import {
   commitMediaBlobImport, createMediaBlobImportNamespace, discardMediaBlobImport,
@@ -97,12 +98,26 @@ async function* base64Chunks(blob: Blob): AsyncGenerator<string> {
 async function mediaBlobFor(src: string): Promise<{ blob: Blob; name: string; mime: string } | null> {
   const rec = await getMediaBlob(src);
   if (rec) return { blob: rec.blob, name: rec.name, mime: rec.mime };
+  return onlineMedia(src);
+}
+
+async function onlineMedia(src: string) {
   try {
-    const res = await fetch(src);
+    const res = await fetch(src, { cache: 'no-store' });
     if (!res.ok) return null;
     const blob = await res.blob();
     return { blob, name: src.slice(MEDIA_PREFIX.length), mime: blob.type || 'application/octet-stream' };
   } catch { return null; }
+}
+
+async function verifiedPortableMedia(src: string, expected?: string) {
+  if (!expected) return null;
+  const matches = async (blob: Blob) => blob.size > 0 && blob.size <= MAX_MEDIA_ENTRY_BYTES &&
+    (await sha256Blob(blob).catch(() => null)) === expected;
+  const cached = await getMediaBlob(src).catch(() => null);
+  if (cached && await matches(cached.blob)) return cached;
+  const online = await onlineMedia(src);
+  return online && await matches(online.blob) ? online : null;
 }
 
 export async function* projectExportChunks(
@@ -111,10 +126,18 @@ export async function* projectExportChunks(
   srcs: readonly string[],
   missing: string[],
 ): AsyncGenerator<Uint8Array> {
+  const pins = new Map<string, string | undefined>();
+  for (const { src, sharedSource } of manifest.doc.assets) {
+    if (!sharedSource) continue;
+    const hash = sharedSource.transferHash;
+    pins.set(src, pins.has(src) && pins.get(src) !== hash ? undefined : hash);
+  }
   yield jsonLine(manifest);
   if (runtime) for await (const record of agentRuntimeRecords(runtime)) yield jsonLine(record);
   for (const src of srcs) {
-    const found = await mediaBlobFor(src);
+    const found = pins.has(src)
+      ? await verifiedPortableMedia(src, pins.get(src))
+      : await mediaBlobFor(src).catch(() => null);
     if (!found || found.blob.size <= 0 || found.blob.size > MAX_MEDIA_ENTRY_BYTES) {
       missing.push(src);
       continue;

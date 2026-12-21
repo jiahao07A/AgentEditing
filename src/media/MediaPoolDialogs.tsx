@@ -138,7 +138,7 @@ export function MediaListDialog({ title, detail, detailClassName = 'cc-media-lis
   </div>;
 }
 
-function PromptDialog(props: Pick<MediaPoolDialogsProps,
+export function PromptDialog(props: Pick<MediaPoolDialogsProps,
 'prompt' | 'promptValue' | 'onPromptValue' | 'onSubmitPrompt' | 'onClosePrompt'>) {
   const t = useT();
   // Escape cancels, the way it does in every other rename/confirm box.

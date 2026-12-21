@@ -4,6 +4,7 @@ import { activeTimeline } from './types';
 import { fitItemToDuration } from './clipFit';
 import { reconcileTransitions } from './transitionReconcile';
 import { sequenceGraphError, sequenceReferencesTo } from './sequenceGraph';
+import { placeShared } from './sharedPlacement';
 import { revisionAfterRelink, sourceRevisionOf, withMediaSourceRevision } from './mediaSourceRevision';
 import { isTimelineMediaAssetKind } from './mediaTypes';
 import { normalizeSha256Hash } from '../../shared/content-hash.js';
@@ -102,6 +103,8 @@ export function projectReduce(p: ProjectDoc, a: AnyAction): ProjectDoc {
             : p.activeTimelineId;
         return { ...p, timelines, activeTimelineId };
       }
+      case 'tl.broll':
+        return placeShared(p, a.plan);
       case 'tl.setDoc':
         return sequenceGraphError(a.doc) ? p : a.doc; // invalid sequence graphs never enter history
       case 'pool.createFolder':
@@ -202,6 +205,7 @@ export function projectReduce(p: ProjectDoc, a: AnyAction): ProjectDoc {
           ...replacement,
           durationInFrames: durationInFrames ?? asset.durationInFrames,
           sourceRevision: nextSourceRevision,
+          ...(sourceChanged || asset.src !== a.src ? { sharedSource: undefined } : {}),
           transcriptStale: sourceChanged && asset.transcript?.length ? true : asset.transcriptStale,
         };
         const usesRelinkedAsset = (item: TimelineItem): boolean => {
@@ -226,6 +230,7 @@ export function projectReduce(p: ProjectDoc, a: AnyAction): ProjectDoc {
             sourceAssetId: asset.id,
             src: a.src,
             sourceRevision: nextAsset.sourceRevision,
+            ...(sourceChanged || asset.src !== a.src ? { sharedSelect: undefined } : {}),
             sourceContentHash: nextAsset.sourceContentHash,
             sourceFilename: 'sourceFilename' in a ? a.sourceFilename : item.sourceFilename,
             originalFilePath: 'originalFilePath' in a ? a.originalFilePath : item.originalFilePath,

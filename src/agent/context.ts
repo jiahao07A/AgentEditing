@@ -39,6 +39,8 @@ export function isSelectionReference(ref: AgentReference): ref is SelectionRefer
 
 /** What the agent's tools operate on: the live editor. */
 export interface AgentContext {
+  brollOwner?: { id: string; external: boolean; live: () => ProjectDoc; signal?: AbortSignal;
+    request?: string; readOnly?: boolean; canSeeImages?: boolean };
   commands: EditorCommands;
   /** the ACTIVE timeline (per-clip tools read this) */
   getState: () => TimelineState;

@@ -1,4 +1,5 @@
 import type { AgentContext } from './context';
+import { bindBroll, isBrollRoster } from './broll/owners';
 import { TOOL_SCHEMAS } from './tools';
 import { executeCodexTool } from './runtime';
 import { ToolActivation } from './tool-activation';
@@ -59,6 +60,9 @@ export interface ServerToolExecutorCallbacks {
 }
 
 export interface ServerToolExecutorStart {
+  readonly requestText?: string;
+  readonly canSeeImages?: boolean;
+  readonly askOnly?: boolean;
   readonly capability: string;
   readonly baseDoc: ProjectDoc;
   readonly draftDoc?: ProjectDoc;
@@ -85,6 +89,9 @@ export class ServerRunToolExecutor {
   private activation = new ToolActivation(TOOL_SCHEMAS, []);
   private draft: DraftEngine | null = null;
   private baseDoc: ProjectDoc | null = null;
+  private requestText?: string;
+  private canSeeImages?: boolean;
+  private askOnly = false;
   private session: RunSession | null = null;
   private readonly lockManager: ServerRunLockManager | null;
 
@@ -112,6 +119,7 @@ export class ServerRunToolExecutor {
   }
 
   start(input: ServerToolExecutorStart): void {
+    if(isBrollRoster(input.activation.names()))bindBroll(input.runId);
     this.session = {
       runId: input.runId,
       capability: input.capability,
@@ -122,6 +130,9 @@ export class ServerRunToolExecutor {
     this.recovered = new Map(input.recovered);
     this.activation = this.recoveredActivation(input);
     this.baseDoc = input.baseDoc;
+    this.requestText = input.requestText;
+    this.canSeeImages = input.canSeeImages;
+    this.askOnly = input.askOnly === true;
     this.draft = input.draftDoc ? makeDraft(input.draftDoc) : null;
     patchStoredServerRun(this.projectId, {
       activeToolNames: this.activation.names(),
@@ -322,6 +333,8 @@ export class ServerRunToolExecutor {
           activation: this.activation,
           ctx: {
             ...draftContext(this.callbacks.ctx(), this.draft),
+            brollOwner: { id: session.runId, external: false, live: () => this.callbacks.ctx().getDoc(),
+              request: this.requestText, readOnly: this.askOnly, canSeeImages:this.canSeeImages, signal: session.abort.signal },
             onToolProgress: (note: string) => {
               if (this.current(session)) {
                 this.callbacks.setLiveTool({ name: request.name, partial: note });
@@ -364,7 +377,10 @@ export class ServerRunToolExecutor {
       let projectWrite: ServerRunProjectWrite | void;
       try {
         projectWrite = await this.callbacks.onToolAction(outcome);
-      } catch {
+      } catch (error) {
+        if (outcome.actions.some(a=>a.type==='tl.broll')) {
+          return this.reportFailure(session,toolCallId,request,error,false);
+        }
         // The tool already executed; retry the durable draft write once so
         // its actions are not lost (reportFailure with persist=false would
         // drop them and a model-side retry could double-execute).
@@ -374,9 +390,13 @@ export class ServerRunToolExecutor {
           return this.reportFailure(session, toolCallId, request, retryError, false);
         }
       }
-      const result = projectWrite === 'queued'
-        ? withProjectSaveWarning(update.execution.result)
-        : update.execution.result;
+      const applied = projectWrite === 'saved' && outcome.actions.some(a=>a.type==='tl.broll');
+      const result = applied
+        ? { ...update.execution.result as Record<string,unknown>, status:'applied', note:'本轮合格镜头已写入，工程和回撤点已回读核对。' }
+        : projectWrite === 'queued' && outcome.actions.some(a => a.type === 'tl.broll')
+          ? { ...update.execution.result as Record<string, unknown>, status: 'awaiting_review',
+              note: '工程仍是原版本，已保留提案供重新审批。请结束本轮，勿重复提交。' }
+          : projectWrite === 'queued' ? withProjectSaveWarning(update.execution.result) : update.execution.result;
       return this.finishExecution(session, toolCallId, request, result);
     } finally {
       // A stale run's cleanup must not blank the live-tool indicator the

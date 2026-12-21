@@ -103,6 +103,7 @@ export interface ExecutedExternalDraftTool {
   readonly result: unknown;
 }
 export interface ExternalDraftToolInput {
+  readonly approved?: ExternalRecordedInvocation;
   readonly session: ExternalEditSession;
   readonly name: string;
   readonly args: Record<string, unknown>;
@@ -329,7 +330,7 @@ export class ExternalSessionRunLedger {
     input: ExternalDraftToolInput,
   ): Promise<ExecutedExternalDraftTool> {
     requireDraftTool(input.session, input.name, input.args);
-    const invocation = await this.requested(input.name, input.args);
+    const invocation = input.approved ?? await this.requested(input.name, input.args);
     // An unrelated live change no longer kills the draft: rebase it first and
     // only report stale when its operations no longer replay on the project.
     let base = input.session;
@@ -356,7 +357,7 @@ export class ExternalSessionRunLedger {
       result = await this.requiredToolExecutor()(
         input.name,
         input.args,
-        externalDraftContext(candidate, input.context),
+        externalDraftContext(candidate, input.context, input.signal),
       );
       throwIfExternalCallCancelled(input.signal);
     } catch (error) {

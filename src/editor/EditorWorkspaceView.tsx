@@ -14,6 +14,7 @@ import {
   DesignStylePanel, ExportDialog, SettingsDialog, ShortcutsDialog, VersionHistory,
 } from './workspaceDialogs';
 import { useWorkspaceDialogPrefetch } from './workspaceDialogLoaders';
+import { SharedWorkspace } from '../media/shared/workspace';
 
 export interface EditorWorkspaceViewProps {
   gridTemplateColumns: string;
@@ -66,6 +67,8 @@ function renderTimeline(props: EditorWorkspaceViewProps) {
 export function EditorWorkspaceView(props: EditorWorkspaceViewProps) {
   useWorkspaceDialogPrefetch();
   return (
+    <SharedWorkspace project={props.chatPanel.projectId} getDoc={props.chatPanel.ctx.getDoc}
+      applyDoc={props.chatPanel.ctx.commands.applyDoc}>
     <div
       className="cc-editor-shell"
       style={{
@@ -104,5 +107,6 @@ export function EditorWorkspaceView(props: EditorWorkspaceViewProps) {
       {renderTimeline(props)}
       <AppToastHost />
     </div>
+    </SharedWorkspace>
   );
 }

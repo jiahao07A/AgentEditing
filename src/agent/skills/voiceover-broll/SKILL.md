@@ -6,6 +6,21 @@ user-invocable: true
 
 # 口播配片
 
+## 使用当前会话自动配片
+
+用户指定共享夹、要求自动配片或只换某个补画面时，优先走本节。内置 Agent 使用当前轮次。外部 MCP 绑定浏览器并创建一次编辑会话，所有调用沿用 editSessionId。审批沿用会话的手动或自动模式。只问建议时保持只读。
+
+1. 仅使用 `search_media`、`view_asset_frames`、`edit_item` 和 `view_timeline_frames`。先执行 `search_media({query:"口播", broll:{folder:"城市/雨夜",use:"only"}})` 获取工程时码、画幅和可用权限。只用指定夹传 only，优先指定夹传 prefer。没有共享要求用 `broll:{}`。只有用户明确允许整库时才传路径 `/`。不得扩大范围、猜测同名夹、外搜或修改共享目录。
+2. 首次请求可按范围传 from、to，使用绝对帧和不含结束点的区间。只在用户给出具体剪辑时间时传 timedByUser。将 replace 设为镜头编号、selected 或 last，保持替换镜头的原落点。只补缺口传 onlyGaps。按精选名称设置 required、exclude 或 excludeSources。只提建议时传 readOnly，先看草案时传 manual。没有可靠时码时仅返回候选。
+3. 再调用 `search_media`，传入 query 和 `broll:{shots:[{id,line,from,to,query,anchor?,keep?,group?}]}`。按原句计划区间，主动留白标 keep，同时通过的镜头共用 group。候选少的镜头优先。只用工具返回的临时候选，不传路径或原片编号。
+4. 用 `view_asset_frames` 传 `broll:{shot,candidate}` 检查首中尾。源入点变化时传入新的 sourceIn 重新取样。动作点需再传 around 取前后帧。确认主体、方向和画质后，`edit_item` 传 `broll:{shot,candidate,observed,sourceIn?,actionFrame?}` 试放。不能看图时不得填入观察结论。
+5. `view_timeline_frames` 传 `broll:{shot}`，对比原画和试放。检查字幕、裁切和切点。用 `edit_item` 传 `broll:{shot,review,passed,reason}`。失败换备选或微调源窗，最多修正两次。用 skip 说明缺口，主动保留不算漏配。
+6. 核对所有切点变体后执行 `edit_item({broll:{finish:true}})`。若返回 needsReview，回到第 5 步复查指定镜头后重新收尾。成功后禁止重复提交。外部有合格项时再 review_edit_session 和 get_edit_session。没有合格项时结束空草案。只有回读已应用后才报告成功。不得自行导出。
+
+仅查询素材时可独立调用 `search_media({query:"雨夜",sharedFolder:"城市"})`，支持视频、图片和音频，不会发图、导入或启动试剪。权限不足时说明 Agent 设置中当前可用的访问级别。
+
+## 常规配片
+
 保留已经剪好的口播主轨、原声、节奏和总长。使用当前编辑器提供的工具创建可审核、可撤销的时间线修改。仅要求建议或分镜时保持只读。
 
 离线时只读。写入前复核当前工程、时间线、轨道、片段编号及锁定状态。出现多处匹配、异步结果未确认或工程改变时先复读，禁止自动重试。不得通过关联片段绕开口播保护。

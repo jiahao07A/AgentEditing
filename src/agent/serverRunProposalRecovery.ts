@@ -2,7 +2,7 @@ import { makeDraft, replayActions } from '../editor/store';
 import type { ProjectDoc } from '../editor/types';
 import { saveAutomaticVersion } from '../persist/versionStore';
 import type { AgentContext } from './context';
-import { buildOperation, partitionProposalActions, projectDocsDiffer } from './proposal';
+import { buildOperation, shotOperations, partitionProposalActions, projectDocsDiffer } from './proposal';
 import type { AgentTurn } from './useAgentRun';
 import type { MutableValue } from './useAgentState';
 import { isFailedToolResult } from './toolFailure';
@@ -76,7 +76,8 @@ export function applyToolActions(
     // Count tools that contributed proposal operations so the terminal path
     // can detect a run whose recorded edits failed to survive to settle time.
     turn.toolCallCount += 1;
-    turn.ops.push(buildOperation(input.name, input.args, proposed));
+    turn.ops.push(...shotOperations(input.name, input.args, proposed));
+    if (proposed[0]?.type === 'tl.broll') turn.liveEdits = proposed[0].plan.auto;
   }
   const nextDoc = replayActions(turn.draft.getDoc(), input.actions);
   const next = turnContext(turn.state.ctxRef.current, nextDoc);

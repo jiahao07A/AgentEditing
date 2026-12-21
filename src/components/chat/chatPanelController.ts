@@ -7,6 +7,8 @@ import {
   type SetStateAction,
 } from 'react';
 import type { AgentContext } from '../../agent/context';
+import { isBrollProposal } from '../../agent/proposal';
+import { revoke, taskFor } from '../../agent/broll/task';
 import type { TimelineState } from '../../editor/types';
 import { trackAlias } from '../../editor/types';
 import type { EditorDragPayload } from '../../editor/editorDrag';
@@ -57,6 +59,7 @@ type StateSetter<T> = Dispatch<SetStateAction<T>>;
 interface MutableValue<T> { current: T }
 
 export interface ChatPanelProps {
+  onSeek?: (frame:number)=>void;
   ctx: AgentContext;
   projectId: string;
   collapsed: boolean;
@@ -135,12 +138,13 @@ function useComposerState(projectId: string): ChatComposerController {
   const [agentSettings, setAgentSettingsState] = useState<AgentSettings>(() => loadAgentSettings());
   const [codexReasoningOverride, setCodexReasoningOverride] = useState<CodexReasoningOverride>();
   const patchAgent = useCallback((patch: Partial<AgentSettings>) => {
+    if (patch.sharedMedia && taskFor(projectId)?.scope.access) revoke(projectId);
     setAgentSettingsState((prev) => {
       const next = { ...prev, ...patch };
       saveAgentSettings(next);
       return next;
     });
-  }, []);
+  }, [projectId]);
   const [enhancing, setEnhancing] = useState(false);
   const [selectedRefs, setSelectedRefs] = useState<RefItem[]>([]);
   const selectedRefsRef = useRef<RefItem[]>([]);
@@ -388,8 +392,7 @@ function usePanelEffects(props: ChatPanelProps, agent: AgentController, composer
     if (!proposal) onPreviewState(null);
   }, [onPreviewState, proposal]);
   useEffect(() => {
-    if (!proposal || !composer.autoApply) return;
-    if (!composer.autoApply) return;
+    if (!proposal || !composer.autoApply || isBrollProposal(proposal)) return;
     const all = new Set(proposal.options[0].operations.map((_, index) => index));
     applyProposal(all);
   }, [applyProposal, composer.autoApply, proposal]);
@@ -402,6 +405,7 @@ function useChangeLogSlot(): HTMLElement | null {
 }
 
 export function useChatPanelController(props: ChatPanelProps): ChatPanelController {
+  useEffect(()=>()=>revoke(props.projectId),[props.projectId]);
   const t = useT();
   const composer = useComposerState(props.projectId);
   const agent = useChatAgentController(

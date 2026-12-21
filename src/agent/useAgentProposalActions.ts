@@ -1,3 +1,4 @@
+import { cancelOwner } from './broll/task';
 import { useCallback, useRef } from 'react';
 import { replayActions } from '../editor/store';
 import type { ProjectDoc } from '../editor/types';
@@ -10,7 +11,7 @@ import {
 import { saveAutomaticVersion } from '../persist/versionStore';
 import { saveProject } from '../persist/projectStore';
 import { appendAgentChange, createAgentChangeSession } from './changeLog';
-import { isProposalStale, type Proposal } from './proposal';
+import { isProposalStale, type Operation, type Proposal } from './proposal';
 import { appendRejectedProposal } from './agent-session';
 import { recordProposalOutcome } from './useAgentPersistence';
 import type { AgentSend } from './useAgentRun';
@@ -118,8 +119,10 @@ async function persistSelectedProposal(
   result: ProjectDoc,
   operationCount: number,
   persistence: ProposalPersistence,
+  chosen: Operation[],
 ): Promise<boolean> {
   const committed = await commitProposalDocument({
+    actions: chosen.flatMap(op => op.actions),
     projectId, before: currentDoc, result, versionLabel: 'Agent 修改前',
   }, {
     saveVersion: persistence.saveVersion,
@@ -168,7 +171,7 @@ export async function applySelectedProposal(
   }
   try {
     const persisted = await persistSelectedProposal(
-      state, projectId, proposal, currentDoc, result, chosen.length, persistence,
+      state, projectId, proposal, currentDoc, result, chosen.length, persistence, chosen,
     );
     if (!persisted) return;
     commitAppliedUi(state, proposal, chosen, currentDoc, result);
@@ -269,6 +272,8 @@ export function useAgentProposalActions(
     void replaceStaleProposal(stateRef.current, projectId, send);
   }, [projectId, send]);
   const rejectProposal = useCallback(() => {
+    const owner=stateRef.current.proposalRef.current?.agentRunId;
+    if(owner)cancelOwner(projectId,owner);
     void rejectPendingProposal(stateRef.current, projectId);
   }, [projectId]);
   return { applyProposal, forceApplyProposal, reProposeStale, rejectProposal };

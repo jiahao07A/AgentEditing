@@ -148,8 +148,14 @@ const defaultUploadHydrationDependencies: UploadHydrationDependencies = {
 const uploadHydrations = new Map<string, Promise<ResolvedUploadFile | null>>();
 const uploadMutationQueues = new Map<string, Promise<void>>();
 
+/** Shared reference checks and queue keys must agree on Windows aliases. */
+export function uploadMutationKey(name: string): string {
+  return process.platform === 'win32' ? name.replace(/[. ]+$/u, '').toUpperCase() : name;
+}
+
 /** Serialize every local/cloud publication for one upload object identity. */
 export function enqueueUploadMutation<T>(name: string, work: () => Promise<T>): Promise<T> {
+  name = uploadMutationKey(name);
   const previous = uploadMutationQueues.get(name) ?? Promise.resolve();
   const run = previous.catch(() => undefined).then(work);
   const settled = run.then(() => undefined, () => undefined);

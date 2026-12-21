@@ -8,6 +8,7 @@ import { TRANSCRIPT_TOOL_NAMES, TRANSCRIPT_TOOL_SCHEMAS } from './tools/schemas/
 import { TIMELINE_TOOL_NAMES, TIMELINE_TOOL_SCHEMAS } from './tools/schemas/timeline-tools';
 import { SCRIPT_TOOL_NAMES, SCRIPT_TOOL_SCHEMAS } from './tools/schemas/script-tools';
 import { FRAMES_TOOL_NAMES, FRAMES_TOOL_SCHEMAS } from './tools/schemas/frames-tool';
+import { activeBrollOwner } from './broll/owners';
 import { SCENE_DETECTION_TOOL_NAMES, SCENE_DETECTION_TOOL_SCHEMAS } from './tools/schemas/scene-detection-tools';
 import { GENERATE_TOOL_NAMES, GENERATE_TOOL_SCHEMAS } from './tools/generate-schemas';
 import { EFFECT_TOOL_NAMES, EFFECT_TOOL_SCHEMAS } from './tools/schemas/effect-tools';
@@ -311,6 +312,15 @@ export async function executeTool(
   searchCatalog: readonly AgentToolSchema[] = TOOL_SCHEMAS,
   harness?: HarnessToolExecutionContext,
 ): Promise<unknown> {
+  if (name==='search_media' && args.sharedFolder!==undefined && !args.broll && !activeBrollOwner(ctx)) {
+    const {searchShared}=await import('./broll/session');
+    try {return await searchShared(ctx,args);}
+    catch(error){return {error:error instanceof Error?error.message:String(error)};}
+  }
+  if (args.broll !== undefined || (ctx.brollOwner && activeBrollOwner(ctx))) {
+    const { runBrollTool } = await import('./broll/workflow');
+    return runBrollTool(name, args, ctx);
+  }
   if (name === 'track_progress') {
     const { execProgressTool } = await import('./tools/progress-tools');
     return execProgressTool(name, args, ctx);

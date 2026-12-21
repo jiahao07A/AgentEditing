@@ -241,6 +241,7 @@ export function buildAgentSystemPrompt(
     capabilitiesPrompt(currentCaps(), mode),
     buildPluginSkillsIndex({ toolsAvailable: options.toolsAvailable }).prompt,
     agentSettingsPrompt(options.settings),
+    'When the user asks for shared media, search_media with sharedFolder and query searches the named folder. No implicit library lookup. For voiceover edits use the voiceover-broll skill and the browser-bound search_media broll workflow.',
     designStylePrompt(ctx.getDoc().designStyle),
     creativeModePrompt(findSkill(ctx.getCreativeMode())),
     PRODUCT_IDENTITY_PROMPT,

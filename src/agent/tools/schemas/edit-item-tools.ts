@@ -15,6 +15,7 @@ export const EDIT_ITEM_TOOL_SCHEMAS: AgentToolSchema[] = [
     input_schema: {
       type: 'object',
       properties: {
+        broll: { type: 'object', description: 'After search_media.broll in this run/session: {shot,candidate,observed,sourceIn?,actionFrame?} to trial; {shot,review,passed,reason} to judge; {finish:true} to publish only verified shots. Do not mix with ordinary edits.' },
         adds: {
           type: 'array',
           description:

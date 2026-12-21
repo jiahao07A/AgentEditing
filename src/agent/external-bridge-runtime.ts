@@ -1,3 +1,6 @@
+import { claudeIntent, previewRequest, readOnlyRequest, type BrollIntent } from './broll/intent';
+import { bindBroll, isBrollRequest, inBrollSession } from './broll/owners';
+import { cancelOwner, taskFor } from './broll/task';
 import type { AgentContext } from './context';
 import type { ProjectDoc } from '../editor/types';
 import {
@@ -96,9 +99,10 @@ export class ExternalBridgeRuntime {
     signal?: AbortSignal,
   ): Promise<unknown> {
     throwIfExternalCallCancelled(signal);
+    const { __clientRequest, __builtinRun, ...toolArgs } = rawArgs;
     const invocationArgs = effectiveToolInvocationArgs(
       name,
-      validateExternalInvocation(name, rawArgs),
+      validateExternalInvocation(name, toolArgs),
     );
     if (name === 'list_edit_sessions' || name === 'recover_edit_session') {
       return executeExternalSessionRecovery(name, rawArgs, invocationArgs, binding, {
@@ -115,7 +119,9 @@ export class ExternalBridgeRuntime {
     if (name === 'begin_edit_session') {
       await validateBridgeBinding(this.validationContext(), binding);
       throwIfExternalCallCancelled(signal);
-      return this.begin(invocationArgs.clientName, invocationArgs.approvalMode, invocationArgs.reuseExisting);
+      const intent = __builtinRun !== undefined ? claudeIntent(this.projectId, __builtinRun) :
+        typeof __clientRequest === 'string' && __clientRequest.trim() ? { request: __clientRequest } : undefined;
+      return this.begin(invocationArgs.clientName, invocationArgs.approvalMode, invocationArgs.reuseExisting, intent);
     }
     if (isExternalGlobalReadTool(name)) {
       await validateBridgeBinding(this.validationContext(), binding);
@@ -150,6 +156,9 @@ export class ExternalBridgeRuntime {
     const requiredSession = session ?? this.requireSession(sessionId);
     if (name === 'review_edit_session') {
       return this.review(requiredSession, invocationArgs.summary, signal);
+    }
+    if (inBrollSession(requiredSession.id) && isExternalRealTool(name,invocationArgs)) {
+      throw new ExternalEditSessionOutcomeError('rejected','配片会话禁止其他工程操作');
     }
     if (isExternalRealTool(name, invocationArgs)) {
       return this.runRealTool(requiredSession, name, invocationArgs, signal);
@@ -198,7 +207,10 @@ export class ExternalBridgeRuntime {
     args: Record<string, unknown>,
   ): Promise<Record<string, unknown>> {
     const invocation = await run.requested(tool, args);
-    const presentation = formatToolApprovalDetails(tool, args);
+    const presentation = tool === 'search_media' ? {
+      summary: '确认本轮配片范围 · ' + (session.approvalMode === 'auto' ? '自动应用' : '先看草案'),
+      details: [{ kind: 'target' as const, label: '仅在以下范围内使用素材与剪辑', value: String((args.broll as Record<string,unknown>)?.request ?? args.sharedFolder) }],
+    } : formatToolApprovalDetails(tool, args);
     const guard = await this.approvalGate.request({
       sessionId: session.id,
       runId: run.runId,
@@ -303,10 +315,10 @@ export class ExternalBridgeRuntime {
     await this.complete(session, 'rejected');
   }
 
-  private async begin(clientName: unknown, approvalMode: unknown, reuseExisting?: unknown): Promise<unknown> {
+  private async begin(clientName: unknown, approvalMode: unknown, reuseExisting?: unknown, intent?: BrollIntent): Promise<unknown> {
     const active = findActiveExternalSession(this.sessions);
     if (active) {
-      if (reuseExisting === true) {
+      if (reuseExisting === true && !intent && !active.brollIntent) {
         return this.info(active);
       }
       throw new ExternalEditSessionOutcomeError(
@@ -314,7 +326,12 @@ export class ExternalBridgeRuntime {
         'An edit session is already active. Call list_edit_sessions to inspect it before recovery or discard.',
       );
     }
-    const session = createExternalEditSession(this.getContext().getDoc(), clientName, approvalMode);
+    const manual = intent && (intent.readOnly || readOnlyRequest(intent.request) || previewRequest(intent.request));
+    const session = createExternalEditSession(this.getContext().getDoc(), clientName, manual ? 'manual' : approvalMode);
+    if (intent) {
+      session.brollIntent = intent;
+      if (isBrollRequest(intent.request)) bindBroll(session.id);
+    }
     const run = await ExternalSessionRunLedger.start(this.projectId, session.clientName, session.id, 'external-connected', executeTool);
     this.runs.set(session.id, run);
     this.sessions.set(session.id, session);
@@ -348,12 +365,23 @@ export class ExternalBridgeRuntime {
     this.proposalSessionId = reviewed.id;
     if (reviewed.approvalMode === 'auto') {
       const count = reviewed.proposal?.options[0].operations.length ?? 0;
-      await this.apply(
-        new Set(Array.from({ length: count }, (_, index) => index)),
-        false,
-        false,
-        signal,
-      );
+      try {
+        await this.apply(
+          new Set(Array.from({ length: count }, (_, index) => index)),
+          false,
+          false,
+          signal,
+        );
+      } catch (error) {
+        const task = taskFor(this.projectId);
+        if (!reviewed.proposal || task?.owner !== reviewed.id || !task.retryVersion || task.submitted ||
+            signal?.aborted || this.sessions.get(session.id) !== reviewed ||
+            isProposalStale(reviewed.proposal, this.getContext().getDoc())) throw error;
+        const pending = { ...reviewed, approvalMode: 'manual' as const };
+        this.sessions.set(session.id, pending);
+        this.publish({ proposal: reviewed.proposal, stale: false });
+        await this.persistence.saveExternalProposal(this.projectId, storedExternalSession(pending));
+      }
       return this.info(this.requireSession(reviewed.id));
     }
     const stale = Boolean(reviewed.proposal && isProposalStale(reviewed.proposal, this.getContext().getDoc()));
@@ -386,7 +414,27 @@ export class ExternalBridgeRuntime {
     signal?: AbortSignal,
   ): Promise<unknown> {
     const run = this.requireRun(session.id);
+    let approved;
+    // Clients without turn metadata can use the existing one-shot approval card.
+    // Neither automatic mode nor a tool-supplied string constitutes a user scope.
+    if (!session.brollIntent && name === 'search_media' && (args.broll || args.sharedFolder)) {
+      const text = (args.broll as Record<string, unknown>)?.request;
+      const request = args.broll ? text : '只读查询共享夹「' + String(args.sharedFolder) + '」';
+      if (typeof request !== 'string' || !request.trim() || request.length > 2000)
+        throw Error('请在首次 search_media 的 broll.request 中提供用户原始配片指令，等待本轮授权');
+      if (session.approvalMode === 'auto' && (previewRequest(request) || readOnlyRequest(request)) && args.broll)
+        throw Error('本轮要求只读或先看草案，请使用 manual 编辑会话');
+      const guard = await this.approvalGate.consume({ sessionId: session.id, runId: run.runId, tool: name, args });
+      if (!guard) {
+        if (this.approvalGate.pendingForSession(session.id).length) return { needs_confirmation: true, status: 'pending' };
+        return this.requestRealToolApproval(session, run, name, args);
+      }
+      approved = invocationFromApproval(guard);
+      session.brollIntent = { request };
+      if (args.broll) bindBroll(session.id);
+    }
     const executed = await run.executeDraftTool({
+      approved,
       session,
       name,
       args,
@@ -449,6 +497,7 @@ export class ExternalBridgeRuntime {
     );
     await this.persistence.saveExternalProposal(this.projectId, stored);
     await this.recordRunTerminal(session, status);
+    if(status!=='applied')cancelOwner(this.projectId,session.id);
     this.finishInMemory(session, status, appliedOperationCount);
   }
 

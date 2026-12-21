@@ -1,0 +1,92 @@
+import { useEffect, useState } from 'react';
+import type { ProjectDoc } from '../editor/types';
+import { inspectSources, type Status } from '../media/shared/client';
+import { licensed } from '../../shared/shared-bins';
+
+export function SharedMediaCheck({ project }: { project: ProjectDoc }) {
+  const [status, setStatus] = useState<Status>();
+  const [failed, setFailed] = useState(false);
+  const assets = new Map(project.assets.map((a) => [a.id, a]));
+  const clips = project.timelines.flatMap((t) =>
+    t.items.flatMap((i) => {
+      const asset = i.sourceAssetId ? assets.get(i.sourceAssetId) : undefined;
+      const pin = asset && asset.src === i.src ? asset.sharedSource : undefined;
+      const s = i.sharedSelect ?? pin?.selection;
+      return i.src && s ? [{ t, i, s, src: i.src, pinned: pin?.stamp }] : [];
+    }),
+  );
+  const sources = JSON.stringify([...new Set(clips.map((c) => c.src))]);
+  useEffect(() => {
+    if (sources === '[]') return;
+    let live = true;
+    setStatus(undefined);
+    setFailed(false);
+    void inspectSources(JSON.parse(sources))
+      .then((result) => {
+        if (live) setStatus(result);
+      })
+      .catch(() => {
+        if (live) setFailed(true);
+      });
+    return () => {
+      live = false;
+    };
+  }, [sources]);
+  if (!clips.length) return null;
+  const rows = clips.map(({ t, i, s, src, pinned }) => {
+    const online = failed
+      ? '无法核对'
+      : !status
+        ? '检查中'
+        : !status[src]
+          ? '离线'
+          : pinned && pinned !== status[src]?.stamp
+            ? '原片标识已变化'
+            : '在线';
+    const start = i.srcInFrame ?? 0;
+    return {
+      key: t.id + i.id,
+      name: s.name,
+      online,
+      license: licensed(s),
+      detail:
+        t.name +
+        ' · 时间线 [' +
+        i.startFrame +
+        ', ' +
+        (i.startFrame + i.durationInFrames) +
+        ') 帧 · 源 ' +
+        (start / t.fps).toFixed(2) +
+        '–' +
+        ((start + i.durationInFrames * (i.playbackRate ?? 1)) / t.fps).toFixed(2) +
+        ' 秒',
+      source: [
+        s.origin || '来源未填',
+        s.author,
+        s.license || '许可未填',
+        s.checked,
+        s.portable ? '可随工程分发' : '原片不可随工程分发',
+      ]
+        .filter(Boolean)
+        .join(' · '),
+    };
+  });
+  const warnings = rows.filter((r) => !r.license || (r.online !== '在线' && r.online !== '检查中')).length;
+  return (
+    <details className="cc-export-progress" style={{ fontSize: 12, lineHeight: 1.65, marginBottom: 12 }}>
+      <summary style={{ cursor: 'pointer' }}>
+        共享素材交付检查 · {rows.length} 个镜头{warnings ? ' · ' + warnings + ' 项待核对' : ''}
+      </summary>
+      {rows.map((row) => (
+        <div key={row.key} style={{ paddingBlock: 6, overflowWrap: 'anywhere' }}>
+          <strong>
+            {row.name} · {row.online}
+            {!row.license ? ' · 许可待核对' : ''}
+          </strong>
+          <div>{row.detail}</div>
+          <div>{row.source}</div>
+        </div>
+      ))}
+    </details>
+  );
+}

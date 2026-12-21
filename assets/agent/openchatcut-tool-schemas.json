@@ -492,6 +492,14 @@
             "type": "string",
             "description": "Visual concept or spoken phrase to find."
           },
+          "sharedFolder": {
+            "type": "string",
+            "description": "Optional read-only shared catalog lookup by exact folder path. Specify \"/\" only when the user requested the whole library. Query \"*\" lists up to 8 items. Omit for normal project searches."
+          },
+          "broll": {
+            "type": "object",
+            "description": "The host enforces the original user request. MCP without client-supplied scope must include request (verbatim user instruction) and retry unchanged after scope approval. Start on the bound draft with {} for project only or {folder:\"city/rain\",use:\"only\"|\"prefer\",from?,to?,timedByUser?,replace?,onlyGaps?,required?,exclude?,excludeSources?}. Folder and select names are exact. replace is a shot ID, item ID, selected or last. Omit shots first for timed words. Then {shots:[{id,line,from,to,query,anchor?,keep?,group?}]}. Absolute frames, exclusive ends. No task ID, paths or access flags. Follow next."
+          },
           "modalities": {
             "type": "array",
             "items": {
@@ -1030,6 +1038,10 @@
       "input_schema": {
         "type": "object",
         "properties": {
+          "broll": {
+            "type": "object",
+            "description": "After search_media.broll in this run/session: {shot}. Compare baseline and the current trial at the host selected cut and action frames. Follow next."
+          },
           "frames": {
             "type": "array",
             "items": {
@@ -1073,6 +1085,10 @@
       "input_schema": {
         "type": "object",
         "properties": {
+          "broll": {
+            "type": "object",
+            "description": "After search_media.broll in this run/session: {shot,candidate,sourceIn?,around?}. Inspect first/middle/last of the actual source window. Resample after changing sourceIn. For action alignment additionally inspect around."
+          },
           "assetId": {
             "type": "string",
             "description": "Media-pool asset id (prefix ok)."
@@ -2349,6 +2365,10 @@
       "input_schema": {
         "type": "object",
         "properties": {
+          "broll": {
+            "type": "object",
+            "description": "After search_media.broll in this run/session: {shot,candidate,observed,sourceIn?,actionFrame?} to trial; {shot,review,passed,reason} to judge; {finish:true} to publish only verified shots. Do not mix with ordinary edits."
+          },
           "adds": {
             "type": "array",
             "description": "effect: {type,targetItemId,assetId,propertyOverrides?}. transition: {type,assetId,incomingItemId,outgoingItemId?,durationInFrames?}. motion-graphic: {type,assetId:library:motion-graphic:*,track?,fromFrame|startFrame?}. audio SFX: {type:\"audio\",assetId:library:sound:*,fromFrame?}. POOL media B-roll (video/image/gif/svg/audio): {type,assetId,track|trackId?,fromFrame|startFrame?,durationInFrames?} — no name/props on pool adds (then update_item_props). Source-window add accepts exact frames {sourceStartFrame?,sourceDurationInFrames?} or time bounds {sourceStartMs?,sourceEndMs?,sourceStartSeconds?,sourceEndSeconds?}; use one representation and do not combine it with durationInFrames/srcInFrame. Authored text: {type:\"text\",text,name?,track?,fromFrame?,durationInFrames?,fontSize?,color?,fontWeight?,align?}. Authored solid: {type:\"solid\",color?,name?,track?,fromFrame?,durationInFrames?}.",
@@ -5749,6 +5769,14 @@
             "type": "string",
             "description": "Visual concept or spoken phrase to find."
           },
+          "sharedFolder": {
+            "type": "string",
+            "description": "Optional read-only shared catalog lookup by exact folder path. Specify \"/\" only when the user requested the whole library. Query \"*\" lists up to 8 items. Omit for normal project searches."
+          },
+          "broll": {
+            "type": "object",
+            "description": "The host enforces the original user request. MCP without client-supplied scope must include request (verbatim user instruction) and retry unchanged after scope approval. Start on the bound draft with {} for project only or {folder:\"city/rain\",use:\"only\"|\"prefer\",from?,to?,timedByUser?,replace?,onlyGaps?,required?,exclude?,excludeSources?}. Folder and select names are exact. replace is a shot ID, item ID, selected or last. Omit shots first for timed words. Then {shots:[{id,line,from,to,query,anchor?,keep?,group?}]}. Absolute frames, exclusive ends. No task ID, paths or access flags. Follow next."
+          },
           "modalities": {
             "type": "array",
             "items": {
@@ -5831,6 +5859,10 @@
       "input_schema": {
         "type": "object",
         "properties": {
+          "broll": {
+            "type": "object",
+            "description": "After search_media.broll in this run/session: {shot}. Compare baseline and the current trial at the host selected cut and action frames. Follow next."
+          },
           "frames": {
             "type": "array",
             "items": {
@@ -5874,6 +5906,10 @@
       "input_schema": {
         "type": "object",
         "properties": {
+          "broll": {
+            "type": "object",
+            "description": "After search_media.broll in this run/session: {shot,candidate,sourceIn?,around?}. Inspect first/middle/last of the actual source window. Resample after changing sourceIn. For action alignment additionally inspect around."
+          },
           "assetId": {
             "type": "string",
             "description": "Media-pool asset id (prefix ok)."

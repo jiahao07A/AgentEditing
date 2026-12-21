@@ -29,6 +29,7 @@ import { toggleMediaView } from './mediaView';
 import { resolveMediaPoolShortcut } from './mediaPoolShortcutScope';
 import { useMediaPoolFileImport, type ImportMedia } from './useMediaPoolFileImport';
 import type { UseDirectoryImportState } from './useDirectoryImport';
+import { SharedPanel, SharedTabs } from './shared/SharedPanel';
 interface MediaPoolPanelProps {
   semanticScopeId: string;
   assets: MediaAsset[];
@@ -79,6 +80,7 @@ export function MediaPoolPanel({
   } = fileImport;
   const { busy: watchBusy, activeWatch, stop: stopWatch } = directoryImport;
   const [query, setQuery] = useState('');
+  const [shared, setShared] = useState<string[] | null>(null);
   const [sort, setSort] = useState<MediaSortKey>('newest');
   const [type, setType] = useState<MediaTypeFilter>('all');
   const [favoritesOnly, setFavoritesOnly] = useState(false);
@@ -315,7 +317,7 @@ export function MediaPoolPanel({
       className="cc-media-pool"
       data-cc-shortcut-surface="media-pool"
       tabIndex={-1}
-      onKeyDown={handleMediaPoolKeyDown}
+      onKeyDown={shared ? event => { if (event.key !== 'Escape') event.stopPropagation(); } : handleMediaPoolKeyDown}
       onPointerDownCapture={(event) => {
         // Portals also traverse this React capture handler; exclude modal targets explicitly.
         if (!(event.target as HTMLElement).closest('.cc-modal-backdrop, button, input, select, textarea, [contenteditable="true"], [data-music-analysis-control]')) {
@@ -323,10 +325,10 @@ export function MediaPoolPanel({
         }
       }}
       onDragOver={(event) => event.preventDefault()}
-      onDrop={(event) => { event.preventDefault(); void handleDrop(event.dataTransfer, currentFolderId); }}
+      onDrop={(event) => { event.preventDefault(); if (!shared) void handleDrop(event.dataTransfer, currentFolderId); }}
       onContextMenuCapture={(event) => {
         const target = event.target as HTMLElement;
-        if (target.closest('.cc-modal-backdrop, [data-cc-media-asset-id], .cc-folder-card, button, input, select, textarea, label, [data-music-analysis-control]')) return;
+        if (target.closest('.cc-modal-backdrop, .sb, .sb-tabs, [data-cc-media-asset-id], .cc-folder-card, button, input, select, textarea, label, [data-music-analysis-control]')) return;
         event.preventDefault();
         setSelected(new Set());
         setBlankMenuPos({
@@ -336,6 +338,9 @@ export function MediaPoolPanel({
       }}
     >
       <input ref={relinkInputRef} type="file" hidden onChange={(event) => void pickRelinkFile(event.target.files)} />
+      <SharedTabs shared={!!shared} open={setShared} selected={selectedAssets}/>
+      {shared ? <SharedPanel key={semanticScopeId} collectIds={shared}
+        clearCollect={() => setShared([])} assets={assets} fps={fps} used={usedAssetIds} /> : <>
       <MediaPoolToolbar
         scopeId={semanticScopeId}
         assets={assets}
@@ -481,6 +486,7 @@ export function MediaPoolPanel({
         onRelink={startRelink}
       />
       {mobileUploadOpen && <MobileUploadDialog onClose={() => { setMobileUploadOpen(false); modalFocus.restore(); }} onImport={onImportMobile} />}
+      </>}
     </div>
   );
 }

@@ -14,6 +14,7 @@ import {
   enqueueUploadMutation, isSafeUploadName, resolveUploadFile, uploadReadDirs,
 } from '../media-dir.ts';
 import { deleteMediaReference } from '../media-references.ts';
+import { assertNotShared } from '../shared-bins.ts';
 import { deleteMediaPreviewDerivatives } from './media-preview.ts';
 import { contentLengthOf, sendError, sendJson } from './upload-route-http.ts';
 
@@ -57,6 +58,7 @@ async function handleDeleteUpload(req: IncomingMessage, res: ServerResponse): Pr
       return;
     }
     const result = await enqueueUploadMutation(name, async () => {
+      await assertNotShared(name);
       let removed = 0;
       let derivativesRemoved = 0;
       let r2Removed = false;

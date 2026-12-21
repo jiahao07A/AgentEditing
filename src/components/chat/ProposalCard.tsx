@@ -1,5 +1,7 @@
 import { useState } from 'react';
-import type { Proposal } from '../../agent/proposal';
+import { isBrollProposal, type Proposal } from '../../agent/proposal';
+import { activeEditorState, type TimelineState } from '../../editor/types';
+import { replayActions } from '../../editor/store';
 import { useT } from '../../i18n/locale';
 import { Icon } from '../icons';
 
@@ -7,7 +9,7 @@ export function ProposalCard({ proposal, onApply, onReject, onPreview, stale, on
   proposal: Proposal;
   onApply: (selected: Set<number>) => void;
   onReject: () => void;
-  onPreview: (on: boolean) => void;
+  onPreview: (on: boolean, subset?: TimelineState) => void;
   /** Proposal expiration (staleness): Real time footer change, still apply/re-propose/cancel three choices */
   stale?: boolean;
   onForceApply?: (selected: Set<number>) => void;
@@ -18,19 +20,32 @@ export function ProposalCard({ proposal, onApply, onReject, onPreview, stale, on
   const [selected, setSelected] = useState<Set<number>>(() => new Set(ops.map((_, i) => i)));
   const [preview, setPreview] = useState(false);
 
-  const toggle = (i: number) =>
-    setSelected((s) => {
-      const n = new Set(s);
-      if (n.has(i)) n.delete(i);
-      else n.add(i);
-      return n;
+  const broll = isBrollProposal(proposal);
+  const previewSelected = (next: Set<number>) => broll ? activeEditorState(replayActions(
+    proposal.baseDoc, ops.flatMap((op,i)=>next.has(i)?op.actions:[]),
+  )) : undefined;
+  const change = (next: Set<number>) => {
+    setSelected(next);
+    if (broll && preview) onPreview(true,previewSelected(next));
+  };
+  const toggle = (i: number) => {
+    const n = new Set(selected);
+    const action=ops[i]?.actions[0];
+    const group=action?.type==='tl.broll'?action.plan.group:undefined;
+    ops.forEach((op,index)=>{
+      const a=op.actions[0];
+      if (index!==i && !(group && a?.type==='tl.broll' && a.plan.group===group)) return;
+      if (selected.has(i)) n.delete(index);
+      else n.add(index);
     });
-  const selectAll = () => setSelected(new Set(ops.map((_, i) => i)));
-  const selectNone = () => setSelected(new Set());
+    change(n);
+  };
+  const selectAll = () => change(new Set(ops.map((_, i) => i)));
+  const selectNone = () => change(new Set());
   const togglePreview = () => {
     const on = !preview;
     setPreview(on);
-    onPreview(on);
+    onPreview(on,on?previewSelected(selected):undefined);
   };
   const apply = () => { onPreview(false); onApply(selected); };
   const reject = () => { onPreview(false); onReject(); };
@@ -123,10 +138,10 @@ export function ProposalCard({ proposal, onApply, onReject, onPreview, stale, on
               {onRePropose && (
                 <button type="button" className="cc-proposal-reject" onClick={() => { onPreview(false); onRePropose(); }}>{t('重新提案')}</button>
               )}
-              <button type="button" className="cc-proposal-apply" disabled={noneOn}
+              {!broll && <button type="button" className="cc-proposal-apply" disabled={noneOn}
                 onClick={() => { onPreview(false); onForceApply?.(selected); }}>
                 {t('仍然应用')}
-              </button>
+              </button>}
             </>
           ) : (
             <button

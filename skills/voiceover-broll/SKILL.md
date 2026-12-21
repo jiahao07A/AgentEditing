@@ -5,6 +5,17 @@ description: 在 AgentEditing 中为已经剪好的口播匹配免费或本地�
 
 # 口播配片
 
+## 共享素材与自动配片
+
+直接从用户的剪辑要求开始。先按 openchatcut 流程确认目标工程已连接浏览器，加载 voiceover-broll，按用户意图创建编辑会话。要求自动修改时使用 auto，先看草案时使用 manual。沿用已有 editSessionId，勿在素材面板创建任务。
+
+- 外部客户端可在 begin_edit_session 的请求元数据 _meta["agentediting/userRequest"] 中传入原始指令。由客户端独立提供，工具参数不能替代。未绑定原文时首次 search_media 需在 broll.request 中附上用户本轮原话。遇到 needs_confirmation 时等待用户核对本轮范围，再原样重试。不要要求用户复制任务编号，也不要重新申请更大的范围。
+- 纯检索可用 `search_media` 的 sharedFolder 指定共享夹。配片时首先传 `search_media({query:"口播",broll:{folder:"城市/雨夜",use:"only"}})`，将示例路径换成用户指定路径。prefer 表示优先该夹。默认 `broll:{}` 只查本工程。禁止自行扩大素材范围或绕过编辑器的共享权限。
+- 初次调用可传 replace 指定镜头，onlyGaps 仅补空缺，timedByUser 仅用于用户已给定时码。按工具 next 执行。编辑阶段仅使用 `search_media`、`view_asset_frames`、`edit_item` 和 `view_timeline_frames`。核实源帧动作、基线和合成后才提交；无法看图时只列候选。
+- 每次改变 sourceIn 都要按该源入点重新取样。合成检查包含只批准当前镜头时的切点。调用 `edit_item({broll:{finish:true}})`，若收到 needsReview，复核指定镜头并重新收尾。成功提交后禁止重复执行。根据提交数量结束空草案或走 review_edit_session 和 get_edit_session，确认实际应用状态。使用现有工程历史撤回。共享自动配片不执行外搜、生成或导出。
+
+## 常规剪辑
+
 配合项目内 openchatcut 官方 Skill 使用。默认先做可审核的草案，不修改原声、原片顺序、速度或总长。
 
 离线时只读。写入前复核绑定、时间线、轨道、片段编号及锁定状态。出现多处匹配、异步结果未确认或工程改变时，先复读工程，禁止自动重试。仅在明确授权时剪辑口播，重新转写不能保留播放窗口时保留原有剪辑。

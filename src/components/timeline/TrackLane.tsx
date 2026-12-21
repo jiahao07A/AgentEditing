@@ -3,6 +3,7 @@
 // Overlay, library asset drag and drop (fx/lut/zoom/transition drop clip, sound/template drop track), transition seam mark.
 // The pointer machine (drag/penDrag, etc.) is provided by useTimelinePointer and is passed in through the pointer prop.
 import { type Dispatch, type RefObject, type SetStateAction, useMemo } from 'react';
+import { useSharedWorkspace } from '../../media/shared/workspace';
 import { theme, themeAlpha } from '../../theme';
 import { Icon } from '../icons';
 import {
@@ -136,6 +137,7 @@ export function TrackLane({
   applyLibraryToClip, applyLibraryToTrack, rippleOnDrop, overwriteOnDrop,
   frameFromClientX, onContextMenu, onTransitionContextMenu, onTrackContextMenu, scrollRef, onDropExternalFiles,
 }: TrackLaneProps) {
+  const shared = useSharedWorkspace();
   const t = useT();
   const { drag, penDrag, setPenDrag, startDrag, startPick, startMarquee } = pointer;
   const trackIds = timelineTrackIds(state);
@@ -216,6 +218,10 @@ export function TrackLane({
           setLibDropTarget(null);
           e.preventDefault();
           e.stopPropagation();
+          if (mediaAssetId.startsWith('shared-select:') && shared) {
+            if (!locked) shared.drop(mediaAssetId.slice(14), trackId, frameFromClientX(e.clientX));
+            return;
+          }
           const asset = (state.assets ?? []).find((item) => item.id === mediaAssetId);
           if (!locked && asset && canDropMediaAsset(asset, laneKind)) {
             commands.addMediaItem(asset, {

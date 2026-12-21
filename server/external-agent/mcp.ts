@@ -66,6 +66,7 @@ export interface McpSession extends McpBindingSession {
   lastUsed: number;
   /** Non-null only for the built-in Claude Code backend; see builtin-approval-mode.ts. */
   builtinApprovalMode: ExternalApprovalMode | null;
+  builtinRun?: string;
 }
 
 const sessions = new Map<string, McpSession>();
@@ -145,10 +146,14 @@ async function callTool(
   rawArgs: unknown,
   baseUrl: string,
   signal?: AbortSignal,
+  clientRequest?: unknown,
 ): Promise<unknown> {
   const args: Record<string, unknown> = rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs)
     ? { ...rawArgs as Record<string, unknown> }
     : {};
+  // Only client metadata or our private run transport may bind the user turn.
+  delete args.__clientRequest;
+  delete args.__builtinRun;
   // The built-in backend's run owns its approval mode, so it overrides whatever
   // the model passed (or omitted, which would normalize to "manual"). Every
   // other MCP client keeps full control of its own argument.
@@ -188,6 +193,11 @@ async function callTool(
   if ((name === 'track_progress' || name === 'track_export') && args.action === 'wait') {
     const requested = Number(args.timeoutSeconds);
     args.timeoutSeconds = Math.min(45, requested > 0 ? requested : 45);
+  }
+  if (name === 'begin_edit_session') {
+    if (session.builtinRun) args.__builtinRun = session.builtinRun;
+    else if (!session.builtinApprovalMode && typeof clientRequest === 'string' && clientRequest.trim())
+      args.__clientRequest = clientRequest;
   }
   return invokeEditorTool(session.id, binding, name, args, undefined, signal);
 }
@@ -240,6 +250,7 @@ function makeServer(baseUrl: string, session: McpSession): Server {
         request.params.arguments,
         baseUrl,
         extra.signal,
+        request.params._meta?.['agentediting/userRequest'],
       );
       const activatedResult = await activateMcpResult(
         session,
@@ -387,6 +398,8 @@ async function startMcpSession(
     staleReason: null,
     lastUsed: Date.now(),
     builtinApprovalMode: builtinApprovalMode(req),
+    builtinRun: builtinApprovalMode(req) && typeof req.headers['x-agentediting-run'] === 'string'
+      ? req.headers['x-agentediting-run'] : undefined,
   };
   const server = makeServer(baseUrl, session);
   session.server = server;

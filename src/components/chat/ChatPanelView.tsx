@@ -1,4 +1,6 @@
 import { createPortal } from 'react-dom';
+import { BrollResults } from './BrollResults';
+import { isBrollProposal } from '../../agent/proposal';
 import { theme } from '../../theme';
 import { BrandMark, Icon, OpenChatCutWordmark } from '../icons';
 import { AgentChangeLogMenu } from './AgentChangeLogMenu';
@@ -164,7 +166,7 @@ function MessageEntries({ controller }: { controller: ChatPanelController }) {
 function AgentRunCards({ controller }: { controller: ChatPanelController }) {
   const { agent, composer, externalProposal, props, streamingThinking, runSeed } = controller;
   const showProposal = agent.proposal
-    && !composer.autoApply;
+    && (!composer.autoApply || isBrollProposal(agent.proposal));
   return <>
     <ChatRunStatus running={agent.running} liveTool={agent.liveTool}
       streamingThinking={streamingThinking} phraseSeed={runSeed}
@@ -172,9 +174,10 @@ function AgentRunCards({ controller }: { controller: ChatPanelController }) {
     {showProposal && agent.proposal && (
       <ProposalCard proposal={agent.proposal} onApply={agent.applyProposal} onReject={agent.rejectProposal}
         stale={agent.proposalStale} onForceApply={agent.forceApplyProposal} onRePropose={agent.reProposeStale}
-        onPreview={(on) => props.onPreviewState(on ? agent.proposal?.resultState ?? null : null)} />
+        onPreview={(on,subset) => props.onPreviewState(on ? subset ?? agent.proposal?.resultState ?? null : null)} />
     )}
     <ExternalProposalCard external={externalProposal} onPreviewState={props.onPreviewState} />
+    <BrollResults controller={controller}/>
   </>;
 }
 

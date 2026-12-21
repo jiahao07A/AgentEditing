@@ -179,6 +179,7 @@ export interface EditorCommands {
   applyState: (state: TimelineState) => void;
   /** atomically replace the whole project (project-level proposal apply → one undo step) */
   applyDoc: (doc: ProjectDoc) => void;
+  placeBroll: (plan: import('./sharedPlacement').Placement) => void;
   /** Execute multiple reducer operations as one undo/redo history entry. */
   batch: (actions: AtomicAction[], label?: string, requireAll?: boolean) => void;
   // ── Multiple timelines ──────────────────────────────────────────────────

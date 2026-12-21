@@ -17,6 +17,7 @@
     "node": ">=24.22.1 <25"
   },
   "scripts": {
+    "verify:shared-bins": "tsx server/shared-bins.verify.ts && tsx src/agent/broll/workflow.verify.ts && tsx src/agent/broll/bridge.verify.ts && tsx src/persist/mediaCleanup.verify.ts",
     "verify:run-continuation": "node --import tsx server/agent-runs/run-recovery-store-continuation.verify.ts && node --import tsx server/agent-runs/run-recovery-store-projection.verify.ts && node --import tsx server/agent-runs/run-continuation-messages.verify.ts && node --import tsx server/agent-runs/run-continuation-pause.verify.ts && node --import tsx src/agent/serverRunContinue.verify.ts && node --import tsx server/agent-runs/run-continuation.verify.ts",
     "verify:run-recovery-server": "node --import tsx server/agent-runs/run-admission.verify.ts && node --import tsx server/agent-runs/api-turn.verify.ts && node --import tsx server/agent-runs/api-recovery-restart.verify.ts && node --import tsx server/agent-runs/codex-recovery-restart.verify.ts",
     "verify:codex-recovery-turns": "node --import tsx server/agent-runs/codex-turn-recovery.verify.ts",
