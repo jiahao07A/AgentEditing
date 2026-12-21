@@ -1,6 +1,7 @@
 import type { MediaNormalizationStatus } from './upload';
-import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
-import type { MediaAsset } from '../editor/types';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { UseDirectoryImportState } from './useDirectoryImport';
+import type { MediaAsset, MediaFolder } from '../editor/types';
 import type { t as translate } from '../i18n/locale';
 import type { DirectoryScanResult } from './directoryDrop';
 import { createFolderResolver, hasImportableDrop } from './importScan';
@@ -29,6 +30,8 @@ export type ImportMedia = (
 
 interface UseMediaPoolFileImportOptions {
   projectId: string;
+  directoryImport?: UseDirectoryImportState;
+  folders?: readonly MediaFolder[];
   assets: readonly MediaAsset[];
   onImport: ImportMedia;
   onMoveAssets: (ids: string[], folderId?: string) => void;
@@ -38,7 +41,6 @@ interface UseMediaPoolFileImportOptions {
 }
 
 interface MediaPoolFileImportState {
-  inputRef: RefObject<HTMLInputElement | null>;
   busy: boolean;
   uploadRatio: number | null;
   normalizationStatus: MediaNormalizationStatus | null;
@@ -60,13 +62,12 @@ export function materializeDirectoryFolders(
   createFolder: (name: string, parentId?: string) => string,
 ): readonly (string | undefined)[] {
   const resolveFolder = createFolderResolver(createFolder, parentFolderId);
-  result.directories.forEach(resolveFolder);
-  return result.folderPaths.map(resolveFolder);
+  result.directories.forEach(path => resolveFolder(path));
+  return result.folderPaths.map(path => resolveFolder(path));
 }
 
 export function useMediaPoolFileImport(options: UseMediaPoolFileImportOptions): MediaPoolFileImportState {
   const { onImport, onMoveAssets, onCreateFolder, setError, t } = options;
-  const inputRef = useRef<HTMLInputElement>(null);
   const operation = useRef<AbortController | null>(null);
   const dialogOwner = useRef<AbortController | null>(null);
   const [normalizationStatus, setNormalizationStatus] = useState<MediaNormalizationStatus | null>(null);
@@ -113,7 +114,6 @@ export function useMediaPoolFileImport(options: UseMediaPoolFileImportOptions): 
         setBusy(false);
         setUploadRatio(null);
         setNormalizationStatus(null);
-        if (inputRef.current) inputRef.current.value = '';
       }
     }
   }, [onImport, onMoveAssets, setError, t]);
@@ -136,13 +136,13 @@ export function useMediaPoolFileImport(options: UseMediaPoolFileImportOptions): 
   const showImport = useCallback((parent?: string, transfer?: DataTransfer | { files: File[] }) =>
     openImportDialog({
       signal: (dialogOwner.current ??= new AbortController()).signal,
-      parent, transfer, assets: options.assets, upload: onImport, create: onCreateFolder, move: onMoveAssets,
+      parent, transfer, folders: options.folders, directoryImport: options.directoryImport,
+      assets: options.assets, upload: onImport, create: onCreateFolder, move: onMoveAssets,
       busy: setBusy, progress: setUploadRatio, report: setError,
       importDocument: (files, storage) => importDocument(files, parent, storage),
-    }), [options.assets, onImport, onCreateFolder, onMoveAssets, setError, importDocument]);
+    }), [options.assets, options.directoryImport, options.folders, onImport, onCreateFolder, onMoveAssets, setError, importDocument]);
   const pickFiles = useCallback<PickFiles>(async (files, folderId) => {
     const list = Array.from(files ?? []);
-    if (inputRef.current) inputRef.current.value = '';
     if (list.some(importableMediaKind)) {
       await showImport(folderId, { files: list });
       return true;
@@ -150,7 +150,7 @@ export function useMediaPoolFileImport(options: UseMediaPoolFileImportOptions): 
     return importDocument(list, folderId);
   }, [showImport, importDocument]);
   return {
-    inputRef, busy, setBusy, uploadRatio, normalizationStatus, cancelImport,
+    busy, setBusy, uploadRatio, normalizationStatus, cancelImport,
     pickFiles,
     pickDirectory: (parent) => showImport(parent),
     handleDrop: async (transfer, parent) => {

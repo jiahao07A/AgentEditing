@@ -1,8 +1,50 @@
-import { DIRECTORY_SCAN_MAX_ENTRIES, type DirectoryScanProgress } from './directory-scan.ts';
+import { LARGE_HASH_SKIP_BYTES } from './content-hash.ts';
+import { DIRECTORY_SCAN_MAX_FILES, DIRECTORY_SCAN_MAX_DEPTH, DIRECTORY_SCAN_MAX_ENTRIES, type DirectoryScanProgress } from './directory-scan.ts';
 export type DirectoryImportMediaKind = 'video' | 'image' | 'audio' | 'gif' | 'svg';
 export type DirectoryImportDisposition = 'reserved' | 'accepted' | 'duplicate' | 'rejected';
 
+/** Only relative names cross the watch event boundary. The native picker grants access. */
+export interface DirectoryWatchPolicy {
+  readonly requestId?: string;
+  readonly sourceName?: string;
+  readonly captureOnStart?: boolean;
+  readonly baseline: readonly string[];
+  readonly kinds: readonly DirectoryImportMediaKind[];
+  readonly query: string;
+  readonly label: string;
+  readonly maxBytes: number;
+  readonly copy: boolean;
+}
+
+export interface DirectoryWatchSelection {
+  readonly policy: DirectoryWatchPolicy;
+  readonly anchor?: File;
+  readonly depth: number;
+}
+
+function validSegment(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= 512
+    && value !== '.' && value !== '..' && !/[\\/\0]/.test(value);
+}
+
+export function isDirectoryWatchPolicy(value: unknown): value is DirectoryWatchPolicy {
+  if (!value || typeof value !== 'object') return false;
+  const p = value as Partial<DirectoryWatchPolicy>;
+  return (p.requestId === undefined || isDirectoryImportOpaqueId(p.requestId))
+    && (p.captureOnStart === undefined || typeof p.captureOnStart === 'boolean')
+    && (p.sourceName === undefined || validSegment(p.sourceName))
+    && Array.isArray(p.baseline) && p.baseline.length <= DIRECTORY_SCAN_MAX_FILES
+    && p.baseline.every((entry: unknown) => typeof entry === 'string' && entry.length <= 32768
+      && entry.split('/').every(validSegment))
+    && Array.isArray(p.kinds) && p.kinds.length > 0 && p.kinds.length <= 5
+    && p.kinds.every(kind => typeof kind === 'string' && Object.hasOwn(MEDIA_KINDS, kind))
+    && typeof p.query === 'string' && p.query.length <= 4096
+    && validSegment(p.label) && typeof p.copy === 'boolean'
+    && typeof p.maxBytes === 'number' && Number.isFinite(p.maxBytes) && p.maxBytes >= 0;
+}
+
 export interface DirectoryImportedFile {
+  readonly folders?: readonly string[];
   readonly importId: string;
   readonly name: string;
   readonly src: string;
@@ -162,6 +204,8 @@ export function isDirectoryImportedFile(value: unknown): value is DirectoryImpor
   if (!value || typeof value !== 'object' || exposesRawDirectoryPath(value)) return false;
   const file = value as Partial<DirectoryImportedFile>;
   return isDirectoryImportOpaqueId(file.importId)
+    && (file.folders === undefined || (Array.isArray(file.folders)
+      && file.folders.length <= DIRECTORY_SCAN_MAX_DEPTH && file.folders.every(validSegment)))
     && typeof file.name === 'string'
     && file.name.length > 0
     && file.name.length <= 512
@@ -170,7 +214,7 @@ export function isDirectoryImportedFile(value: unknown): value is DirectoryImpor
     && typeof file.storedName === 'string'
     && /^[A-Za-z0-9._-]+$/.test(file.storedName)
     && typeof file.contentHash === 'string'
-    && SHA256_HEX.test(file.contentHash)
+    && (SHA256_HEX.test(file.contentHash) || (file.contentHash === '' && file.size! > LARGE_HASH_SKIP_BYTES))
     && typeof file.kind === 'string'
     && file.kind in MEDIA_KINDS
     && typeof file.size === 'number'

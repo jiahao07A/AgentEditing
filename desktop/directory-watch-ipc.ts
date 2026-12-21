@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { dirname, isAbsolute, relative } from 'node:path';
+import { DIRECTORY_SCAN_MAX_DEPTH } from '../shared/directory-scan.ts';
 import { realpath } from 'node:fs/promises';
 import {
   BrowserWindow,
@@ -10,6 +12,7 @@ import {
 import {
   DIRECTORY_IMPORT_CHANNELS,
   isDirectoryImportDisposition,
+  isDirectoryWatchPolicy,
   isDirectoryImportOpaqueId,
   isDirectoryImportProjectId,
   normalizeDirectoryImportHashes,
@@ -29,13 +32,19 @@ import {
   reportDirectoryWatchError,
 } from './directory-watch-errors.ts';
 
-async function selectImportDirectory(sender: DirectoryWatchSender): Promise<string | null> {
+async function selectImportDirectory(sender: DirectoryWatchSender, expected?: string): Promise<string | null> {
   const parent = BrowserWindow.fromWebContents(sender as WebContents);
-  const options: OpenDialogOptions = { properties: ['openDirectory'] };
+  const options: OpenDialogOptions = {
+    properties: ['openDirectory'],
+    ...(expected ? { defaultPath: expected, title: '确认监听刚才添加的文件夹', buttonLabel: '确认监听' } : {}),
+  };
   const selection = parent
     ? await dialog.showOpenDialog(parent, options)
     : await dialog.showOpenDialog(options);
-  return selection.canceled ? null : (selection.filePaths[0] ?? null);
+  const selected = selection.filePaths[0];
+  if (selection.canceled || !selected) return null;
+  if (expected && relative(expected, selected) !== '') throw new Error('directory watch selection mismatch');
+  return selected;
 }
 
 function createDirectoryWatchSession(options: DirectoryWatchSessionOptions): DirectoryWatchSession {
@@ -52,21 +61,36 @@ export function installDirectoryWatchIpc(trustedOrigin: string): DirectoryWatchC
     createSession: createDirectoryWatchSession,
     reportError: reportDirectoryWatchError,
   });
-  ipcMain.handle(DIRECTORY_IMPORT_CHANNELS.start, async (event, projectId: unknown, hashes: unknown) => {
+  ipcMain.handle(DIRECTORY_IMPORT_CHANNELS.start, async (
+    event, projectId: unknown, hashes: unknown, policy?: unknown, anchor?: unknown, depth?: unknown,
+  ) => {
     assertTrustedDesktopSenderUrl(event.senderFrame?.url ?? '', trustedOrigin);
     const normalizedHashes = normalizeDirectoryImportHashes(hashes);
     if (!isDirectoryImportProjectId(projectId) || !normalizedHashes) {
       throw new Error('invalid directory watch start request');
     }
+    let expected: string | undefined;
+    if (policy !== undefined) {
+      if (!isDirectoryWatchPolicy(policy)) throw new Error('invalid directory watch policy');
+      if (anchor !== undefined || policy.baseline.length) {
+        if (typeof anchor !== 'string' || !isAbsolute(anchor) || typeof depth !== 'number'
+          || !Number.isInteger(depth) || depth < (policy.baseline.length ? 1 : 0) || depth > DIRECTORY_SCAN_MAX_DEPTH + 1) {
+          throw new Error('invalid directory watch selection');
+        }
+        expected = anchor;
+        for (let i = 0; i < depth; i++) expected = dirname(expected);
+      }
+    }
     return invokeDirectoryWatch(
       'start',
-      () => controller.start(event.sender, projectId, normalizedHashes),
+      () => controller.start(event.sender, projectId, normalizedHashes, policy, expected),
     );
   });
-  ipcMain.handle(DIRECTORY_IMPORT_CHANNELS.cancelStart, async (event, projectId: unknown) => {
+  ipcMain.handle(DIRECTORY_IMPORT_CHANNELS.cancelStart, async (event, projectId: unknown, requestId?: unknown) => {
     assertTrustedDesktopSenderUrl(event.senderFrame?.url ?? '', trustedOrigin);
     if (!isDirectoryImportProjectId(projectId)) throw new Error('invalid directory watch cancellation');
-    await invokeDirectoryWatch('stop', () => controller.cancelStart(event.sender, projectId));
+    if (requestId !== undefined && !isDirectoryImportOpaqueId(requestId)) throw new Error('invalid request id');
+    await invokeDirectoryWatch('stop', () => controller.cancelStart(event.sender, projectId, requestId));
   });
   ipcMain.handle(DIRECTORY_IMPORT_CHANNELS.activate, async (event, watchId: unknown) => {
     assertTrustedDesktopSenderUrl(event.senderFrame?.url ?? '', trustedOrigin);

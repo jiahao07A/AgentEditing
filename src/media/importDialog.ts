@@ -1,22 +1,25 @@
 import type { WindowWithDirectoryPicker } from './directoryDrop';
-import { canAutoTranscribeBatch } from './upload';
-import type { MediaAsset } from '../editor/types';
+import { createImportRun, importControls } from './importRun';
+import type { UseDirectoryImportState } from './useDirectoryImport';
+import { createImportWatch } from './importWatch';
+import type { MediaAsset, MediaFolder } from '../editor/types';
 import type { IconName } from '../components/icons';
 import { createImportTree, make, size, icon } from './importTree';
-import { importMediaBatch } from './mediaPoolImport';
 import { importableMediaKind } from './mediaProbe';
 import { projectDocumentKind } from './projectFile';
 import { hasDirectoryEntries } from './directoryDrop';
-import { createNameAllocator, schedule, sourceKey, type Row } from './importQueue';
-import { isMediaImportCancelled, normalizeMediaName } from './mediaImportConflict';
-import { canReferenceLocalMedia, commitImportLimit, importLimits, readImportSettings, importSources, prepareImportSource } from './importOptions';
+import { assetSourceKey, sourceKey, type Row } from './importQueue';
+import { normalizeMediaName } from './mediaImportConflict';
+import { canReferenceLocalMedia, commitImportLimit, importLimits, readImportSettings } from './importOptions';
 import { importTemplate } from './importDialogTemplate';
-import { createDirectoryScanner, createFolderResolver, yieldUI, type Transfer } from './importScan';
+import { createDirectoryScanner, createFolderResolver, type Transfer } from './importScan';
 import type { ImportMedia } from './useMediaPoolFileImport';
 
-interface ImportHost {
+export interface ImportHost {
   signal: AbortSignal;
   parent?: string;
+  folders?: readonly MediaFolder[];
+  directoryImport?: UseDirectoryImportState;
   transfer?: Transfer;
   assets: readonly MediaAsset[];
   create(name: string, parent?: string): string;
@@ -28,16 +31,11 @@ interface ImportHost {
   importDocument(files: File[], storage: string): Promise<boolean>;
 }
 
-interface Job {
-  ratio: number;
-  task?: Promise<void>;
-}
-
 export async function openImportDialog(host: ImportHost) {
   if (document.querySelector('dialog[data-agent-folders]')) return;
   const dialog = document.createElement('dialog');
   dialog.dataset.agentFolders = '';
-  dialog.setAttribute('aria-label', '导入本地素材');
+  dialog.setAttribute('aria-label', '导入素材');
   dialog.style.cssText =
     'width:min(820px,95vw);height:min(630px,93vh);padding:0;border:1px solid var(--cc-border,#363636);border-radius:6px;background:var(--cc-panel-alt,#212121);font-family:inherit;box-shadow:0 18px 50px rgba(var(--cc-shadow-rgb,0,0,0),.73);margin:auto;overflow:hidden';
   const shell = document.createElement('div');
@@ -45,16 +43,7 @@ export async function openImportDialog(host: ImportHost) {
   dialog.append(shell);
   const root = shell.attachShadow({ mode: 'open' });
   root.innerHTML = importTemplate;
-  type Control<K extends string> = K extends 'bar'
-    ? HTMLProgressElement
-    : K extends 'storage'
-      ? HTMLSelectElement
-      : K extends 'scanLimit' | 'totalLimit' | 'videoLimit' | 'all' | 'dedup' | 'keep' | 'onDemand' | 'query' | 'max' | 'dirs' | 'loose'
-        ? HTMLInputElement
-        : K extends 'clear' | 'start' | 'pause' | 'stop' | 'close' | 'cancel' | 'files' | 'folder'
-          ? HTMLButtonElement
-          : HTMLElement;
-  const el = <K extends string>(id: K) => root.getElementById(id) as Control<K>;
+  const el = importControls(root);
   const desktop = window.openChatCutDesktop;
   const canReference = canReferenceLocalMedia();
   const { scan: scanLimit, total, videos: videoLimit, storage } = readImportSettings();
@@ -71,12 +60,10 @@ export async function openImportDialog(host: ImportHost) {
     return input;
   }
   const scanInput = limitInput(el('scanLimit'), scanLimit, importLimits.scan);
-  const totalInput = limitInput(el('totalLimit'), total, importLimits.total);
-  const videoInput = limitInput(el('videoLimit'), videoLimit, Math.min(importLimits.videos, total));
+  limitInput(el('totalLimit'), total, importLimits.total);
+  limitInput(el('videoLimit'), videoLimit, Math.min(importLimits.videos, total));
   let maxScan = scanLimit;
   scanInput.onblur = () => { maxScan = commitImportLimit(scanInput, maxScan); };
-  let maxActive = total;
-  let maxVideos = videoLimit;
   const requiresBridge = !canReference && (storage === 'reference' || !!desktop);
   el('storage').value = storage;
   el('storageChoice').hidden = !canReference && !requiresBridge;
@@ -131,35 +118,28 @@ export async function openImportDialog(host: ImportHost) {
     }
     return sourceKey(file.name, file.size, file.lastModified, path);
   }
-  const known = new Set<string | symbol>(
-    host.assets.map((a) =>
-      canReference && a.copySourceKey
-        ? a.copySourceKey
-        : sourceKey(a.sourceFilename || a.name, a.sourceSize, a.sourceModifiedAt, a.originalFilePath),
-    ),
-  );
-  const reserveName = createNameAllocator(host.assets);
+  const known = new Set<string | symbol>(canReference ? host.assets.filter(asset => !asset.importPending).map(assetSourceKey) : []);
   const rows: Row[] = [],
     problems: string[] = [];
   let skipped = 0,
     scanning = false,
     emptyScan = false,
-    matched: Row[] = [],
-    running = false,
-    paused = false,
-    stopped = false,
-    resume: (() => void) | null = null;
+    matched: Row[] = [];
   const resolveFolder = createFolderResolver(host.create, host.parent);
   const roots = new Set<string>();
-  function distinctRoot(name: string) {
+  const watch = createImportWatch(root, host.directoryImport, host.folders, host.parent, resolveFolder);
+  el('watchRoot').onchange = render;
+  function distinctRoot(name: string, directory?: File) {
     let candidate = name,
       suffix = 2;
     while (roots.has(normalizeMediaName(candidate))) candidate = name + ' (' + suffix++ + ')';
     roots.add(normalizeMediaName(candidate));
+    watch.addRoot(candidate, name, directory);
     return candidate;
   }
   function add(file: File, path: string[]) {
     const kind = importableMediaKind(file);
+    if (kind && path.length) watch.record(file, path);
     if (
       !kind ||
       !kinds.has(kind) ||
@@ -216,8 +196,9 @@ export async function openImportDialog(host: ImportHost) {
   const { scan, collect, close } = createDirectoryScanner({
     concurrency: () => maxScan,
     onSkip: () => { skipped++; },
-    enabled: () => !running && dialog.open,
+    enabled: () => !batch.running && dialog.open,
     distinctRoot,
+    anchor: watch.anchor,
     add,
     problems,
     status(count) {
@@ -233,7 +214,7 @@ export async function openImportDialog(host: ImportHost) {
     },
   });
 
-  const { branch, select, mark, clearTree } = createImportTree(rows, roots, () => scanning, render);
+  const { branch, select, mark, clearTree } = createImportTree(rows, roots, () => scanning, render, watch.removeRoot);
 
   function render() {
     if (scanning || waitingSince !== undefined) return;
@@ -247,7 +228,7 @@ export async function openImportDialog(host: ImportHost) {
       // Browser metadata cannot distinguish different loose files. Let the host
       // compare their content, even if names, sizes and timestamps coincide.
       const batchKey = canReference ? r.key : r.file;
-      if (el('dedup').checked && ((canReference && known.has(r.key)) || seen.has(batchKey))) {
+      if (seen.has(batchKey) || (el('dedup').checked && canReference && known.has(r.key))) {
         duplicates++;
         return false;
       }
@@ -278,245 +259,25 @@ export async function openImportDialog(host: ImportHost) {
           ' 项 · 已过滤 ' +
           skipped +
           ' 项' +
-          (el('dedup').checked ? ' · 疑似重复 ' + duplicates + ' 项' : '') +
+          (el('dedup').checked ? ' · 疑似重复 ' + duplicates + ' 项' : duplicates ? ' · 重复来源 ' + duplicates + ' 项' : '') +
           (problems.length
             ? ' · 无法读取 ' + problems.length + ' 项（' + problems.slice(0, 3).join('、') + '）'
             : '');
     if (selected.length)
-      el('status').textContent += ' · 并发 ' + maxActive + '（视频 ' + maxVideos + '） · ' + storageHint();
+      el('status').textContent += ' · 并发 ' + total + '（视频 ' + videoLimit + '） · ' + storageHint();
     el('info').textContent =
       '将导入 ' + selected.length + ' 项 · ' + size(selected.reduce((n, r) => n + r.file.size, 0));
     for (const id of ['clear', 'folder', 'files'] as const) el(id).disabled = scanning;
-    el('clear').disabled = scanning || !(rows.length || skipped || problems.length);
-    el('start').disabled = scanning || !selected.length || blocked();
+    el('clear').disabled = scanning || !(rows.length || skipped || problems.length || emptyScan || watch.hasSources());
+    const watching = watch.render(problems.length > 0);
+    el('start').textContent = watching ? (selected.length ? '导入并开启监听' : '仅开启监听') : '开始导入';
+    el('start').disabled = scanning || (!selected.length && !watching) || blocked()
+      || (watching && ![...kinds.values()].some(input => input.checked));
   }
-  function destination(row: Row) {
-    return el('keep').checked ? resolveFolder(row.path) : host.parent;
-  }
-  function uniqueFile(row: Row) {
-    const { file, reservedName: name } = row;
-    if (!row.prepared)
-      row.prepared =
-        !copyMode() && name === file.name
-          ? file
-          : new File([file], name ?? file.name, { type: file.type, lastModified: file.lastModified });
-    return row.prepared;
-  }
-  const batchSize = 50;
-  const registered = new Set(host.assets.map((asset) => asset.id).filter(Boolean));
-  let successes = 0,
-    merged = 0;
-  async function run(queue: Row[]) {
-    if (host.signal.aborted || running || scanning || blocked() || !queue.length) return;
-    running = true;
-    paused = stopped = false;
-    host.busy(true);
-    host.report(null);
-    const autoTranscribe = queue.some(row => row.kind === 'video' || row.kind === 'audio')
-      ? canAutoTranscribeBatch().catch(() => false) : Promise.resolve(false);
-    dialog.style.height = 'min(334px,93vh)';
-    for (const id of ['sources', 'filters', 'options', 'start', 'close', 'cancel']) el(id).hidden = true;
-    for (const id of ['progress', 'stop', 'pause']) el(id).hidden = false;
-    el('stage').textContent = '正在导入';
-    el('pause').textContent = '暂停';
-    el('stop').disabled = el('pause').disabled = false;
-    tree.replaceChildren();
-    const failed: Row[] = [];
-    const active = new Map<Row, Job>(),
-      remaining = new Set(queue);
-    let done = 0,
-      videos = 0,
-      dispatcher: ReturnType<typeof schedule>,
-      wake: (() => void) | null = null;
-    el('limits').hidden = false;
-    totalInput.onblur = videoInput.onblur = () => {
-      maxActive = commitImportLimit(totalInput, maxActive);
-      const ceiling = Math.min(importLimits.videos, maxActive);
-      videoInput.max = String(ceiling);
-      videoInput.title = '1–' + ceiling + '，不超过总并发';
-      maxVideos = commitImportLimit(videoInput, Math.min(maxVideos, ceiling));
-      // Recheck capacity immediately, even if all active jobs are waiting on I/O.
-      wake?.();
-      wake = null;
-    };
-    const started = performance.now();
-    let pausedMs = 0;
-    let lastPaint = -Infinity;
-    function update(force = false) {
-      const now = performance.now();
-      if (!force && now - lastPaint < 100) return;
-      lastPaint = now;
-      if (host.signal.aborted) return;
-      let total = done;
-      for (const job of active.values()) total += job.ratio;
-      const value = total / queue.length;
-      el('bar').value = value;
-      el('percent').textContent = Math.floor(value * 100) + '%';
-      el('info').textContent =
-        '本轮 ' +
-        done +
-        ' / ' +
-        queue.length +
-        ' · 处理中 ' +
-        active.size +
-        ' · 累计成功 ' +
-        successes +
-        ' · 失败 ' +
-        failed.length;
-      const rate = done / Math.max(0.1, (now - started - pausedMs) / 1000);
-      const eta = done === queue.length ? 0 : done >= 3 ? Math.ceil((queue.length - done) / rate) : null;
-      el('throughput').textContent = '待派发 ' + (queue.length - done - active.size)
-        + ' 项 · 平均 ' + rate.toFixed(1) + ' 项/秒 · '
-        + (stopped ? '已停止派发' : paused ? '已暂停' : eta === null ? '估算剩余时间中'
-          : '预计剩余 ' + Math.floor(eta / 60) + ' 分 ' + eta % 60 + ' 秒');
-      host.progress(value);
-    }
-    async function importOne(row: Row, job: Job) {
-      try {
-        const file = uniqueFile(row);
-        // Keep the File with its native path separate from the editor display name.
-        prepareImportSource(file, el('storage').value, row.file, row.key);
-        let cancelled = false,
-          asset: MediaAsset | undefined;
-        const errors = await importMediaBatch({
-          files: [file],
-          targetFolderId: destination(row),
-          onImport: async (input, progress, lifecycle) => {
-            try {
-              asset = await host.upload(input, progress, {
-                ...lifecycle,
-                fromImportDialog: true,
-                autoTranscribe,
-                deferVideoFrames: el('onDemand').checked,
-              });
-              return asset;
-            } catch (e) {
-              cancelled = isMediaImportCancelled(e);
-              throw e;
-            }
-          },
-          onMoveAssets: (ids, parent) => {
-            // A canonical match must stay in its original folder.
-            if (!host.signal.aborted && !registered.has(ids[0])) host.move(ids, parent);
-          },
-          onProgress: (ratio) => {
-            if (!active.has(row) || !Number.isFinite(ratio)) return;
-            job.ratio = Math.max(job.ratio, Math.min(0.99, ratio));
-            update();
-          },
-        });
-        if (cancelled) throw Error('已取消该文件');
-        if (errors.length) throw errors[0];
-        if (!asset?.id) throw Error('未收到素材编号');
-        if (registered.has(asset.id)) merged++;
-        registered.add(asset.id);
-        remaining.delete(row);
-        successes++;
-      } catch (error) {
-        failed.push(row);
-        dialog.style.height = 'min(426px,93vh)';
-        make(tree, 'div', row.label + ' · ' + (error instanceof Error ? error.message : '导入失败'));
-      } finally {
-        if (row.prepared) importSources.delete(row.prepared);
-        active.delete(row);
-        dispatcher.release(row);
-        // Only one dispatcher waits, regardless of how long other jobs run.
-        wake?.();
-        wake = null;
-        if (row.kind === 'video') videos--;
-        done++;
-        update();
-      }
-    }
-    update(true);
-    const refresh = window.setInterval(() => { if (!paused && !host.signal.aborted) update(); }, 500);
-    try {
-      dispatcher = schedule(queue, reserveName);
-      for (let index = 0; index < queue.length && !stopped; ) {
-        if (paused) {
-          await Promise.all([...active.values()].map((job) => job.task));
-          if (!paused || stopped) continue;
-          el('stage').textContent = '已暂停';
-          const pauseStart = performance.now();
-          update(true);
-          await new Promise<void>((resolve) => {
-            resume = resolve;
-          });
-          pausedMs += performance.now() - pauseStart;
-          resume = null;
-          update(true);
-          continue;
-        }
-        const row = active.size < maxActive && dispatcher.take(videos < maxVideos);
-        if (!row) {
-          await new Promise<void>((resolve) => {
-            wake = resolve;
-          });
-          continue;
-        }
-        el('status').textContent =
-          '第 ' +
-          (Math.floor(index / batchSize) + 1) +
-          ' / ' +
-          Math.ceil(queue.length / batchSize) +
-          ' 批 · ' +
-          row.label;
-        const job: Job = { ratio: 0 };
-        active.set(row, job);
-        if (row.kind === 'video') videos++;
-        job.task = importOne(row, job);
-        update();
-        if (++index % batchSize === 0) await yieldUI();
-      }
-      await Promise.all([...active.values()].map((job) => job.task));
-    } finally {
-      window.clearInterval(refresh);
-      update(true);
-      totalInput.onblur = videoInput.onblur = null;
-      el('limits').hidden = true;
-      running = false;
-      if (!host.signal.aborted) {
-        host.busy(false);
-        host.progress(null);
-      }
-      for (const id of ['pause', 'stop']) el(id).hidden = true;
-      el('close').hidden = false;
-      el('cancel').hidden = false;
-      el('cancel').textContent = '关闭';
-    }
-    el('status').textContent =
-      done < queue.length
-        ? '已停止，剩余 ' + (queue.length - done) + ' 项未开始'
-        : failed.length
-          ? '本轮已结束，可重试失败项'
-          : '导入完成';
-    el('stage').textContent =
-      done < queue.length
-        ? '已停止'
-        : failed.length
-          ? '部分文件导入失败'
-          : '成功处理 ' + successes + ' 项 · 新增 ' + (successes - merged) + ' 项 · 合并 ' + merged + ' 项';
-    const pending = [...remaining];
-    if (pending.length) {
-      el('start').hidden = false;
-      el('start').textContent = done < queue.length ? '继续导入未完成项' : '重试失败项';
-      el('start').onclick = () => run(pending);
-    }
-  }
-  el('pause').onclick = () => {
-    paused = !paused;
-    el('stage').textContent = paused ? '当前任务完成后暂停' : '正在导入';
-    el('pause').textContent = paused ? '继续' : '暂停';
-    if (!paused) resume?.();
-  };
-  el('stop').onclick = () => {
-    stopped = true;
-    el('pause').disabled = true;
-    el('stop').disabled = true;
-    el('status').textContent = '正在等待已开始的任务完成…';
-    resume?.();
-  };
-  el('start').onclick = () => run(matched.filter((r) => r.selected));
+  const batch = createImportRun({
+    host, dialog, el, watch, kinds, resolveFolder, copyMode, blocked: () => scanning || blocked(),
+  });
+  el('start').onclick = () => batch.run(matched.filter((r) => r.selected));
   el('filters').oninput = render;
   el('dedup').onchange = render;
   el('all').onchange = () => select(matched, el('all').checked);
@@ -525,6 +286,7 @@ export async function openImportDialog(host: ImportHost) {
     emptyScan = false;
     clearTree();
     roots.clear();
+    watch.clear();
     render();
   };
   let compatibilityPicker = false;
@@ -555,7 +317,13 @@ export async function openImportDialog(host: ImportHost) {
     el(input).oncancel = cancelPicker;
     el(input).onchange = () => {
       const files = el(input).files;
-      if (!files?.length) return cancelPicker();
+      if (!files?.length) {
+        if (input === 'dirs') {
+          emptyScan = !rows.length;
+          watch.addUnidentifiedRoot();
+        }
+        return cancelPicker();
+      }
       if (input === 'dirs') {
         // Keep the FileList alive until even a queued scan has consumed it.
         return scan(files).finally(() => { el(input).value = ''; });
@@ -595,23 +363,19 @@ export async function openImportDialog(host: ImportHost) {
   };
   dialog.onkeydown = (e) => e.stopPropagation();
   dialog.oncancel = (e) => {
-    if (running) e.preventDefault();
+    if (batch.running) e.preventDefault();
   };
   // This modal lives outside React. Invalidate its scanner and pending work
   // immediately when the owning media panel goes away, including paused queues.
   function detach() {
+    watch.cancel();
     finishPicker();
     dialog.onclose = null;
     host.signal.removeEventListener('abort', detach);
-    stopped = true;
-    resume?.();
+    batch.dispose();
     close();
     dialog.close();
     dialog.remove();
-    if (running) {
-      host.busy(false);
-      host.progress(null);
-    }
   }
   host.signal.addEventListener('abort', detach);
   dialog.onclose = detach;

@@ -1,8 +1,9 @@
+import { WatchInventory } from './directory-watch-inventory.ts';
 import { randomUUID } from 'node:crypto';
 import type { Dirent } from 'node:fs';
-import { opendir, readdir, realpath } from 'node:fs/promises';
-import { basename } from 'node:path';
-import type { DirectoryImportDisposition, DirectoryImportedFile, DirectoryImportEvent, DirectoryWatchStartResult, DirectoryWatchProgressEvent } from '../shared/directory-import.ts';
+import { lstat, opendir, readdir, realpath } from 'node:fs/promises';
+import { basename, relative, sep } from 'node:path';
+import type { DirectoryWatchPolicy, DirectoryImportDisposition, DirectoryImportedFile, DirectoryImportEvent, DirectoryWatchStartResult, DirectoryWatchProgressEvent } from '../shared/directory-import.ts';
 import {
   canonicalCurrentUploadDirectory,
   DirectoryDestinationChangedError,
@@ -11,7 +12,6 @@ import {
   removeDirectoryImportFiles,
   type DirectoryCandidateRequest,
   type DirectoryCandidateResult,
-  type DirectoryFileFingerprint,
   type PreparedDirectoryImport,
 } from './directory-watch-import.ts';
 import { createDirectoryWatchHandle, type DirectoryEntry, type DirectoryWatchHandle } from './directory-watch-handle.ts';
@@ -24,6 +24,7 @@ export { scanImportDirectory } from './directory-scan.ts';
 type WatchPhase = 'created' | 'starting' | 'inactive' | 'active' | 'stopping' | 'stopped';
 
 export interface DirectoryWatchDependencies {
+  readonly readIdentity?: (path: string) => Promise<string>;
   readonly readdir: (path: string) => Promise<readonly DirectoryEntry[]>;
   readonly iterateEntries?: (path: string) => AsyncIterable<DirectoryEntry>;
   readonly watch: (path: string, listener: () => void) => DirectoryWatchHandle;
@@ -40,6 +41,7 @@ export interface DirectoryWatchSessionOptions {
   readonly projectId: string;
   readonly root: string;
   readonly pinnedUploadDirectory: string;
+  readonly policy?: DirectoryWatchPolicy;
   readonly existingContentHashes: readonly string[];
   readonly onImported: (event: DirectoryImportEvent) => boolean;
   readonly onFatalError?: (error: unknown) => void;
@@ -53,6 +55,10 @@ interface Publication {
 }
 
 const DEFAULT_DEPENDENCIES: DirectoryWatchDependencies = {
+  readIdentity: async path => {
+    const info = await lstat(path, { bigint: true });
+    return [info.dev, info.ino, info.birthtimeNs].join('/');
+  },
   readdir: (path) => readdir(path, { withFileTypes: true }) as Promise<Dirent[]>,
   iterateEntries: async function* (path) {
     const directory = await opendir(path);
@@ -78,8 +84,7 @@ export class DirectoryWatchSession {
 
   private readonly options: DirectoryWatchSessionOptions;
   private readonly dependencies: DirectoryWatchDependencies;
-  private readonly hashes: Set<string>;
-  private readonly known = new Map<string, DirectoryFileFingerprint>();
+  private readonly inventory: WatchInventory;
   private readonly publications = new Map<string, Publication>();
   private readonly initialFiles: DirectoryImportedFile[] = [];
   private phase: WatchPhase = 'created';
@@ -108,7 +113,7 @@ export class DirectoryWatchSession {
     this.watchId = options.watchId;
     this.projectId = options.projectId;
     this.directoryName = basename(options.root);
-    this.hashes = new Set(options.existingContentHashes);
+    this.inventory = new WatchInventory(options.root, options.existingContentHashes, options.policy);
   }
 
   async start(): Promise<DirectoryWatchStartResult> {
@@ -135,12 +140,14 @@ export class DirectoryWatchSession {
 
   async activate(): Promise<void> {
     if (this.phase === 'active') {
+      this.inventory.retryNow();
       await this.requestScan();
       this.assertReady();
       return;
     }
     if (this.phase !== 'inactive') throw new Error('directory watch is not ready for activation');
     this.phase = 'active';
+    if (!this.options.policy) this.inventory.retryNow();
     try {
       await this.requestScan();
       this.assertReady();
@@ -165,13 +172,27 @@ export class DirectoryWatchSession {
     if (disposition === 'accepted') {
       if (publication.state === 'rejected') throw new Error('directory import grant is unavailable');
       if (publication.state === 'uncommitted') throw new Error('directory import publication is not reserved');
-      if (publication.state === 'reserved') this.publications.set(importId, { ...publication, state: 'committed' });
+      if (publication.state === 'reserved') {
+        this.publications.set(importId, { ...publication, state: 'committed' });
+        this.settlePublication(importId, true);
+      }
       return;
     }
     if (publication.state === 'rejected') return;
     if (publication.state === 'committed') throw new Error('directory import publication is already committed');
     await this.dependencies.removeFiles(publication.paths);
-    if (this.publications.get(importId) === publication) this.publications.set(importId, { ...publication, state: 'rejected' });
+    if (this.publications.get(importId) === publication) {
+      this.publications.set(importId, { ...publication, state: 'rejected' });
+      this.settlePublication(importId, disposition === 'duplicate');
+    }
+  }
+
+  private settlePublication(id: string, accepted: boolean) {
+    const previous = this.inventory.status.failedFiles;
+    this.inventory.settle(id, accepted);
+    if (this.cancelled()) return;
+    if (previous !== this.inventory.status.failedFiles) this.reportProgress(this.inventory.status);
+    if (this.phase === 'active' && !this.runner) this.inventory.schedule(() => this.markDirty());
   }
 
   async stop(): Promise<void> {
@@ -254,6 +275,7 @@ export class DirectoryWatchSession {
       if (this.dirty && this.phase === 'active') {
         void this.ensureRunner().catch((error) => this.handleBackgroundFailure(error));
       } else if (this.phase === 'active') {
+        this.inventory.schedule(() => this.markDirty());
         this.watcher?.poll?.();
       }
     }
@@ -276,7 +298,7 @@ export class DirectoryWatchSession {
     try {
       this.reportProgress({ phase: 'scanning', scannedEntries: 0, mediaFiles: 0, completedFiles: 0, totalFiles: 0, failedFiles: 0 });
       await this.validateEnvironment(generation, signal);
-      const candidates = await scanImportDirectory(
+      const scanned = await scanImportDirectory(
         this.options.root,
         this.dependencies,
         cancelled,
@@ -284,17 +306,16 @@ export class DirectoryWatchSession {
         (progress) => this.reportProgress(progress),
         true,
       );
+      const policy = this.options.policy;
+      if (policy && this.dependencies.readIdentity) {
+        await this.inventory.observe(scanned, this.dependencies.readIdentity, signal);
+      }
+      this.assertCurrent(generation, signal);
+      const { candidates, hashes: nextHashes } = this.inventory.plan(scanned, this.phase === 'starting');
       this.reportProgress({ phase: 'importing', totalFiles: candidates.length });
       if (candidates.length) {
         await this.dependencies.settleWrites();
         this.assertCurrent(generation, signal);
-      }
-
-      const nextKnown = new Map(this.known);
-      const nextHashes = new Set(this.hashes);
-      const currentPaths = new Set(candidates.map((candidate) => candidate.path));
-      for (const knownPath of nextKnown.keys()) {
-        if (!currentPaths.has(knownPath)) nextKnown.delete(knownPath);
       }
 
       let retryImmediately = false;
@@ -307,7 +328,8 @@ export class DirectoryWatchSession {
             root: this.options.root,
             name: candidate.name,
             pinnedUploadDirectory: this.options.pinnedUploadDirectory,
-            knownFingerprint: nextKnown.get(candidate.path),
+            knownFingerprint: this.inventory.fingerprint(candidate.path),
+            copy: policy?.copy, maxBytes: policy?.maxBytes,
             knownHashes: nextHashes,
             cancelled,
             signal,
@@ -319,7 +341,8 @@ export class DirectoryWatchSession {
           }
           if (this.isPerFileError(error)) {
             this.reportFileError(error);
-            this.reportProgress({ failedFiles: this.progress.failedFiles + 1, completedFiles: this.progress.completedFiles + 1 });
+            this.inventory.fail(candidate.path, '无法读取文件，请检查权限和来源');
+            this.reportProgress({ ...this.inventory.status, completedFiles: this.progress.completedFiles + 1 });
             continue;
           }
           throw error;
@@ -330,21 +353,18 @@ export class DirectoryWatchSession {
         this.assertCurrent(generation, signal);
         this.reportProgress({ completedFiles: this.progress.completedFiles + 1 });
         if (result.status === 'retry') {
-          retryImmediately ||= result.retryImmediately;
+          if (result.retryImmediately && !policy) retryImmediately = true;
+          else this.inventory.fail(candidate.path, result.retryImmediately
+            ? '文件仍在写入' : '读取或处理失败，请检查文件、权限和剩余空间');
         } else if (result.status === 'unsupported' || result.status === 'duplicate') {
-          nextKnown.set(candidate.path, result.fingerprint);
+          this.inventory.remember(candidate.path, result.fingerprint,
+            result.status === 'duplicate' ? result.contentHash : undefined);
         } else if (result.status === 'imported') {
-          nextKnown.set(candidate.path, result.prepared.fingerprint);
           if (result.prepared.file.contentHash) nextHashes.add(result.prepared.file.contentHash);
         }
       }
 
       this.assertCurrent(generation, signal);
-      this.known.clear();
-      for (const [path, fingerprint] of nextKnown) this.known.set(path, fingerprint);
-      this.hashes.clear();
-      for (const hash of nextHashes) this.hashes.add(hash);
-
       while (staged.length) {
         const publication = staged.shift();
         if (!publication) break;
@@ -353,7 +373,7 @@ export class DirectoryWatchSession {
         );
       }
       this.assertCurrent(generation, signal);
-      this.reportProgress({ phase: 'ready' });
+      this.reportProgress({ phase: 'ready', ...this.inventory.status });
       return retryImmediately;
     } catch (error) {
       if (staged.length) {
@@ -381,10 +401,10 @@ export class DirectoryWatchSession {
       throw new DirectoryImportCancelledError();
     }
     const importId = this.dependencies.randomId();
-    const file: DirectoryImportedFile = { importId, ...prepared.file };
+    const folders = relative(this.options.root, candidate.path).split(sep).slice(0, -1);
+    const file: DirectoryImportedFile = { importId, ...prepared.file, ...(this.options.policy ? { folders } : {}) };
     this.publications.set(importId, { paths: prepared.createdPaths, state: 'uncommitted' });
-    if (file.contentHash) this.hashes.add(file.contentHash);
-    this.known.set(candidate.path, prepared.fingerprint);
+    this.inventory.reserve(importId, { path: candidate.path, hash: file.contentHash, fingerprint: prepared.fingerprint });
     if (this.phase === 'starting') {
       this.initialFiles.push(file);
       return;
@@ -431,6 +451,7 @@ export class DirectoryWatchSession {
   private beginStop(error?: unknown): void {
     if (this.cancelled()) return;
     this.phase = 'stopping';
+    this.inventory.clearTimer();
     this.generation += 1;
     this.dirty = false;
     this.activeAbortController?.abort(new DirectoryImportCancelledError());

@@ -23,6 +23,11 @@ export function sourceKey(name: string, bytes?: number, time?: number, path?: st
   return JSON.stringify(['file', normalizeMediaName(name), bytes, time]);
 }
 
+export function assetSourceKey(asset: MediaAsset) {
+  return asset.copySourceKey ?? sourceKey(asset.sourceFilename || asset.name, asset.sourceSize,
+    asset.sourceModifiedAt, asset.originalFilePath);
+}
+
 export function createNameAllocator(assets: readonly Pick<MediaAsset, 'name'>[]) {
   const usedNames = new Set(assets.map((a) => normalizeMediaName(a.name)));
   const nextSuffix = new Map<string, number>();

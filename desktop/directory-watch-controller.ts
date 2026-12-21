@@ -3,7 +3,9 @@ import {
   type DirectoryImportDisposition,
   type DirectoryImportEvent,
   type DirectoryWatchStartResult,
+  type DirectoryWatchPolicy,
 } from '../shared/directory-import.ts';
+import { basename } from 'node:path';
 import { publicDirectoryWatchError } from './directory-watch-errors.ts';
 import { isPathInside } from '../server/directory-watch-import.ts';
 import type { DirectoryWatchSessionOptions } from '../server/directory-watch.ts';
@@ -25,7 +27,7 @@ export interface DirectoryWatchSessionContract {
 }
 
 export interface DirectoryWatchControllerDependencies {
-  readonly selectDirectory: (sender: DirectoryWatchSender) => Promise<string | null>;
+  readonly selectDirectory: (sender: DirectoryWatchSender, expected?: string) => Promise<string | null>;
   readonly realpath: (path: string) => Promise<string>;
   readonly canonicalUploadDirectory: () => Promise<string>;
   readonly randomId: () => string;
@@ -37,11 +39,13 @@ interface OwnedWatch {
   readonly owner: DirectoryWatchSender;
   readonly projectId: string;
   readonly generation: number;
+  readonly incremental: boolean;
   readonly session: DirectoryWatchSessionContract;
 }
 
 export class DirectoryWatchController {
   private readonly dependencies: DirectoryWatchControllerDependencies;
+  private readonly starting = new Map<string, { generation: number; requestId?: string; incremental: boolean }>();
   private readonly watches = new Map<string, OwnedWatch>();
   private readonly retiredWatches = new Map<string, OwnedWatch>();
   private readonly watchesByOwner = new Map<number, Set<string>>();
@@ -60,14 +64,37 @@ export class DirectoryWatchController {
     owner: DirectoryWatchSender,
     projectId: string,
     existingContentHashes: readonly string[],
+    policy?: DirectoryWatchPolicy,
+    expected?: string,
   ): Promise<DirectoryWatchStartResult | null> {
     this.assertOwnerAvailable(owner);
+    const key = JSON.stringify([owner.id, projectId]);
+    const pending = this.starting.get(key);
+    const active = [...this.watches.values()].find(w => w.owner === owner && w.projectId === projectId);
+    if ((pending && (policy || pending.incremental)) || (active && (policy || active.incremental))) {
+      throw new Error('directory watch is already active or starting');
+    }
     const generation = this.invalidateProject(owner, projectId);
+    this.starting.set(key, { generation, requestId: policy?.requestId, incremental: !!policy });
+    try {
+      return await this.open(owner, projectId, generation, existingContentHashes, policy, expected);
+    } finally {
+      if (this.starting.get(key)?.generation === generation) this.starting.delete(key);
+    }
+  }
+
+  private async open(
+    owner: DirectoryWatchSender, projectId: string, generation: number,
+    existingContentHashes: readonly string[], policy?: DirectoryWatchPolicy, expected?: string,
+  ): Promise<DirectoryWatchStartResult | null> {
     await this.stopProjectWatches(owner, projectId);
     if (!this.isCurrent(owner, projectId, generation)) return null;
 
-    const selected = await this.dependencies.selectDirectory(owner);
+    const selected = await this.dependencies.selectDirectory(owner, expected);
     if (!selected || !this.isCurrent(owner, projectId, generation)) return null;
+    if (!expected && policy?.sourceName && basename(selected) !== policy.sourceName) {
+      throw new Error('directory watch selection mismatch');
+    }
     this.assertOwnerAvailable(owner);
     const [root, uploadDirectory] = await Promise.all([
       this.dependencies.realpath(selected),
@@ -80,9 +107,9 @@ export class DirectoryWatchController {
     }
     const watchId = this.dependencies.randomId();
     const session = this.createOwnedSession(
-      owner, watchId, projectId, root, uploadDirectory, existingContentHashes,
+      owner, watchId, projectId, root, uploadDirectory, existingContentHashes, policy,
     );
-    this.register(owner, projectId, generation, session);
+    this.register(owner, projectId, generation, session, !!policy);
     try {
       const result = await session.start();
       if (!this.isCurrent(owner, projectId, generation)
@@ -100,8 +127,12 @@ export class DirectoryWatchController {
     }
   }
 
-  async cancelStart(owner: DirectoryWatchSender, projectId: string): Promise<void> {
+  async cancelStart(owner: DirectoryWatchSender, projectId: string, requestId?: string): Promise<void> {
     this.assertOwnerAvailable(owner);
+    const key = JSON.stringify([owner.id, projectId]);
+    const pending = this.starting.get(key);
+    if (!pending || pending.requestId !== requestId) return;
+    this.starting.delete(key);
     this.invalidateProject(owner, projectId);
     await this.stopProjectWatches(owner, projectId);
   }
@@ -135,6 +166,7 @@ export class DirectoryWatchController {
   stopAll(): Promise<void> {
     if (this.stopAllPromise) return this.stopAllPromise;
     this.stopped = true;
+    this.starting.clear();
     this.generationsByOwner.clear();
     const sessions = new Map([...this.retiredWatches, ...this.watches]);
     this.stopAllPromise = (async () => {
@@ -198,12 +230,14 @@ export class DirectoryWatchController {
     root: string,
     uploadDirectory: string,
     existingContentHashes: readonly string[],
+    policy?: DirectoryWatchPolicy,
   ): DirectoryWatchSessionContract {
     return this.dependencies.createSession({
       watchId,
       projectId,
       root,
       pinnedUploadDirectory: uploadDirectory,
+      policy,
       existingContentHashes,
       onImported: (event) => this.publish(owner, event),
       onProgress: (progress) => {
@@ -235,11 +269,12 @@ export class DirectoryWatchController {
     projectId: string,
     generation: number,
     session: DirectoryWatchSessionContract,
+    incremental: boolean,
   ): void {
     if (!this.isCurrent(owner, projectId, generation)) {
       throw new Error('directory watch generation is unavailable');
     }
-    this.watches.set(session.watchId, { owner, projectId, generation, session });
+    this.watches.set(session.watchId, { owner, projectId, generation, session, incremental });
     const owned = this.watchesByOwner.get(owner.id) ?? new Set<string>();
     owned.add(session.watchId);
     this.watchesByOwner.set(owner.id, owned);

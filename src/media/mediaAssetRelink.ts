@@ -19,7 +19,7 @@ export function mergeImportedAsset(commands: EditorCommands, duplicateId: string
 export type UploadedMediaRelinkSource = Pick<
   MediaAsset,
   'src' | 'name' | 'kind' | 'sourceRevision' | 'sourceContentHash'
-  | 'sourceSize' | 'sourceModifiedAt'
+  | 'sourceSize' | 'sourceModifiedAt' | 'copySourceKey'
 >;
 
 /**
@@ -51,6 +51,7 @@ export function uploadedMediaRelinkPatch(
 ): MediaAssetRelinkPatch {
   return {
     importPending: true,
+    ...(source.copySourceKey ? { copySourceKey: source.copySourceKey } : {}),
     src: source.src,
     name: source.name,
     kind: source.kind,

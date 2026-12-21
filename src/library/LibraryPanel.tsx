@@ -137,6 +137,7 @@ export function LibraryPanel({ semanticScopeId, templates, onAddTemplate, onAddA
     projectId: semanticScopeId,
     fps,
     assets,
+    folders: mediaFolders,
     ingest: onIngestDirectoryAsset,
     onError: setDirectoryImportError,
     t,

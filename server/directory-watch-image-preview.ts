@@ -32,14 +32,14 @@ function loadSharp(): SharpFactory {
   return createRequire(import.meta.url)('sharp') as SharpFactory;
 }
 
-export async function downscaleDirectoryImage(storedPath: string, signal: AbortSignal): Promise<string | null> {
+export async function downscaleDirectoryImage(storedPath: string, signal: AbortSignal, previewBase = storedPath): Promise<string | null> {
   if (signal.aborted) throw new DirectoryImportCancelledError();
   const sharp = loadSharp();
   const metadata = await sharp(storedPath, { failOn: 'none' }).metadata();
   const longSide = Math.max(metadata.width ?? 0, metadata.height ?? 0);
   if (!longSide || longSide <= IMPORT_IMAGE_MAX_LONG_SIDE) return null;
   const hasAlpha = metadata.hasAlpha === true;
-  const outputPath = join(dirname(storedPath), imagePreviewName(basename(storedPath), hasAlpha));
+  const outputPath = join(dirname(previewBase), imagePreviewName(basename(previewBase), hasAlpha));
   const pipeline = sharp(storedPath, { failOn: 'none' })
     .rotate()
     .resize({

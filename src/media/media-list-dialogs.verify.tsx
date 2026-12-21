@@ -33,6 +33,15 @@ function handler(name: string, bindings: Record<string, unknown> = {}, code = pa
   return new Function(...Object.keys(bindings), `return ${js}`)(...Object.values(bindings));
 }
 
+const menus = await readFile(new URL('./MediaPoolMenus.tsx', import.meta.url), 'utf8');
+const opened: string[] = [];
+const openImport = (id: string) => opened.push(id);
+handler('onUpload', { openImport, currentFolderId: 'current' })();
+handler('onUpload', { close() {}, context: { importHere: () => openImport('current') } }, menus)();
+handler('onImport', { folder: { id: 'target' }, context: { close() {}, importHere: openImport } }, menus)();
+assert.deepEqual(opened, ['current', 'current', 'target'], 'all pool entries open the dialog at the correct destination');
+assert.doesNotMatch(panel, /onPickFolder=.*pickDirectory|onWatchFolder=/);
+
 let poolFocus = 0;
 const pointerCapture = handler('onPointerDownCapture');
 for (const part of ['title', 'detail', 'list blank space', 'scrollbar', 'backdrop']) {

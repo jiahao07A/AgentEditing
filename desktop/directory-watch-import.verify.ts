@@ -114,7 +114,7 @@ assert.equal(duplicateResult.status, 'duplicate');
 assert.deepEqual(
   asPosixPaths(duplicate.removed),
   new Set([
-    '/uploads/id.mov', '/uploads/id.mp4', '/uploads/id.alpha.webm',
+    '/uploads/id.mov', '/uploads/id.mp4', '/uploads/id.normalized.mp4', '/uploads/id.alpha.webm',
     '/uploads/.references/id.mov.json',
   ]),
   'duplicate hashes must delete every original/proxy/normalization candidate',
@@ -130,7 +130,7 @@ assert.deepEqual(
 assert.deepEqual(
   asPosixPaths(probeFailure.removed),
   new Set([
-    '/uploads/id.mov', '/uploads/id.mp4', '/uploads/id.alpha.webm',
+    '/uploads/id.mov', '/uploads/id.mp4', '/uploads/id.normalized.mp4', '/uploads/id.alpha.webm',
     '/uploads/.references/id.mov.json',
   ]),
   'probe failure must remove all newly created output candidates',
@@ -150,7 +150,7 @@ await assert.rejects(
 assert.deepEqual(
   asPosixPaths(cancelledCopy.removed),
   new Set([
-    '/uploads/id.mov', '/uploads/id.mp4', '/uploads/id.alpha.webm',
+    '/uploads/id.mov', '/uploads/id.mp4', '/uploads/id.normalized.mp4', '/uploads/id.alpha.webm',
     '/uploads/.references/id.mov.json',
   ]),
   'cancellation winning after copy must clean the unpublished copy',
@@ -176,7 +176,7 @@ await assert.rejects(normalizePending, DirectoryImportCancelledError);
 assert.deepEqual(
   asPosixPaths(cancelledNormalize.removed),
   new Set([
-    '/uploads/id.mov', '/uploads/id.mp4', '/uploads/id.alpha.webm',
+    '/uploads/id.mov', '/uploads/id.mp4', '/uploads/id.normalized.mp4', '/uploads/id.alpha.webm',
     '/uploads/.references/id.mov.json',
   ]),
   'stop must abort backend normalization and remove every owned output before settling',
@@ -194,9 +194,9 @@ await assert.rejects(
 assert.deepEqual(
   asPosixPaths(destinationChanged.removed),
   new Set([
-    '/uploads/id.mov', '/uploads/id.mp4', '/uploads/id.alpha.webm',
+    '/uploads/id.mov', '/uploads/id.mp4', '/uploads/id.normalized.mp4', '/uploads/id.alpha.webm',
     '/uploads/.references/id.mov.json',
-    '/changed/id.mov', '/changed/id.mp4', '/changed/id.alpha.webm',
+    '/changed/id.mov', '/changed/id.mp4', '/changed/id.normalized.mp4', '/changed/id.alpha.webm',
     '/changed/.references/id.mov.json',
   ]),
   'MEDIA_DIR changes during copy must clean both pinned and newly selected destinations',
@@ -215,7 +215,7 @@ if (transparentResult.status === 'imported') {
   assert.deepEqual(
     asPosixPaths(transparentResult.prepared.createdPaths),
     new Set([
-      '/uploads/id.mov', '/uploads/id.mp4', '/uploads/id.alpha.webm',
+      '/uploads/id.mov', '/uploads/id.mp4', '/uploads/id.normalized.mp4', '/uploads/id.alpha.webm',
       '/uploads/.references/id.mov.json',
     ]),
     'the opaque grant must retain every possible renderer output for later ack cleanup',

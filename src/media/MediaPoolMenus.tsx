@@ -1,4 +1,4 @@
-import type { Dispatch, RefObject, SetStateAction } from 'react';
+import type { Dispatch, SetStateAction } from 'react';
 import type { MediaAsset, MediaFolder } from '../editor/types';
 import type { AssetMenuPosition } from './useAssetMenu';
 import type { MediaSortKey, MediaTypeFilter } from './mediaPoolFilter';
@@ -13,6 +13,7 @@ interface FolderMenuContext {
   folder?: MediaFolder;
   position: AssetMenuPosition | null;
   canDelete: boolean;
+  importHere: (id: string) => void;
   close: () => void;
   open: (id: string) => void;
   rememberFocus: () => void;
@@ -64,7 +65,7 @@ interface BlankMenuContext {
   setSelected: Dispatch<SetStateAction<Set<string>>>;
   openSemanticSearch: () => void;
   openMobileUpload: () => void;
-  inputRef: RefObject<HTMLInputElement | null>;
+  importHere: () => void;
   createFolder: () => void;
   setView: Dispatch<SetStateAction<'grid' | 'list'>>;
   setSort: (sort: MediaSortKey) => void;
@@ -84,6 +85,7 @@ function MediaFolderMenu({ folder: context }: Pick<MediaPoolMenusProps, 'folder'
     position={context.position}
     canDelete={context.canDelete}
     onClose={context.close}
+    onImport={() => { context.close(); if (folder) context.importHere(folder.id); }}
     onOpen={() => { if (folder) context.open(folder.id); context.close(); }}
     onRename={() => { if (folder) { context.rememberFocus(); context.rename(folder); } context.close(); }}
     onDelete={() => { if (folder) context.requestDelete(folder); context.close(); }}
@@ -137,7 +139,7 @@ function MediaBlankMenu({ blank: context }: Pick<MediaPoolMenusProps, 'blank'>) 
     onSelectAll={() => { context.setSelected((selected) => toggleVisibleAssetSelection(selected, context.visibleIds)); close(); }}
     onSemanticSearch={() => { context.openSemanticSearch(); close(); }}
     onMobileUpload={() => { context.openMobileUpload(); close(); }}
-    onUpload={() => { context.inputRef.current?.click(); close(); }}
+    onUpload={() => { close(); context.importHere(); }}
     onCreateFolder={() => { context.createFolder(); close(); }}
     onViewToggle={() => { context.setView(toggleMediaView); close(); }}
     onSort={(value) => { context.setSort(value); close(); }}

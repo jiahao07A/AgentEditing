@@ -121,7 +121,12 @@ await assert.rejects(
 
 
 selected = '/media/sibling';
-const startA = await controller.start(ownerA, 'project-a', []);
+const guardedPolicy = { baseline: [], label: 'Inbox', kinds: ['video'] as const, query: '', copy: false, maxBytes: 0 };
+const firstStart = controller.start(ownerA, 'project-a', [], guardedPolicy);
+await assert.rejects(controller.start(ownerA, 'project-a', [], guardedPolicy), /already/);
+const startA = await firstStart;
+await assert.rejects(controller.start(ownerA, 'project-a', [], guardedPolicy), /already/);
+assert.equal(sessions[0].stops, 0);
 assert.equal(startA?.watchId, 'watch-1');
 assert.equal(JSON.stringify(startA).includes('/media/sibling'), false, 'the selected path must remain private');
 selected = '/selected-b';

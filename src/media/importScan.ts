@@ -13,11 +13,12 @@ export function hasImportableDrop(transfer: DataTransfer): boolean {
 
 export function createFolderResolver(create: (name: string, parent?: string) => string, root?: string) {
   const folders = new Map<string, string>();
-  return (path: readonly string[]) => {
+  return (path: readonly string[], exists?: (id: string) => boolean) => {
     let parent = root;
     for (const name of path) {
       const key = JSON.stringify([parent ?? null, name]);
-      const id = folders.get(key) ?? create(name, parent);
+      const cached = folders.get(key);
+      const id = cached && (!exists || exists(cached)) ? cached : create(name, parent);
       folders.set(key, id);
       parent = id;
     }
@@ -29,7 +30,8 @@ interface ScanHost {
   concurrency(): number;
   onSkip(): void;
   enabled(): boolean;
-  distinctRoot(name: string): string;
+  distinctRoot(name: string, directory?: File): string;
+  anchor?(file: File, path: string[]): void;
   add(file: File, path: string[]): void;
   problems: string[];
   status(count: number): void;
@@ -38,10 +40,11 @@ interface ScanHost {
 
 // Capture drops immediately, then scan one batch at a time. Closing the
 // dialog invalidates outstanding file-system reads as well as queued work.
-export function createDirectoryScanner({ concurrency, onSkip, enabled, distinctRoot, add, problems, status, onScanning }: ScanHost) {
+export function createDirectoryScanner({ concurrency, onSkip, enabled, distinctRoot, anchor, add, problems, status, onScanning }: ScanHost) {
   let scanning = false;
   let closed = false;
   type Entry = FileSystemEntry | FileSystemDirectoryHandle | FileSystemFileHandle;
+  const directories = new WeakMap<Entry, File>();
   const batches: { files: ArrayLike<File>; entries: Entry[] }[] = [];
   async function scan(files: ArrayLike<File>, entries: Entry[] = []) {
     if (closed || !enabled()) return;
@@ -110,7 +113,7 @@ export function createDirectoryScanner({ concurrency, onSkip, enabled, distinctR
           });
           return;
         }
-        const childPath = [...path, path.length ? entry.name : distinctRoot(entry.name)];
+        const childPath = [...path, path.length ? entry.name : distinctRoot(entry.name, directories.get(entry))];
         if ('kind' in entry) {
           for await (const [, child] of (entry as FileSystemDirectoryHandle).entries()) {
             if (closed) return;
@@ -143,7 +146,6 @@ export function createDirectoryScanner({ concurrency, onSkip, enabled, distinctR
           if (pause) await pause;
           if (closed) return;
           const file = batch.files[i];
-          if (skip(file.name)) continue;
           const relative = file.webkitRelativePath || '';
           const parent = relative.slice(0, relative.lastIndexOf('/') + 1);
           if (parent !== previous) {
@@ -154,6 +156,8 @@ export function createDirectoryScanner({ concurrency, onSkip, enabled, distinctR
               path[0] = picked.get(path[0])!;
             }
           }
+          if (path.length) anchor?.(file, path);
+          if (skip(file.name)) continue;
           try { add(file, path); } catch { problems.push(relative || file.name); }
         }
         for (const entry of batch.entries) {
@@ -180,6 +184,12 @@ export function createDirectoryScanner({ concurrency, onSkip, enabled, distinctR
         entry = item.webkitGetAsEntry?.();
       } catch {}
       if (entry) {
+        if (entry.isDirectory) {
+          try {
+            const directory = item.getAsFile?.() ?? (fallback.length === items.length ? fallback[index] : undefined);
+            if (directory) directories.set(entry, directory);
+          } catch { /* Some browsers expose only the directory entry. */ }
+        }
         entries.push(entry);
         continue;
       }

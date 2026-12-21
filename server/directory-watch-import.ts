@@ -1,3 +1,4 @@
+import { kindOfDescriptor } from '../shared/media-kind.ts';
 import { mkdir, realpath, stat, unlink } from 'node:fs/promises';
 import { basename, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import type { Stats } from 'node:fs';
@@ -14,21 +15,12 @@ export { IMPORT_IMAGE_MAX_LONG_SIDE, downscaleDirectoryImage, imagePreviewName }
 import { normalizationAbortError, throwIfNormalizationAborted } from './media-normalization.ts';
 import {
   createTransparentMovProxy,
-  importLocalMedia,
+  importLocalMedia, copyLocalMedia,
   type LocalMediaImport,
 } from './local-media-import.ts';
 
-const KIND_BY_EXTENSION: Record<string, DirectoryImportMediaKind> = {
-  '.mp4': 'video', '.m4v': 'video', '.mov': 'video', '.webm': 'video',
-  '.jpg': 'image', '.jpeg': 'image', '.png': 'image', '.webp': 'image',
-  '.avif': 'image', '.heic': 'image', '.heif': 'image',
-  '.mp3': 'audio', '.wav': 'audio', '.m4a': 'audio', '.aac': 'audio',
-  '.ogg': 'audio', '.opus': 'audio', '.flac': 'audio',
-  '.gif': 'gif', '.svg': 'svg',
-};
-
 export function directoryMediaKind(name: string): DirectoryImportMediaKind | undefined {
-  return KIND_BY_EXTENSION[extname(name).toLowerCase()];
+  return kindOfDescriptor(name) ?? undefined;
 }
 
 export interface DirectoryFileFingerprint {
@@ -46,7 +38,7 @@ export interface PreparedDirectoryImport {
 export type DirectoryCandidateResult =
   | { readonly status: 'unchanged'; readonly fingerprint: DirectoryFileFingerprint }
   | { readonly status: 'unsupported'; readonly fingerprint: DirectoryFileFingerprint }
-  | { readonly status: 'duplicate'; readonly fingerprint: DirectoryFileFingerprint }
+  | { readonly status: 'duplicate'; readonly contentHash?: string; readonly fingerprint: DirectoryFileFingerprint }
   | { readonly status: 'retry'; readonly retryImmediately: boolean }
   | { readonly status: 'imported'; readonly prepared: PreparedDirectoryImport };
 
@@ -56,6 +48,7 @@ export interface DirectoryImportDependencies {
   readonly uploadDirectory: () => string;
   readonly canonicalUploadDirectory: () => Promise<string>;
   readonly importLocalMedia: typeof importLocalMedia;
+  readonly copyLocalMedia?: typeof copyLocalMedia;
   readonly createTransparentMovProxy: typeof createTransparentMovProxy;
   readonly resolveUpload: typeof resolveUploadFile;
   readonly normalizeVideo: (
@@ -73,7 +66,7 @@ export interface DirectoryImportDependencies {
    * Writes a downscaled preview next to an oversized still image and returns
    * its path, or null when the image is already small enough.
    */
-  readonly downscaleImage?: (storedPath: string, signal: AbortSignal) => Promise<string | null>;
+  readonly downscaleImage?: (storedPath: string, signal: AbortSignal, previewBase: string) => Promise<string | null>;
 }
 
 /**
@@ -89,6 +82,8 @@ export interface DirectoryCandidateRequest {
   readonly name: string;
   readonly pinnedUploadDirectory: string;
   readonly knownFingerprint?: DirectoryFileFingerprint;
+  readonly copy?: boolean;
+  readonly maxBytes?: number;
   readonly knownHashes: ReadonlySet<string>;
   readonly cancelled: () => boolean;
   readonly signal: AbortSignal;
@@ -122,7 +117,7 @@ const DEFAULT_DEPENDENCIES: DirectoryImportDependencies = {
   stat,
   uploadDirectory: uploadDir,
   canonicalUploadDirectory: canonicalCurrentUploadDirectory,
-  importLocalMedia: importDirectoryLocalMedia,
+  importLocalMedia: importDirectoryLocalMedia, copyLocalMedia,
   createTransparentMovProxy,
   resolveUpload: resolveUploadFile,
   normalizeVideo: normalizeDirectoryVideo,
@@ -194,6 +189,7 @@ function cleanupCandidates(
   const directories = new Set([pinnedDirectory, resolve(dependencies.uploadDirectory())]);
   const names = new Set([storedName]);
   if (kind === 'video') names.add(`${basename(storedName, extname(storedName))}.mp4`);
+  if (kind === 'video') names.add(basename(storedName, extname(storedName)) + '.normalized.mp4');
   if (kind === 'image') {
     names.add(imagePreviewName(storedName, false));
     names.add(imagePreviewName(storedName, true));
@@ -333,7 +329,7 @@ async function resolveDirectoryPublication(
       // A preview failure (an unsupported codec such as some HEIC files) falls
       // back to the original, exactly as before this preview existed.
       const previewPath = await checked(
-        dependencies.downscaleImage(storedPath, request.signal).catch((error: unknown) => {
+        dependencies.downscaleImage(storedPath, request.signal, join(request.pinnedUploadDirectory, imported.storedName)).catch((error: unknown) => {
           if (error instanceof DirectoryImportCancelledError) throw error;
           return null;
         }),
@@ -403,7 +399,7 @@ async function completeCopiedCandidate(
   const hash = normalizedHash ?? '';
   if (hash && request.knownHashes.has(hash)) {
     await removeDirectoryImportFiles(createdPaths, dependencies);
-    return { status: 'duplicate', fingerprint: stable.fingerprint };
+    return { status: 'duplicate', contentHash: hash, fingerprint: stable.fingerprint };
   }
   const publication = await resolveDirectoryPublication(request, dependencies, kind, imported);
   const finalPath = await checked(dependencies.realpath(request.sourcePath), request.cancelled);
@@ -440,7 +436,9 @@ async function finishImportedCandidate(
   kind: DirectoryImportMediaKind,
 ): Promise<DirectoryCandidateResult> {
   await assertPinnedDestination(request.pinnedUploadDirectory, dependencies, request.cancelled);
-  const imported = await dependencies.importLocalMedia(stable.path, request.name);
+  const transfer = request.copy ? dependencies.copyLocalMedia : dependencies.importLocalMedia;
+  if (!transfer) throw new Error('directory copy is unavailable');
+  const imported = await transfer(stable.path, request.name);
   const createdPaths = cleanupCandidates(
     request.pinnedUploadDirectory, imported.storedName, kind, dependencies,
   );
@@ -481,7 +479,7 @@ export async function importDirectoryCandidate(
     return { status: 'unchanged', fingerprint: stable.fingerprint };
   }
   const kind = directoryMediaKind(request.name);
-  if (!kind) return { status: 'unsupported', fingerprint: stable.fingerprint };
+  if (!kind || !stable.fingerprint.size || (request.maxBytes && stable.fingerprint.size > request.maxBytes)) return { status: 'unsupported', fingerprint: stable.fingerprint };
   try {
     return await finishImportedCandidate(request, dependencies, stable, kind);
   } catch (error) {

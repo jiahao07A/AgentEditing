@@ -18,6 +18,11 @@ export default {
   // MediaPoolPanel toolbar
   '搜索素材': 'Search media',
   '搜索': 'Search',
+  '导入素材': 'Import media',
+  '监听失败 {n} 项': '{n} watched files failed',
+  '重试监听失败项': 'Retry failed files',
+  '管理监听文件夹': 'Manage watched folder',
+  '停止监听后，已导入的素材会保留。': 'Stopping the watch keeps previously imported media.',
   '上传素材': 'Upload media',
   '添加纯色': 'Add solid color',
   '添加纯色片段': 'Add a solid-color clip',

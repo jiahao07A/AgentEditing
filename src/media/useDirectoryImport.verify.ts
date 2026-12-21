@@ -217,8 +217,10 @@ function deferred<T>() {
     }),
     activateImportDirectoryWatch: async () => undefined,
     acknowledgeImportDirectoryFile: async (_watchId, _importId, disposition) => {
-      assert.equal(disposition, 'reserved');
-      throw new Error('simulated reservation acknowledgement failure');
+      if (disposition === 'reserved') throw new Error('simulated reservation acknowledgement failure');
+      assert.equal(disposition, 'rejected');
+      uncommittedPublication = false;
+      abandonedPublicationCleaned = true;
     },
     stopImportDirectoryWatch: async () => {
       if (uncommittedPublication) {
@@ -241,6 +243,7 @@ function deferred<T>() {
   });
 
   await failedRuntime.start();
+  assert.equal(abandonedPublicationCleaned, true, 'failed reservation releases the provisional identity');
   assert.equal(assets.length, 0, 'a failed main-process reservation must not expose an asset');
   assert.equal(errors.length, 1);
   await failedRuntime.stop();
@@ -505,3 +508,125 @@ console.log('useDirectoryImport.verify: pending progress and cancellation passed
   await runtime.stop();
 }
 console.log('useDirectoryImport.verify: restart stopped status clears UI and allows a fresh watch');
+
+{
+  const assets: MediaAsset[] = [];
+  const rejected: string[] = [];
+  const errors: unknown[] = [];
+  const selection = { depth: 0, policy: {
+    label: 'Shots', baseline: [], kinds: ['video'] as const, query: '', copy: false, maxBytes: 0,
+  } };
+  let starts = 0, hasParent = true;
+  const runtime = new DirectoryImportRuntime({
+    api: {
+      async startImportDirectoryWatch(projectId, _hashes, picked) {
+        assert.equal(picked, selection);
+        starts++;
+        return { watchId: 'current', projectId, directoryName: 'Shots', files: [] };
+      },
+      activateImportDirectoryWatch: async () => {},
+      acknowledgeImportDirectoryFile: async (_, id, disposition) => {
+        if (disposition === 'rejected' || disposition === 'duplicate') rejected.push(id);
+      },
+      stopImportDirectoryWatch: async () => {},
+      subscribeImportDirectory: () => () => {},
+    },
+    getProjectId: () => 'project', getFps: () => 30, getAssets: () => assets,
+    hasFolder: () => hasParent, ingest: asset => { assets.push(asset); },
+    convert: async file => assetOf(file),
+    onWatchChange() {}, onBusyChange() {}, onError(reason) { errors.push(reason); },
+  });
+  const placement = {
+    parent: 'parent', summary: '视频', key: () => 'opaque',
+    target: (root: string, file: DirectoryImportedFile) => [root, ...file.folders ?? []].join('/'),
+  };
+  assert.equal((await runtime.start(selection, placement))?.summary, '视频');
+  assert.equal(await runtime.start(selection, placement), null);
+  assert.equal(starts, 1, 'an incremental start never replaces an active watch');
+  const send = async (id: string, hash: string) => {
+    runtime.handleEvent({ watchId: 'current', projectId: 'project',
+      file: { ...descriptor(id, hash), folders: ['nested'] } });
+    await runtime.settle();
+  };
+  await send('first', HASH_A);
+  assert.equal(assets[0].folderId, 'Shots/nested');
+  assert.equal(assets[0].copySourceKey, 'opaque');
+  await send('same', '');
+  await send('changed', HASH_B);
+  assert.equal(assets.length, 2, 'different content hashes must beat a stale metadata hint');
+  hasParent = false;
+  await send('missing', HASH_C);
+  assert.equal(assets.length, 2);
+  assert.deepEqual(rejected, ['same', 'missing']);
+  assert.equal(errors.length, 1);
+  await runtime.stop();
+}
+
+for (const hash of [HASH_A, '']) {
+  const file = descriptor('pending-manual', hash);
+  const assets: MediaAsset[] = [{ ...assetOf(file, 'manual'), importPending: true, copySourceKey: 'opaque' }];
+  const log: string[] = [];
+  const runtime = new DirectoryImportRuntime({
+    api: {
+      async startImportDirectoryWatch(projectId, hashes) {
+        assert.deepEqual(hashes, []);
+        return { projectId, watchId: 'pending', directoryName: 'Shots', files: [] };
+      },
+      activateImportDirectoryWatch: async () => {},
+      stopImportDirectoryWatch: async () => {},
+      acknowledgeImportDirectoryFile: async (_, _id, status) => { log.push(status); },
+      subscribeImportDirectory: () => () => {},
+    },
+    getAssets: () => assets, getProjectId: () => 'p', getFps: () => 30,
+    ingest: asset => assets.push(asset), convert: async value => assetOf(value),
+    onBusyChange() {}, onWatchChange() {}, onError(reason) { throw reason; },
+  });
+  await runtime.start(undefined, { summary: 'test', key: () => 'opaque', target: () => undefined });
+  runtime.handleEvent({ projectId: 'p', watchId: 'pending', file });
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.deepEqual(log, [], 'do not discard new files on a provisional match');
+  assets.pop();
+  await runtime.settle();
+  assert.deepEqual(log, ['reserved', 'accepted']);
+  await runtime.stop();
+}
+
+for (const phase of ['convert','reserved']) {
+  const assets: MediaAsset[] = [];
+  const ingested: string[] = [];
+  const first = descriptor('first', HASH_A);
+  const manual = { ...assetOf(first, 'manual'), importPending: true };
+  let reservations = 0;
+  const runtime = new DirectoryImportRuntime({
+    api: {
+      startImportDirectoryWatch: async projectId => ({ projectId, watchId: 'w', directoryName: 'test', files: [] }),
+      activateImportDirectoryWatch: async () => {},
+      stopImportDirectoryWatch: async () => {},
+      acknowledgeImportDirectoryFile: async (_, id, disposition) => {
+        if (id === first.importId && disposition === 'reserved') {
+          reservations++;
+          if (phase === 'reserved') assets.push(manual);
+        }
+      },
+      subscribeImportDirectory: () => () => {},
+    },
+    getProjectId: () => 'p', getFps: () => 30, getAssets: () => assets,
+    ingest: asset => { ingested.push(asset.id); },
+    convert: async file => {
+      if (file === first && phase === 'convert') assets.push(manual);
+      return assetOf(file);
+    },
+    onBusyChange() {}, onWatchChange() {}, onError(reason) { throw reason; },
+  });
+  await runtime.start();
+  for (const file of [first, descriptor('other', HASH_B)]) {
+    runtime.handleEvent({ watchId: 'w', projectId: 'p', file });
+  }
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.deepEqual(ingested, ['asset-other'], 'late provisional match must not block unrelated files');
+  assets.pop();
+  await runtime.settle();
+  assert.deepEqual(ingested, ['asset-other', 'asset-first']);
+  assert.equal(reservations, 1);
+  await runtime.stop();
+}

@@ -4,7 +4,9 @@ import { readFile } from 'node:fs/promises';
 const toolbar = await readFile(new URL('./MediaPoolToolbar.tsx', import.meta.url), 'utf8');
 const semantic = await readFile(new URL('./semantic-search/SemanticSearchControls.tsx', import.meta.url), 'utf8');
 
-for (const label of ['导入文件或文件夹', '导入文件夹', '排序', '筛选', '更多操作']) {
+assert.doesNotMatch(toolbar, /onPickFolder|导入文件或文件夹|导入文件夹/);
+assert.equal(toolbar.match(/onClick=\{props.onUpload\}/g)?.length, 1);
+for (const label of ['导入素材', '排序', '筛选', '更多操作']) {
   assert.match(toolbar, new RegExp(`data-tip=\\{t\\('${label}'\\)\\}`), `媒体工具栏应即时提示“${label}”`);
 }
 assert.match(toolbar, /data-tip=\{t\(mediaViewToggleLabel\(props\.view\)\)\}/, '网格/列表切换应即时提示当前操作');

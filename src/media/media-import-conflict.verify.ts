@@ -50,6 +50,7 @@ const uploaded = {
   sourceModifiedAt: 42,
   asrPath,
 };
+assert.equal(uploadedMediaRelinkPatch({ ...uploaded, copySourceKey: 'source-hint' }).copySourceKey, 'source-hint');
 assert.deepEqual(uploadedMediaRelinkPatch(uploaded), {
   importPending: true,
   src: uploaded.src,

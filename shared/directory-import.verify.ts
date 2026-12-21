@@ -36,6 +36,9 @@ assert.equal(isDirectoryImportedFile({
   storedName: 'camera.mov',
   proxyKind: 'alpha-webm',
 }), true);
+assert.equal(isDirectoryImportedFile({ ...base, compatibilityNormalized: true, contentHash: '' }), false);
+assert.equal(isDirectoryImportedFile({ ...base, compatibilityNormalized: true, contentHash: '', size: 2 ** 31 }), true);
+assert.equal(isDirectoryImportedFile({ ...base, compatibilityNormalized: true, folders: ['..'] }), false);
 assert.equal(isDirectoryImportedFile(base), false, 'ordinary video requires backend normalization');
 assert.equal(isDirectoryImportedFile({
   ...base,

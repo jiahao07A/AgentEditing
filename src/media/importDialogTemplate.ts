@@ -29,6 +29,12 @@ button:focus-visible,summary:focus-visible,input:focus-visible,.field:focus-with
 #sources,#filters,#options{margin:0 18px;flex-wrap:wrap}
 #sources{padding:14px 0 12px}
 #clear{margin-left:auto}
+#target{max-width:52%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#watch{margin:10px 18px 0;flex-wrap:wrap;gap:6px 12px}
+#watchRoot{max-width:min(220px,55vw)}
+#watchHint{flex:1;min-width:170px}
+#sources details summary{color:var(--muted)}
+#sources details[open]{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .field{background:var(--field);color:var(--muted);padding:4px 9px;cursor:text;white-space:nowrap}
 .field:first-child{flex:1;min-width:150px}
 .field input{background:none;border:0;outline:none;color:var(--text);min-width:0;padding:0}
@@ -54,7 +60,7 @@ summary svg:nth-of-type(2){color:var(--cc-gold,#e6ac42)}
 details>div{padding-left:10px;border-left:1px solid var(--line);margin-left:15px}
 .row{padding-left:30px}
 summary small,.row small{margin-left:auto;white-space:nowrap;font-variant-numeric:tabular-nums}
-summary button.plain{min-height:24px;padding:3px}
+summary button.plain,.row button.plain{min-height:24px;padding:3px}
 small,#status{font-size:12px;color:var(--muted)}
 #empty{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;text-align:center;padding:12px;color:var(--text)}
 #empty progress{width:min(240px,80%);height:6px;accent-color:var(--accent);margin:8px 0}
@@ -92,10 +98,10 @@ input.limit:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 }
 </style>
 <main>
-  <header><h2>导入本地素材</h2><button class="plain" id="close" aria-label="关闭" title="关闭"></button></header>
+  <header><h2>导入素材</h2><small id="target"></small><button class="plain" id="close" aria-label="关闭" title="关闭"></button></header>
   <section id="sources">
-    <button id="folder">添加文件夹</button><button id="files">添加文件</button>
-    <label>读取并发<input class="limit" type="number" inputmode="numeric" min="1" step="1" id="scanLimit"></label>
+    <button id="files">添加文件</button><button id="folder">添加文件夹</button>
+    <details><summary>高级设置</summary><label>读取并发<input class="limit" type="number" inputmode="numeric" min="1" step="1" id="scanLimit"></label></details>
     <button class="plain" id="clear">清空列表</button>
     <input hidden type="file" webkitdirectory multiple id="dirs"><input hidden type="file" multiple id="loose">
   </section>
@@ -128,6 +134,10 @@ input.limit:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
     </div>
   </div>
   <div id="tree"></div>
+  <section id="watch" hidden>
+    <label>持续监听<select id="watchRoot" aria-label="持续监听"></select></label>
+    <small id="watchHint"></small>
+  </section>
   <div id="status" role="status"></div>
   <footer>
     <span id="info"></span>

@@ -29,6 +29,12 @@ export function publicDirectoryWatchError(error: unknown, fallback = 'unable to 
     return 'selected folder cannot be watched by the native file watcher';
   }
   if (error instanceof Error) {
+    if (error.message === 'directory watch selection mismatch') {
+      return '选择的文件夹与导入目录不一致，请确认原目录。';
+    }
+    if (error.message === 'directory watch is already active or starting') {
+      return '已有监听任务正在启动或运行，请先停止现有任务。';
+    }
     if (error.message === 'the media destination cannot overlap the import directory') {
       return 'selected folder overlaps the media storage directory; choose a separate source folder';
     }

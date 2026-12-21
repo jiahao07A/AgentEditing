@@ -1,12 +1,13 @@
 import { hashImportFile } from './import-hash.ts';
 import { randomUUID } from 'node:crypto';
-import { rename, stat, unlink } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { copyFile, rename, stat, unlink } from 'node:fs/promises';
 import { basename, extname, join } from 'node:path';
 import { ffmpegBin, ffprobeBin } from './media-binaries.ts';
 import { ffmpegThreadArgs, spawnMediaProcess } from './media-process.ts';
 import { resolveUploadFile, uploadDir } from './media-dir.ts';
 import { registerMediaReference } from './media-references.ts';
-import { normalizeSha256Hash } from '../shared/content-hash.ts';
+import { LARGE_HASH_SKIP_BYTES, normalizeSha256Hash } from '../shared/content-hash.ts';
 import {
   normalizationAbortError,
   throwIfNormalizationAborted,
@@ -17,11 +18,6 @@ export interface LocalMediaImport {
   storedName: string;
   contentHash: string;
 }
-
-/** Sources above this size skip the full-file SHA-256: the second pass over
- * multi-GiB masters costs more than content-addressed dedup can save, and the
- * import pipeline (hash + normalize + ASR) already saturates disk I/O. */
-const LARGE_HASH_SKIP_BYTES = 1.5 * 1024 * 1024 * 1024;
 
 export interface LocalMediaImportDependencies {
   stat(path: string): Promise<{ isFile(): boolean; size: number; mtimeMs: number }>;
@@ -103,6 +99,13 @@ export function transparentMovProxyArgs(source: string, destination: string): st
     '-c:a', 'libopus',
     destination,
   ];
+}
+
+export function copyLocalMedia(sourcePath: string, originalName: string): Promise<LocalMediaImport> {
+  return importLocalMedia(sourcePath, originalName, {
+    ...DEFAULT_LOCAL_MEDIA_IMPORT_DEPENDENCIES,
+    registerReference: (directory, name, source) => copyFile(source, join(directory, name), constants.COPYFILE_EXCL),
+  });
 }
 
 export async function importLocalMedia(

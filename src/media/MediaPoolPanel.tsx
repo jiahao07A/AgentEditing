@@ -72,12 +72,12 @@ export function MediaPoolPanel({
   const t = useT();
   const musicAnalysis = useMusicAnalysisCards(assets);
   const [error, setError] = useState<string | null>(null);
-  const fileImport = useMediaPoolFileImport({ projectId: semanticScopeId, assets, onImport, onMoveAssets, onCreateFolder, setError, t });
+  const fileImport = useMediaPoolFileImport({ projectId: semanticScopeId, assets, folders, directoryImport, onImport, onMoveAssets, onCreateFolder, setError, t });
   const {
-    inputRef, busy, setBusy, uploadRatio, normalizationStatus, cancelImport,
-    pickFiles, pickDirectory, handleDrop,
+    busy, setBusy, uploadRatio, normalizationStatus, cancelImport,
+    pickDirectory: openImport, handleDrop,
   } = fileImport;
-  const { available: canWatchDirectory, busy: watchBusy, activeWatch, start: startWatch, stop: stopWatch } = directoryImport;
+  const { busy: watchBusy, activeWatch, stop: stopWatch } = directoryImport;
   const [query, setQuery] = useState('');
   const [sort, setSort] = useState<MediaSortKey>('newest');
   const [type, setType] = useState<MediaTypeFilter>('all');
@@ -335,7 +335,6 @@ export function MediaPoolPanel({
         });
       }}
     >
-      <input ref={inputRef} type="file" multiple hidden onChange={(event) => void pickFiles(event.target.files, currentFolderId)} />
       <input ref={relinkInputRef} type="file" hidden onChange={(event) => void pickRelinkFile(event.target.files)} />
       <MediaPoolToolbar
         scopeId={semanticScopeId}
@@ -347,15 +346,14 @@ export function MediaPoolPanel({
         view={view}
         menu={menu}
         busy={busy || watchBusy}
-        normalizationStatus={normalizationStatus} uploadRatio={uploadRatio} onCancelImport={cancelImport} watchProgress={directoryImport.progress}
+        normalizationStatus={normalizationStatus} uploadRatio={uploadRatio} onCancelImport={cancelImport} watchProgress={directoryImport.progress} onRetryWatch={directoryImport.retry}
         canAddSolid={!!onAddSolid}
         semanticOpenRequest={semanticOpenRequest}
         onQueryChange={setQuery}
         onSemanticResults={onSemanticResults}
-        onUpload={() => void pickDirectory(currentFolderId)}
-        onPickFolder={() => void pickDirectory(currentFolderId)}
-        onWatchFolder={canWatchDirectory ? () => void startWatch() : undefined} onStopWatch={() => void stopWatch()}
-        watchingFolder={activeWatch?.directoryName ?? null} watchBusy={watchBusy}
+        onUpload={() => void openImport(currentFolderId)}
+        onStopWatch={() => void stopWatch()}
+        activeWatch={activeWatch} watchBusy={watchBusy}
         onMobileUpload={(restoreFocus) => { modalFocus.remember(restoreFocus); setMobileUploadOpen(true); }}
         onAddSolid={() => onAddSolid?.()}
         onCreateFolder={createFolder}
@@ -419,7 +417,7 @@ export function MediaPoolPanel({
       <MediaPoolMenus
         folder={{
           folder: menuFolder, position: folderMenuPos,
-          canDelete: !folderBusy,
+          canDelete: !folderBusy, importHere: openImport,
           close: closeFolderMenu, open: openFolder,
           rememberFocus: () => modalFocus.remember(() => undefined),
           rename: renameFolderTarget, requestDelete: requestDeleteFolder,
@@ -443,7 +441,7 @@ export function MediaPoolPanel({
           paste: onPasteAssets, setSelected,
           openSemanticSearch: () => setSemanticOpenRequest((value) => value + 1),
           openMobileUpload: () => setMobileUploadOpen(true),
-          inputRef, createFolder: () => createFolder(() => undefined),
+          importHere: () => void openImport(currentFolderId), createFolder: () => createFolder(() => undefined),
           setView, setSort, setType,
         }}
       />

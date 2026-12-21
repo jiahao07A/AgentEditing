@@ -51,6 +51,7 @@ import {
   type AgentPathImportRequest,
   type AgentPathImportResult,
   type DirectoryWatchStartResult,
+  type DirectoryWatchSelection,
   type DirectoryWatchProgressEvent,
 } from '../shared/directory-import.ts';
 import { isTranscriptWindowPayload, TRANSCRIPT_WINDOW_CHANNELS, type TranscriptWindowPayload } from '../shared/transcript-window.ts';
@@ -95,9 +96,11 @@ export interface OpenChatCutDesktopApi {
   restoreExportDirectory(): Promise<DesktopExportDirectoryGrant | null>;
   importLocalMedia(file: File): Promise<{ src: string; storedName: string; contentHash: string } | null>;
   prepareTransparentMovProxy(storedName: string): Promise<{ src: string } | null>;
+  supportsIncrementalWatch: true;
   startImportDirectoryWatch(
     projectId: string,
     existingContentHashes: readonly string[],
+    selection?: DirectoryWatchSelection,
   ): Promise<DirectoryWatchStartResult | null>;
   activateImportDirectoryWatch(watchId: string): Promise<void>;
   acknowledgeImportDirectoryFile(
@@ -106,7 +109,7 @@ export interface OpenChatCutDesktopApi {
     disposition: DirectoryImportDisposition,
   ): Promise<void>;
   stopImportDirectoryWatch(watchId: string): Promise<void>;
-  cancelImportDirectoryWatchStart(projectId: string): Promise<void>;
+  cancelImportDirectoryWatchStart(projectId: string, requestId?: string): Promise<void>;
   subscribeImportDirectoryProgress(listener: (event: DirectoryWatchProgressEvent) => void): () => void;
   importAgentPaths(request: AgentPathImportRequest): Promise<AgentPathImportResult>;
   browseLocalMedia(request: AgentLocalMediaRequest): Promise<AgentLocalMediaResult>;
@@ -153,9 +156,12 @@ const api: OpenChatCutDesktopApi = {
   importLocalMedia: (file) => importLocalMediaFromFile(file, localMediaPreloadDependencies),
   prepareTransparentMovProxy: (storedName) =>
     ipcRenderer.invoke('openchatcut:transparent-mov-proxy', storedName) as Promise<{ src: string } | null>,
-  startImportDirectoryWatch: async (projectId, existingContentHashes) => {
+  supportsIncrementalWatch: true,
+  startImportDirectoryWatch: async (projectId, existingContentHashes, selection) => {
+    const anchor = selection?.anchor ? webUtils.getPathForFile(selection.anchor) : undefined;
+    if (selection?.anchor && !anchor) throw new Error('无法获取监听目录');
     const value: unknown = await ipcRenderer.invoke(
-      DIRECTORY_IMPORT_CHANNELS.start, projectId, existingContentHashes,
+      DIRECTORY_IMPORT_CHANNELS.start, projectId, existingContentHashes, selection?.policy, anchor, selection?.depth,
     );
     if (value === null) return null;
     if (!isDirectoryWatchStartResult(value)) throw new Error('invalid directory watch response');
@@ -175,8 +181,8 @@ const api: OpenChatCutDesktopApi = {
     ) as Promise<void>,
   stopImportDirectoryWatch: (watchId) =>
     ipcRenderer.invoke(DIRECTORY_IMPORT_CHANNELS.stop, watchId) as Promise<void>,
-  cancelImportDirectoryWatchStart: (projectId) =>
-    ipcRenderer.invoke(DIRECTORY_IMPORT_CHANNELS.cancelStart, projectId) as Promise<void>,
+  cancelImportDirectoryWatchStart: (projectId, requestId) =>
+    ipcRenderer.invoke(DIRECTORY_IMPORT_CHANNELS.cancelStart, projectId, ...requestId ? [requestId] : []) as Promise<void>,
   subscribeImportDirectoryProgress: (listener) => {
     const handleProgress = (_event: IpcRendererEvent, value: unknown): void => {
       if (isDirectoryWatchProgressEvent(value)) listener(value);

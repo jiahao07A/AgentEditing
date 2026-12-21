@@ -4,11 +4,13 @@ import type {
   DirectoryImportDisposition,
   DirectoryImportEvent,
   DirectoryWatchStartResult,
+  DirectoryWatchSelection,
   DirectoryWatchProgressEvent,
 } from '../../shared/directory-import';
 import { normalizeSha256Hash } from '../../shared/content-hash';
-import type { MediaAsset } from '../editor/types';
+import type { MediaAsset, MediaFolder } from '../editor/types';
 import type { t as translate } from '../i18n/locale';
+import { currentContentHashes, identifyWatchFile, waitForManualImport } from './watchIdentity';
 import { directoryFileToAsset } from './directoryImportAsset';
 import { mediaCompatibilityErrorMessage } from './mediaImportConflict';
 
@@ -16,8 +18,9 @@ export interface DirectoryImportDesktopApi {
   startImportDirectoryWatch(
     projectId: string,
     existingContentHashes: readonly string[],
+    selection?: DirectoryWatchSelection,
   ): Promise<DirectoryWatchStartResult | null>;
-  cancelImportDirectoryWatchStart?(projectId: string): Promise<void>;
+  cancelImportDirectoryWatchStart?(projectId: string, requestId?: string): Promise<void>;
   subscribeImportDirectoryProgress?(listener: (event: DirectoryWatchProgressEvent) => void): () => void;
   activateImportDirectoryWatch(watchId: string): Promise<void>;
   acknowledgeImportDirectoryFile(
@@ -32,13 +35,23 @@ export interface DirectoryImportDesktopApi {
 export interface ActiveDirectoryWatch {
   readonly watchId: string;
   readonly directoryName: string;
+  readonly summary?: string;
+}
+
+export interface WatchPlacement {
+  summary: string;
+  parent?: string;
+  key: (file: DirectoryImportedFile) => string | undefined;
+  target: (directory: string, file: DirectoryImportedFile, exists?: (id: string) => boolean) => string | undefined;
 }
 
 interface RuntimeSession extends ActiveDirectoryWatch {
   readonly projectId: string;
+  readonly placement?: WatchPlacement;
   readonly acceptedHashes: Set<string>;
   cancelled: boolean;
   queue: Promise<void>;
+  waiting: Set<Promise<void>>;
 }
 
 export interface DirectoryImportRuntimeOptions {
@@ -46,6 +59,7 @@ export interface DirectoryImportRuntimeOptions {
   getProjectId: () => string;
   getFps: () => number;
   getAssets: () => readonly MediaAsset[];
+  hasFolder?: (id: string) => boolean;
   /** `durationFps`: the rate the asset's duration was counted at, which the project may have left since. */
   ingest: (asset: MediaAsset, durationFps: number) => void;
   convert?: typeof directoryFileToAsset;
@@ -55,14 +69,6 @@ export interface DirectoryImportRuntimeOptions {
   onError: (reason: unknown) => void;
 }
 
-function currentContentHashes(assets: readonly MediaAsset[]): string[] {
-  const hashes = new Set<string>();
-  for (const asset of assets) {
-    const hash = normalizeSha256Hash(asset.sourceContentHash);
-    if (hash) hashes.add(hash);
-  }
-  return [...hashes];
-}
 function publicationKey(watchId: string, importId: string): string {
   return `${watchId}\0${importId}`;
 }
@@ -73,6 +79,8 @@ export class DirectoryImportRuntime {
   readonly #pendingAccepted = new Map<string, { watchId: string; file: DirectoryImportedFile }>();
   #startVersion = 0;
   #pendingProjectId: string | null = null;
+  #requestId?: string;
+  #failed = false;
 
   constructor(options: DirectoryImportRuntimeOptions) {
     this.#options = options;
@@ -80,18 +88,27 @@ export class DirectoryImportRuntime {
 
   get activeWatch(): ActiveDirectoryWatch | null {
     const session = this.#session;
-    return session ? { watchId: session.watchId, directoryName: session.directoryName } : null;
+    return session ? {
+      watchId: session.watchId, directoryName: session.directoryName,
+      ...(session.placement ? { summary: session.placement.summary } : {}),
+    } : null;
   }
 
-  async start(): Promise<ActiveDirectoryWatch | null> {
-    await this.stop();
+  async start(selection?: DirectoryWatchSelection, placement?: WatchPlacement): Promise<ActiveDirectoryWatch | null> {
+    if (selection) {
+      if (this.#session || this.#pendingProjectId) return null;
+    } else {
+      await this.stop();
+    }
     const version = ++this.#startVersion;
     const projectId = this.#options.getProjectId();
     this.#pendingProjectId = projectId;
+    this.#requestId = selection?.policy.requestId;
+    this.#failed = false;
     this.#options.onBusyChange(true);
     try {
       const hashes = currentContentHashes(this.#options.getAssets());
-      const result = await this.#options.api.startImportDirectoryWatch(projectId, hashes);
+      const result = await this.#options.api.startImportDirectoryWatch(projectId, hashes, selection);
       if (!result) return null;
       if (version !== this.#startVersion || result.projectId !== projectId
         || this.#options.getProjectId() !== projectId) {
@@ -99,20 +116,22 @@ export class DirectoryImportRuntime {
         if (result.projectId !== projectId) this.#options.onError(new Error('directory watch project mismatch'));
         return null;
       }
-      const session = this.#createSession(result, hashes);
+      const session = this.#createSession(result, hashes, placement);
       for (const file of result.files) this.#enqueue(session, file);
       await session.queue;
       if (this.#isCurrent(session)) await this.#options.api.activateImportDirectoryWatch(session.watchId);
       return this.#isCurrent(session) ? this.activeWatch : null;
     } catch (reason) {
       if (version !== this.#startVersion) return null;
+      this.#pendingProjectId = null;
       this.#options.onError(reason);
       await this.stop();
+      if (selection) throw reason;
       return null;
     } finally {
       if (version === this.#startVersion) {
         this.#pendingProjectId = null;
-        this.#options.onProgressChange?.(null);
+        if (!this.#failed) this.#options.onProgressChange?.(null);
         this.#options.onBusyChange(false);
       }
     }
@@ -131,12 +150,11 @@ export class DirectoryImportRuntime {
       this.#options.onBusyChange(false);
       return;
     }
-    this.#options.onProgressChange?.(event);
+    this.#failed = event.failedFiles > 0;
+    this.#options.onProgressChange?.(event.phase === 'ready' && !this.#failed ? null : event);
     if (event.phase === 'error') {
       this.#options.onError(new Error(event.error ?? 'Directory watch stopped; import was incomplete'));
       void this.stop();
-    } else if (event.phase === 'ready' && event.failedFiles) {
-      this.#options.onError(new Error(`${event.failedFiles} files could not be imported; check source permissions and retry.`));
     }
   }
 
@@ -151,28 +169,37 @@ export class DirectoryImportRuntime {
   }
 
   async settle(): Promise<void> {
-    await this.#session?.queue;
+    const session = this.#session;
+    if (!session) return;
+    await session.queue;
+    while (session.waiting.size) {
+      await Promise.all(session.waiting);
+      await session.queue;
+    }
   }
 
   async stop(): Promise<void> {
     this.#startVersion += 1;
     const pendingProjectId = this.#pendingProjectId;
+    const requestId = this.#requestId;
+    this.#requestId = undefined;
     this.#pendingProjectId = null;
     this.#options.onProgressChange?.(null);
-    if (pendingProjectId) {
-      try { await this.#options.api.cancelImportDirectoryWatchStart?.(pendingProjectId); }
-      catch (reason) { this.#options.onError(reason); }
-    }
     const session = this.#session;
     this.#session = null;
     this.#options.onWatchChange(null);
     this.#options.onBusyChange(false);
+    if (pendingProjectId) {
+      try { await this.#options.api.cancelImportDirectoryWatchStart?.(pendingProjectId, requestId); }
+      catch (reason) { this.#options.onError(reason); }
+    }
     if (!session) {
       await this.#reconcileAccepted();
       return;
     }
     session.cancelled = true;
     await session.queue;
+    await Promise.all(session.waiting);
     try {
       await this.#options.api.stopImportDirectoryWatch(session.watchId);
     } catch (reason) {
@@ -181,18 +208,18 @@ export class DirectoryImportRuntime {
     await this.#reconcileAccepted(session.watchId);
   }
 
-  #createSession(result: DirectoryWatchStartResult, hashes: readonly string[]): RuntimeSession {
+  #createSession(result: DirectoryWatchStartResult, hashes: readonly string[], placement?: WatchPlacement): RuntimeSession {
     this.#pendingProjectId = null;
     const session: RuntimeSession = {
       watchId: result.watchId,
       projectId: result.projectId,
       directoryName: result.directoryName,
-      acceptedHashes: new Set(hashes),
+      placement, acceptedHashes: new Set(hashes),
       cancelled: false,
-      queue: Promise.resolve(),
+      queue: Promise.resolve(), waiting: new Set(),
     };
     this.#session = session;
-    this.#options.onWatchChange({ watchId: session.watchId, directoryName: session.directoryName });
+    this.#options.onWatchChange(this.activeWatch);
     return session;
   }
 
@@ -208,72 +235,67 @@ export class DirectoryImportRuntime {
       .catch((reason: unknown) => this.#options.onError(reason));
   }
 
-  async #processFile(session: RuntimeSession, file: DirectoryImportedFile): Promise<void> {
-    const fps = this.#options.getFps();
-    let asset: MediaAsset;
-    let hash: string | null;
+  async #processFile(session: RuntimeSession, file: DirectoryImportedFile, progress: {
+    fps: number; asset?: MediaAsset; reserved?: boolean; deadline?: number;
+  } = { fps: this.#options.getFps() }): Promise<void> {
+    const { fps } = progress;
+    let hash: string | undefined;
     try {
-      if (!this.#isCurrent(session)) {
-        await this.#acknowledge(session, file, 'rejected');
-        return;
+      const source = session.placement?.key(file);
+      // Revalidate after conversion, after IPC and on each resume. Keep the
+      // existing reservation while waiting outside the serial ingestion queue.
+      while (true) {
+        if (!this.#isCurrent(session)) {
+          await this.#acknowledge(session, file, 'rejected');
+          return;
+        }
+        hash = normalizeSha256Hash(progress.asset?.sourceContentHash) ?? normalizeSha256Hash(file.contentHash);
+        const identity = () => identifyWatchFile(this.#options.getAssets(), session.acceptedHashes, hash, source);
+        const status = identity();
+        if (status === 'duplicate') {
+          await this.#acknowledge(session, file, 'duplicate');
+          return;
+        }
+        if (status === 'pending') {
+          const deadline = progress.deadline ??= Date.now() + 30000;
+          const task = waitForManualImport(() => this.#isCurrent(session), identity, deadline)
+            .then(ready => {
+              if (!ready) return this.#acknowledge(session, file, 'rejected');
+              session.queue = session.queue.then(() => this.#processFile(session, file, progress))
+                .catch(reason => this.#options.onError(reason));
+            })
+            .catch(reason => this.#options.onError(reason)).finally(() => session.waiting.delete(task));
+          session.waiting.add(task);
+          return;
+        }
+        if (!progress.asset) {
+          const converted = await (this.#options.convert ?? directoryFileToAsset)(file, fps);
+          progress.asset = source ? { ...converted, copySourceKey: source } : converted;
+          continue;
+        }
+        if (progress.reserved) break;
+        await this.#acknowledge(session, file, 'reserved');
+        progress.reserved = true;
       }
-      const descriptorHash = normalizeSha256Hash(file.contentHash);
-      if (descriptorHash && this.#hasContentHash(session, descriptorHash)) {
-        await this.#acknowledge(session, file, 'duplicate');
-        return;
+      let asset = progress.asset;
+      if (session.placement) {
+        const { parent, target } = session.placement;
+        const exists = this.#options.hasFolder;
+        if (parent && exists && !exists(parent)) {
+          void this.stop();
+          throw new Error('监听目标文件夹已删除，已停止监听。请重新选择导入位置。');
+        }
+        const folderId = target(session.directoryName, file, exists);
+        if (folderId) asset = { ...asset, folderId };
       }
-      asset = await (this.#options.convert ?? directoryFileToAsset)(file, fps);
-      if (!this.#isCurrent(session)) {
-        await this.#acknowledge(session, file, 'rejected');
-        return;
-      }
-      hash = normalizeSha256Hash(asset.sourceContentHash) ?? null;
-      if (hash && this.#hasContentHash(session, hash)) {
-        await this.#acknowledge(session, file, 'duplicate');
-        return;
-      }
-    } catch (reason) {
-      let acknowledgementFailed = false;
-      let acknowledgeError: unknown;
-      try {
-        await this.#acknowledge(session, file, 'rejected');
-      } catch (error) {
-        acknowledgementFailed = true;
-        acknowledgeError = error;
-      }
-      this.#options.onError(reason);
-      if (acknowledgementFailed) this.#options.onError(acknowledgeError);
-      return;
-    }
-
-    try {
-      await this.#acknowledge(session, file, 'reserved');
-    } catch (reason) {
-      this.#options.onError(reason);
-      return;
-    }
-    if (!this.#isCurrent(session)) {
-      try {
-        await this.#acknowledge(session, file, 'rejected');
-      } catch (reason) {
-        this.#options.onError(reason);
-      }
-      return;
-    }
-
-    try {
       this.#options.ingest(asset, fps);
     } catch (reason) {
-      let rollbackFailed = false;
-      let rollbackError: unknown;
       try {
         await this.#acknowledge(session, file, 'rejected');
       } catch (error) {
-        rollbackFailed = true;
-        rollbackError = error;
+        this.#options.onError(error);
       }
       this.#options.onError(reason);
-      if (rollbackFailed) this.#options.onError(rollbackError);
       return;
     }
     if (hash) session.acceptedHashes.add(hash);
@@ -322,11 +344,11 @@ export class DirectoryImportRuntime {
     );
   }
 
-  #hasContentHash(session: RuntimeSession, hash: string): boolean {
-    return session.acceptedHashes.has(hash)
-      || this.#options.getAssets().some(
-        (asset) => normalizeSha256Hash(asset.sourceContentHash) === hash,
-      );
+  async retry(): Promise<void> {
+    const session = this.#session;
+    if (!session || !this.#isCurrent(session)) return;
+    try { await this.#options.api.activateImportDirectoryWatch(session.watchId); }
+    catch (reason) { if (this.#isCurrent(session)) this.#options.onError(reason); }
   }
 
   #isCurrent(session: RuntimeSession): boolean {
@@ -352,6 +374,7 @@ interface UseDirectoryImportOptions {
   projectId: string;
   fps: number;
   assets: readonly MediaAsset[];
+  folders: readonly MediaFolder[];
   ingest: (asset: MediaAsset, durationFps: number) => void;
   onError: (message: string | null) => void;
   t: typeof translate;
@@ -363,6 +386,8 @@ export interface UseDirectoryImportState {
   activeWatch: ActiveDirectoryWatch | null;
   progress?: DirectoryWatchProgressEvent | null;
   start: () => Promise<void>;
+  retry: () => Promise<void>;
+  startSelected?: (selection: DirectoryWatchSelection, placement: WatchPlacement, signal: AbortSignal) => Promise<boolean>;
   stop: () => Promise<void>;
 }
 
@@ -394,6 +419,7 @@ export function useDirectoryImport(options: UseDirectoryImportOptions): UseDirec
       getProjectId: () => optionsRef.current.projectId,
       getFps: () => optionsRef.current.fps,
       getAssets: () => optionsRef.current.assets,
+      hasFolder: id => optionsRef.current.folders.some(folder => folder.id === id),
       ingest: (asset, durationFps) => optionsRef.current.ingest(asset, durationFps),
       onWatchChange: (watch) => { if (live) setActiveWatch(watch); },
       onProgressChange: (next) => { if (live) setProgress(next); },
@@ -426,5 +452,21 @@ export function useDirectoryImport(options: UseDirectoryImportOptions): UseDirec
   const stop = useCallback(async () => {
     await runtimeRef.current?.stop();
   }, []);
-  return { available: api !== null, busy, activeWatch, progress, start, stop };
+  const startSelected = useCallback(async (
+    selection: DirectoryWatchSelection, placement: WatchPlacement, signal: AbortSignal,
+  ) => {
+    const runtime = runtimeRef.current;
+    if (!runtime || signal.aborted || runtime.activeWatch || optionsRef.current.projectId !== options.projectId) return false;
+    optionsRef.current.onError(null);
+    const cancel = () => { void runtime.stop(); };
+    signal.addEventListener('abort', cancel, { once: true });
+    try {
+      return !!await runtime.start(selection, placement);
+    } finally {
+      signal.removeEventListener('abort', cancel);
+    }
+  }, [options.projectId]);
+  return { available: api !== null, busy, activeWatch, progress, start, stop,
+    retry: async () => { optionsRef.current.onError(null); await runtimeRef.current?.retry(); },
+    startSelected: api && window.openChatCutDesktop?.supportsIncrementalWatch ? startSelected : undefined };
 }

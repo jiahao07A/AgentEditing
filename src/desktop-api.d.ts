@@ -28,6 +28,7 @@ import type {
   DirectoryImportDisposition,
   DirectoryImportEvent,
   DirectoryWatchStartResult,
+  DirectoryWatchSelection,
   DirectoryWatchProgressEvent,
 } from '../shared/directory-import';
 import type { TranscriptWindowPayload } from '../shared/transcript-window';
@@ -69,9 +70,11 @@ declare global {
       restoreExportDirectory(): Promise<DesktopExportDirectoryGrant | null>;
       importLocalMedia(file: File): Promise<{ src: string; storedName: string; contentHash: string } | null>;
       prepareTransparentMovProxy(storedName: string): Promise<{ src: string } | null>;
+      supportsIncrementalWatch?: true;
       startImportDirectoryWatch(
         projectId: string,
         existingContentHashes: readonly string[],
+        selection?: DirectoryWatchSelection,
       ): Promise<DirectoryWatchStartResult | null>;
       activateImportDirectoryWatch(watchId: string): Promise<void>;
       acknowledgeImportDirectoryFile(
@@ -80,7 +83,7 @@ declare global {
         disposition: DirectoryImportDisposition,
       ): Promise<void>;
       stopImportDirectoryWatch(watchId: string): Promise<void>;
-      cancelImportDirectoryWatchStart(projectId: string): Promise<void>;
+      cancelImportDirectoryWatchStart(projectId: string, requestId?: string): Promise<void>;
       subscribeImportDirectoryProgress(listener: (event: DirectoryWatchProgressEvent) => void): () => void;
       importAgentPaths(request: AgentPathImportRequest): Promise<AgentPathImportResult>;
       readLocalTextFile(request: AgentLocalTextRequest): Promise<AgentLocalTextResult>;

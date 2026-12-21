@@ -1,3 +1,4 @@
+import { verifyLimits, verifyWatch } from './importOptions.browser.mjs';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { chromium } from 'playwright-core';
@@ -323,72 +324,7 @@ Object.assign(window,{mountPool,importMedia,importSources,readImportSettings,tra
    window.preference='{bad';
    return [clamped,readImportSettings()];
  }),[{scan:32,total:1,videos:1,storage:'auto'},{scan:32,total:4,videos:2,storage:'auto'}]);
- async function enterLimit(id,value) {
-   await ui(id).fill(value);
-   await ui(id).press('Enter');
- }
- // Raise limits during a held batch, then lower them without cancelling live jobs.
- await page.evaluate(()=>{
-   window.preference=JSON.stringify({total:32,videos:16,storage:'auto'});
-   window.hold=true;
-   return pool.pickFiles(Array.from({length:48},(_,i)=>new File(['x'.repeat(i+1)],i+(i<24?'.mp4':'.wav'))));
- });
- assert.match(await ui('status').innerText(),/并发 32（视频 16）/);
- await enterLimit('scanLimit','999');
- assert.equal(await ui('scanLimit').inputValue(),'128');
- await click('start');
- await page.waitForFunction(()=>waiting.length===32);
- await enterLimit('totalLimit','8');
- assert.equal(await ui('videoLimit').inputValue(),'8');
- await page.evaluate(()=>waiting.splice(0,24).forEach(ok=>ok()));
- assert.equal(await page.evaluate(()=>waiting.length),8);
- await enterLimit('totalLimit','32');
- await page.waitForFunction(()=>waiting.length===24);
- await enterLimit('videoLimit','16');
- await page.evaluate(()=>{window.hold=false;waiting.splice(0).forEach(ok=>ok())});
- await page.getByText('导入完成',{exact:true}).waitFor();
- const batch=await page.evaluate(()=>log.splice(500));
- assert.equal(batch.length,48);
- assert.equal(batch.slice(0,32).filter(name=>name.endsWith('.mp4')).length,16);
- await click('close');
- await page.waitForSelector('dialog',{state:'detached'});
- await page.evaluate(()=>{
-   window.preference=JSON.stringify({total:16,videos:2,storage:'auto'});
-   window.hold=true;
-   return pool.pickFiles(Array.from({length:20},(_,i)=>new File(['x'.repeat(i+1)],i+'.mp4')));
- });
- await click('start');
- await page.waitForFunction(()=>waiting.length===2);
- await enterLimit('videoLimit','16');
- await page.waitForFunction(()=>waiting.length===16);
- await enterLimit('totalLimit','999');
- await enterLimit('videoLimit','999');
- assert.equal(await ui('totalLimit').inputValue(),'512');
- assert.equal(await ui('videoLimit').inputValue(),'256');
- await enterLimit('videoLimit','');
- assert.equal(await ui('videoLimit').inputValue(),'256');
- await page.evaluate(()=>{window.hold=false;waiting.splice(0).forEach(ok=>ok())});
- await page.getByText('导入完成',{exact:true}).waitFor();
- assert.equal(await page.evaluate(()=>log.splice(500).length),20);
- assert.equal(await page.evaluate(()=>readImportSettings().videos),2);
- await click('close');
- await page.waitForSelector('dialog',{state:'detached'});
- await page.evaluate(()=>{
-   window.preference=JSON.stringify({total:512,videos:256,storage:'auto'});
-   window.hold=true;
-   return pool.pickFiles(Array.from({length:540},(_,i)=>new File(['x'.repeat(i+1)],i+(i<270?'.mp4':'.wav'))));
- });
- await click('start');
- await page.waitForFunction(()=>waiting.length===512);
- await page.waitForFunction(()=>document.querySelector('dialog div').shadowRoot.getElementById('throughput').textContent.includes('待派发 28 项'));
- assert.match(await ui('throughput').innerText(),/项.秒/);
- await page.evaluate(()=>{window.hold=false;waiting.splice(0).forEach(ok=>ok())});
- await page.getByText('导入完成',{exact:true}).waitFor();
- const high=await page.evaluate(()=>log.splice(500));
- assert.equal(new Set(high).size,540);
- assert.equal(high.slice(0,512).filter(name=>name.endsWith('.mp4')).length,256);
- await click('close');
- await page.waitForSelector('dialog',{state:'detached'});
+ await verifyLimits(page,ui,click);
  // Small file selections and loose drops must not bypass the shared dialog.
  await page.evaluate(()=>{
    window.preference=JSON.stringify({total:1,videos:1,storage:'reference'});
@@ -550,6 +486,7 @@ Object.assign(window,{mountPool,importMedia,importSources,readImportSettings,tra
  await click('close');
  await page.waitForSelector('dialog',{state:'detached'});
  await page.evaluate(()=>{delete window.showDirectoryPicker;});
+ await verifyWatch(page,ui,click,info);
  await verifyImportLifecycle(page,code);
  assert.deepEqual(errors,[]);
  console.log('通过：Chromium 目录筛选、附件过滤、同名保护、失败重试、暂停取消及续导、500 项多目录导入、宿主重复合并与转码失败、混合队列补位、按需抽帧开关、引用与复制、自定义并发和无路径拦截。');
