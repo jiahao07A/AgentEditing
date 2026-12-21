@@ -50,7 +50,7 @@ export function groupPolicy(g, meta) {
     implementation: meta.implementation,
   };
 }
-export function captureIdentity() {
+export function captureIdentity(normalizeSource = false) {
   return {
     node: process.version,
     source: implementation([
@@ -75,7 +75,7 @@ export function captureIdentity() {
       '../../../../server/plugins/scene-detection.ts',
       '../../../../server/storage/semantic-vectors.ts',
       '../../../../package-lock.json',
-    ]),
+    ], normalizeSource),
   };
 }
 export function scoringIdentity() {

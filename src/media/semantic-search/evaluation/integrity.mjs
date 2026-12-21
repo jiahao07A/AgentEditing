@@ -53,9 +53,12 @@ export function childDir(root, name, create = false) {
 export function comparePolicy(expected, actual) {
   assert.deepEqual(actual, expected, 'Frozen experiment configuration drift');
 }
-export function implementation(files) {
+export function implementation(files, normalizeSource = false) {
   const hash = createHash('sha256');
-  for (const f of files) hash.update(f).update(digest(readFileSync(new URL(f, import.meta.url))));
+  for (const f of files) {
+    const raw = readFileSync(new URL(f, import.meta.url));
+    hash.update(f).update(digest(normalizeSource ? raw.toString('utf8').replaceAll('\r\n','\n') : raw));
+  }
   return hash.digest('hex');
 }
 

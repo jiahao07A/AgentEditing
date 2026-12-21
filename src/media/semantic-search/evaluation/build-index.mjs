@@ -25,25 +25,29 @@ import {
   version,
 } from './experiment.mjs';
 
-const [output, split, group, attempt = 'run1'] = process.argv.slice(2);
-const root = openRun(output, attempt, true);
+const [output, split, group, attempt = 'run1', preset] = process.argv.slice(2);
+// #16 only changes the sampling preset. Keep the browser, scan, encoder,
+// PTS observation, SQLite writer and readback identical to the #9 path.
+const density = preset ? await import('./density/contract.mjs') : null;
+const root = density ? density.workspace(output, split, preset) : openRun(output, attempt, true);
+if (density) assert(group === 'B' && attempt === 'run3');
 assert(['calibration', 'acceptance'].includes(split) && /^[A-D]$/.test(group) && /^run\d+$/.test(attempt));
 const projectFile = join(output, split + '-project.json');
 const project = read(projectFile);
 assert(project.version === version && project.split === split && project.assets.length === 60);
-const lock = split === 'acceptance' ? readLock(root) : null;
+const lock = !density && split === 'acceptance' ? readLock(root) : null;
 const marker = read(join(output, 'environment.json'));
 const timingFile = join(marker.input, '../timing.private.json');
 assert.equal(sha(timingFile), marker.timingHash);
 const timing = new Map(read(timingFile).map((t) => [t.assetId, t]));
-const dir = join(root, [split, group].join('-'));
+const dir = join(root, [split, preset ?? group].join('-'));
 mkdirSync(dir);
 const home = join(dir, 'home');
 const browserEnv = { ...process.env };
 isolate(home);
 const cache = join(output, 'models');
 const contract = verifyModel(cache, group);
-const config = { ...DEFAULT_SAMPLING_CONFIG, enhanced: 'BD'.includes(group) };
+const config = density ? density.settings(preset) : { ...DEFAULT_SAMPLING_CONFIG, enhanced: 'BD'.includes(group) };
 const scopeId = ('CD'.includes(group) ? LARGE_SCOPE_PREFIX : '') + 'trial-' + split;
 const store = await import('../../../../server/storage/sqlite-store.ts');
 assert.equal(store.storePath(), join(home, 'data', 'project-store-v1.sqlite3'));
@@ -83,9 +87,10 @@ try {
     backend: 'directml',
     fps: project.fps,
     browser: browser.version(),
-    implementation: captureIdentity(),
+    implementation: density ? density.sourceIdentity() : captureIdentity(),
   };
-  validateIndex(group, policy, lock);
+  if (density) density.verifyPolicy(output, split, preset, policy);
+  else validateIndex(group, policy, lock);
   const page = await browser.newPage({ offline: true });
   await page.setContent('<input type="file">');
   await page.addScriptTag({ content: bundle.outputFiles[0].text });
@@ -99,6 +104,9 @@ try {
   const start = now();
   await encoder({ action: 'load' });
   const loadMs = now() - start;
+  const proofStart = now();
+  const adapter = density ? density.deviceProof() : undefined;
+  const proofMs = density ? now()-proofStart : 0;
   for (const a of project.assets) {
     const before = now();
     const scan =
@@ -215,7 +223,7 @@ try {
     if (shots.length % 10 === 0) console.log(group, shots.length, Math.round((end - start) / 1000) + 's');
   }
   assert(db.publishSemanticVectors(scopeId, generations).ok);
-  const indexMs = now() - start;
+  const indexMs = now() - start - proofMs;
   const diskDeltaBytes = bytes() - startBytes;
   const assetIds = project.assets.map((a) => a.id);
   let after = 0;
@@ -245,6 +253,7 @@ try {
     ...policy,
     shots,
     indexMs,
+    ...(density ? {adapter,proofMs} : {}),
     loadMs,
     timings,
     diskDeltaBytes,

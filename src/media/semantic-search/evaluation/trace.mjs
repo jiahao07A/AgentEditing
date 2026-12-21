@@ -79,7 +79,7 @@ export function frameExceptions(input) {
 
 // Score filtering happens before merging. Keep raw ranks even for collapsed
 // windows. Only the final display and diagnostic export have limits.
-export function stages(input, config, diagnostic = false) {
+export function filterStages(input, config, diagnostic = false) {
   const { raw } = input;
   const absolute = raw.filter(
     (x) =>
@@ -89,6 +89,11 @@ export function stages(input, config, diagnostic = false) {
   const hard = absolute.filter((x) => x.window).map((x) => x.window);
   const floor = diagnostic ? null : (hard[0]?.score ?? 0) * config.relativeFloor;
   const relative = hard.filter((x) => floor === null || x.score >= floor);
+  return { absolute, hard, relative, floor };
+}
+
+export function stages(input, config, diagnostic = false) {
+  const { absolute, hard, relative, floor } = filterStages(input, config, diagnostic);
   const merged = mergeSegmentWindows([...relative]);
   const final = merged.slice(0, diagnostic ? 50 : config.resultLimit).map((h, i) => ({ ...h, rank: i + 1 }));
   return { absolute, hard, relative, floor, merged, final };
