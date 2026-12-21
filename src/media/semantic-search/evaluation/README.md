@@ -1,5 +1,7 @@
 # 片段评测 segment-v2
 
+[代码与研究结论 #14](comparison/README.md) · [七组逐题对照、分组命中与实测成本](comparison/METRICS.md)
+
 真实 A–D 对照的采集、阈值锁定和候选流失复核见 [#9 本地实验说明](experiment.md)。原始素材、题库和运行报告仅限授权的隔离目录。
 
 Qwen3-VL 2B 的视频帧序、时间信息、Windows CPU 成本和低显存 GPU 对照见 [#10 离线探测](qwen/README.md)。该实验只用合成片，不计入真实动作检索成绩。
