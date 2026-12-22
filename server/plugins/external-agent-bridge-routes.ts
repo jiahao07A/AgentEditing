@@ -105,12 +105,14 @@ function registrationInput(body: Record<string, unknown>): {
   projectId: string;
   editorId: string;
   baseRevision: string;
+  reconnectOnly: boolean;
   tools: ExternalToolSchema[];
 } {
   if (
     typeof body.projectId !== 'string'
     || typeof body.editorId !== 'string'
     || typeof body.baseRevision !== 'string'
+    || (body.reconnectOnly !== undefined && typeof body.reconnectOnly !== 'boolean')
     || !body.projectId.trim()
     || !body.editorId.trim()
     || !body.baseRevision.trim()
@@ -120,6 +122,7 @@ function registrationInput(body: Record<string, unknown>): {
     projectId: body.projectId.trim(),
     editorId: body.editorId.trim(),
     baseRevision: body.baseRevision.trim(),
+    reconnectOnly: body.reconnectOnly === true,
     tools: body.tools,
   };
 }
@@ -131,21 +134,17 @@ async function registerBridgeEditor(
 ): Promise<void> {
   const input = registrationInput(await readBridgeJson(req));
   const capability = registrationCapability(req, false);
-  // A matching registration capability marks a legitimate renewal from the
-  // currently connected runtime. A reload or different window with a
-  // missing/mismatched capability is no longer blocked —
-  // that window simply takes over (single-window desktop has no cross-window
-  // exclusivity). Stale-revision protection below still prevents clobbering.
-  const renewing = capability !== null && operations.editorRegistrationMatches(
-    input.projectId,
-    input.editorId,
-    capability,
-  );
+  // An obsolete renewal must not change the stored owner before the broker
+  // rejects it. A fresh editor registers without a capability.
+  if (capability !== null && !operations.editorRegistrationMatches(input.projectId, input.editorId, capability)) {
+    sendBridgeJson(res, 409, { error: 'editor registration is stale' });
+    return;
+  }
   const claimed = await operations.claimBrowserOwnership(
     input.projectId,
     input.editorId,
     input.baseRevision,
-    renewing,
+    !input.reconnectOnly && capability === null,
   );
   if (claimed.status === 'stale') {
     sendBridgeJson(res, 409, {
@@ -196,6 +195,36 @@ async function unregisterBridgeEditor(
     : { error: 'editor registration is stale or owned by another session' });
 }
 
+// A closing window can lose its keepalive unregister. Stop renewing the
+// abandoned call poll, but allow a brief transport reconnect on the same
+// registration. The broker checks the capability again before releasing it.
+const activePolls = new Map<string, Set<ServerResponse>>();
+
+function callPollSignal(
+  res: ServerResponse, capability: string, release: () => Promise<boolean>,
+): AbortSignal {
+  const controller = new AbortController();
+  const current = activePolls.get(capability);
+  const polls = current?.size ? current : new Set<ServerResponse>();
+  activePolls.set(capability, polls);
+  polls.add(res);
+  res.once('close', () => {
+    polls.delete(res);
+    if (!res.writableFinished) controller.abort();
+    if (polls.size) return;
+    if (res.writableFinished) {
+      activePolls.delete(capability);
+      return;
+    }
+    setTimeout(() => {
+      if (activePolls.get(capability) !== polls || polls.size) return;
+      activePolls.delete(capability);
+      void release().catch(() => undefined);
+    }, 2000).unref();
+  });
+  return AbortSignal.any([controller.signal, AbortSignal.timeout(26_000)]);
+}
+
 async function pollEditorCall(
   req: IncomingMessage,
   url: URL,
@@ -208,7 +237,7 @@ async function pollEditorCall(
   if (!projectId || !editorId || !baseRevision) {
     throw new Error('projectId, editorId, and baseRevision are required');
   }
-  const capability = registrationCapability(req, true);
+  const capability = registrationCapability(req, true)!;
   if (!operations.editorRegistrationMatches(projectId, editorId, capability)) {
     sendBridgeJson(res, 409, { error: 'editor registration is stale or owned by another session' });
     return;
@@ -217,9 +246,10 @@ async function pollEditorCall(
     projectId,
     editorId,
     baseRevision,
-    AbortSignal.timeout(26_000),
+    callPollSignal(res, capability, () => operations.unregisterEditor(projectId, editorId, capability)),
     capability,
   );
+  if (res.destroyed) return;
   if (!call) {
     res.statusCode = 204;
     res.end();

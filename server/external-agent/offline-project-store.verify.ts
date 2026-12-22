@@ -260,6 +260,18 @@ try {
   );
   assert.equal(competingBrowser.status, 'claimed',
     'a current browser revision can replace a stale browser registration without a window lock');
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const retry = await claimBrowserProjectOwnership(
+      projectId, 'browser-takeover-owner', serializedCommit.revision!, false,
+    );
+    assert.equal(retry.status, 'blocked', 'automatic retries cannot displace the newly opened editor');
+  }
+  const stillActive = await claimBrowserProjectOwnership(
+    projectId, 'browser-competing-owner', serializedCommit.revision!, false,
+  );
+  assert(stillActive.status === 'claimed' && competingBrowser.status === 'claimed');
+  assert.equal(stillActive.claim.epoch, competingBrowser.claim.epoch, 'the active window keeps a stable lease');
+  await releaseProjectEditOwnership(stillActive.claim);
   // A browser window re-claiming its OWN project (same ownerId, same revision)
   // recovers (claimed) even without a capability, because the route-level
   // capability check (broker capabilityMatches) already rejects forged/mismatched
@@ -271,6 +283,7 @@ try {
     projectId,
     'browser-takeover-owner',
     serializedCommit.revision!,
+    false,
   );
   assert.equal(reconnect.status, 'claimed',
     'a same-window reconnect must recover its own persisted ownership');

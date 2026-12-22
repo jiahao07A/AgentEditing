@@ -98,7 +98,7 @@ export class EditSessionOwnershipRegistry {
     }
     throw new ExternalEditorCallError(
       'rejected',
-      'The requested edit session does not belong to this MCP transport and editor binding.',
+      'The requested edit session does not belong to this MCP transport and editor binding.', 'OWNER_CONFLICT',
     );
   }
 
@@ -112,7 +112,7 @@ export class EditSessionOwnershipRegistry {
     if (this.recoveryClaims.has(sessionId)) {
       throw new ExternalEditorCallError(
         'rejected',
-        `Edit session ${sessionId} is already being recovered by another MCP transport.`,
+        `Edit session ${sessionId} is already being recovered by another MCP transport.`, 'OWNER_CONFLICT',
       );
     }
     this.recoveryClaims.set(sessionId, {
@@ -123,6 +123,15 @@ export class EditSessionOwnershipRegistry {
   }
 
   finishApplied(call: EditSessionOwnershipCall, value: unknown): unknown {
+    // Older renderers can still return a previous mode. Never register the
+    // new owner for a more permissive draft than the caller requested.
+    if (call.name === 'begin_edit_session' || (call.name === 'recover_edit_session' && call.arguments.action === 'resume')) {
+      const actual = (value as { approvalMode?: unknown } | null)?.approvalMode;
+      if (actual === 'auto' && call.arguments.approvalMode !== 'auto') {
+        this.releaseRecovery(call);
+        throw new ExternalEditorCallError('rejected', 'Approval mode mismatch. Inspect the original draft.', 'APPROVAL_MODE_MISMATCH');
+      }
+    }
     if (call.name === 'list_edit_sessions') {
       return this.projectSessionList(call.ownerId, call.binding, value);
     }
@@ -133,7 +142,7 @@ export class EditSessionOwnershipRegistry {
         if (this.owners.has(sessionId)) this.requireOwned(call.ownerId, call.binding, sessionId);
         if (this.recoveryClaims.has(sessionId)) {
           throw new ExternalEditorCallError(
-            'rejected', 'The active edit session is already being recovered by another MCP transport.',
+            'rejected', 'The active edit session is already being recovered by another MCP transport.', 'OWNER_CONFLICT',
           );
         }
         if ((value as Record<string, unknown>).stale === true) {

@@ -147,6 +147,18 @@ assert.deepEqual(await ownerlessListPromise, [{
   ownedByCurrentTransport: false,
 }], 'a persisted draft without an in-memory transport owner is recoverable after broker restart');
 
+const refusedRecovery = invokeEditorTool('manual-owner', currentBinding, 'recover_edit_session',
+  { editSessionId: 'persisted-ownerless-draft', action: 'resume', approvalMode: 'manual' });
+const refusedCall = await nextEditorCall(projectId, editorId, currentBinding.baseRevision,
+  AbortSignal.timeout(1000), registrationCapability);
+assert(refusedCall);
+settleEditorCall(refusedCall.id, 'applied', {
+  editSessionId: 'persisted-ownerless-draft', status: 'drafting', approvalMode: 'auto',
+}, registrationCapability);
+await assert.rejects(refusedRecovery, error =>
+  error instanceof ExternalEditorCallError && error.code === 'APPROVAL_MODE_MISMATCH');
+assert(!editSessionOwnerMatches('manual-owner', currentBinding, 'persisted-ownerless-draft'));
+
 const recoveryPromise = invokeEditorTool(
   'recovery-owner-one',
   currentBinding,
@@ -276,4 +288,44 @@ assert.equal(editSessionOwnerMatches('reconnected-owner', currentBinding, 'persi
 
 await import('./mcp.verify.ts');
 await import('./broker-poll-refresh.verify.ts');
+
+// Exercise the actual renderer rejection and its wire projection, not only the
+// compatibility guard for renderers that return a mismatched success.
+{
+  const { executeExternalCall } = await import('../../src/agent/useExternalAgentBridge.ts');
+  const { ExternalBridgeRuntime } = await import('../../src/agent/external-bridge-runtime.ts');
+  const { ExternalCallCancellationRegistry } = await import('../../src/agent/external-call-cancellation.ts');
+  const { makeDraft } = await import('../../src/editor/store.ts');
+  const { INITIAL } = await import('../../src/editor/initial.ts');
+  const { docFromTimeline } = await import('../../src/persist/projectStore.ts');
+  const { mcpToolError } = await import('./mcp-result.ts');
+  const project = 'approval-bridge';
+  const draft = makeDraft(docFromTimeline({ ...INITIAL, items: [] }));
+  const runtime = new ExternalBridgeRuntime(project, editorId, () => ({
+    commands: draft.commands, getState: draft.getState, getDoc: draft.getDoc,
+    getCreativeMode: () => null, templates: [], audio: [], getProjectId: () => project,
+  }), () => undefined);
+  const target = runtime.binding();
+  const cap = registerEditor(project, editorId, target.baseRevision, [
+    { name: 'begin_edit_session', input_schema: { type: 'object' } },
+  ], undefined, null);
+  async function begin(args: Record<string, unknown>) {
+    const result = invokeEditorTool('approval-owner', target, 'begin_edit_session', args);
+    const signal = AbortSignal.timeout(5000);
+    const next = await nextEditorCall(project, editorId, target.baseRevision, signal, cap);
+    assert(next);
+    await executeExternalCall(next, runtime, signal, new ExternalCallCancellationRegistry(),
+      async (id, outcome, value) => { assert(settleEditorCall(id, outcome, value, cap)); });
+    return result;
+  }
+  await begin({ approvalMode: 'auto' });
+  await assert.rejects(begin({ approvalMode: 'manual', reuseExisting: true }), (error: unknown) => {
+    const result = mcpToolError(error);
+    assert.equal(result.code, 'APPROVAL_MODE_MISMATCH');
+    assert.equal(result.nextAction, 'inspect_original_draft');
+    return result.outcome === 'rejected';
+  });
+  await runtime.disconnect();
+  resetExternalAgentBrokerForTest();
+}
 console.log('external-agent broker check passed');

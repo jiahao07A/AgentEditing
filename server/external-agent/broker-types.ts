@@ -32,10 +32,20 @@ export type ExternalCallTerminalOutcome =
 export class ExternalEditorCallError extends Error {
   readonly outcome: Exclude<ExternalCallTerminalOutcome, 'applied'>;
 
-  constructor(outcome: Exclude<ExternalCallTerminalOutcome, 'applied'>, message: string) {
+  readonly code?: string;
+  readonly editorUrl?: string;
+
+  constructor(
+    outcome: Exclude<ExternalCallTerminalOutcome, 'applied'>,
+    message: string,
+    code?: string,
+    editorUrl?: string,
+  ) {
     super(message);
     this.name = 'ExternalEditorCallError';
     this.outcome = outcome;
+    this.code = code;
+    this.editorUrl = editorUrl;
   }
 }
 

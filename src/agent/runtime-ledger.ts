@@ -59,6 +59,12 @@ export function currentAgentRunOwnerInstanceId(): string {
 }
 const ACTIVE_RECORDERS = new Map<string, Set<AgentRunRecorder>>();
 
+export class AgentRunOwnershipLostError extends Error {
+  constructor(runId: string) {
+    super(`Agent run ownership lost: ${runId}`);
+  }
+}
+
 export async function stopAgentRunLeases(projectId: string): Promise<void> {
   const recorders = ACTIVE_RECORDERS.get(projectId);
   if (!recorders) return;
@@ -205,7 +211,7 @@ export class AgentRunRecorder {
     if (lease) return;
     this.leaseOwned = false;
     this.stopLease();
-    throw new Error(`Agent run ownership lost: ${this.runId}`);
+    throw new AgentRunOwnershipLostError(this.runId);
   }
   confirmOwnership(): Promise<void> {
     return this.serialize(async () => undefined);
@@ -216,7 +222,7 @@ export class AgentRunRecorder {
         const run = (await loadAgentRuntimeSidecar(this.projectId)).runs.find((item) => item.runId === this.runId);
         if (run && TERMINAL.has(run.status)) return work();
       }
-      if (!this.leaseOwned) throw new Error(`Agent run ownership lost: ${this.runId}`);
+      if (!this.leaseOwned) throw new AgentRunOwnershipLostError(this.runId);
       await this.renewOwnership();
       return work();
     });

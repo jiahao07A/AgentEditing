@@ -94,7 +94,7 @@ export class EditorConnectionRegistry {
     ownership?: ProjectEditOwnershipClaim,
     registrationCapability?: string | null,
   ): string {
-    const before = JSON.stringify(this.tools());
+    const before = JSON.stringify(this.tools(projectId));
     const previous = this.editors.get(projectId);
     const trustedInternalCall = registrationCapability === undefined;
     const validRenewal = Boolean(
@@ -131,7 +131,7 @@ export class EditorConnectionRegistry {
       capability,
       tools,
     });
-    this.announceIfChanged(before);
+    this.announceIfChanged(projectId, before);
     this.hooks.wakeProject(projectId);
     return capability;
   }
@@ -145,11 +145,11 @@ export class EditorConnectionRegistry {
     if (!editor || editor.editorInstanceId !== editorInstanceId) return false;
     if (registrationCapability !== undefined
       && !capabilityMatches(editor.capability, registrationCapability)) return false;
-    const before = JSON.stringify(this.tools());
+    const before = JSON.stringify(this.tools(projectId));
     const binding = bindingOf(editor);
     this.editors.delete(projectId);
     this.hooks.editorRemoved(binding);
-    this.announceIfChanged(before);
+    this.announceIfChanged(projectId, before);
     this.hooks.wakeProject(projectId);
     if (editor.ownership) await releaseProjectEditOwnership(editor.ownership);
     return true;
@@ -167,8 +167,9 @@ export class EditorConnectionRegistry {
       && !capabilityMatches(editor.capability, registrationCapability)) return false;
     if (editor.ownership) {
       const renewed = await renewProjectEditOwnership(editor.ownership, baseRevision ?? editor.baseRevision);
+      if (this.editors.get(projectId) !== editor) return false;
       if (renewed.status !== 'renewed') {
-        await this.unregister(projectId, editorInstanceId);
+        await this.unregister(projectId, editorInstanceId, editor.capability);
         throw new ExternalEditorCallError('stale', `Project ${projectId} browser ownership is stale.`);
       }
       editor.ownership = renewed.claim;
@@ -185,7 +186,9 @@ export class EditorConnectionRegistry {
     }
     // A successful touch IS the keep-alive: refresh lastSeen so the online
     // lease (isConnected) reflects this poll even when no call arrives.
+    const wasOnline = this.isConnected(projectId);
     editor.lastSeen = Date.now();
+    if (!wasOnline) this.announceIfChanged(projectId, '[]');
     return true;
   }
 
@@ -245,8 +248,9 @@ export class EditorConnectionRegistry {
     }));
   }
 
-  tools(): ExternalToolSchema[] {
-    return this.editors.values().next().value?.tools ?? [];
+  tools(projectId?: string): ExternalToolSchema[] {
+    const id = projectId ?? this.connectedProjectIds()[0];
+    return id && this.isConnected(id) ? this.editors.get(id)?.tools ?? [] : [];
   }
 
   onToolsChanged(listener: () => void): () => void {
@@ -258,8 +262,8 @@ export class EditorConnectionRegistry {
     this.editors.clear();
   }
 
-  private announceIfChanged(before: string): void {
-    if (JSON.stringify(this.tools()) === before) return;
+  private announceIfChanged(projectId: string, before: string): void {
+    if (JSON.stringify(this.tools(projectId)) === before) return;
     for (const listener of this.listeners) listener();
   }
 }

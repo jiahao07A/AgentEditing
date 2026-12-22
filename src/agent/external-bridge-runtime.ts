@@ -4,7 +4,7 @@ import { cancelOwner, taskFor } from './broll/task';
 import type { AgentContext } from './context';
 import type { ProjectDoc } from '../editor/types';
 import {
-  createExternalEditSession, ExternalEditSessionOutcomeError, finishExternalEditSession,
+  assertDraftApprovalMode, createExternalEditSession, ExternalEditSessionOutcomeError, finishExternalEditSession,
   rebaseExternalEditSession,
   revisionOf, reviewExternalEditSession, type ExternalEditSession,
   type ExternalEditSessionTerminalStatus,
@@ -16,7 +16,7 @@ import {
 } from './external-bridge-session';
 import { commitExternalProposal, type ExternalBridgePersistence } from './external-proposal-apply';
 import { DEFAULT_EXTERNAL_BRIDGE_PERSISTENCE, EXTERNAL_PROJECT_INDEX_WARNING } from './external-bridge-persistence-defaults';
-import { ExternalApprovalGate } from './external-approval-gate';
+import { ExternalBridgeApprovals } from './external-bridge-approvals';
 import { ExternalSessionRunLedger, invocationFromApproval } from './external-run-ledger';
 import { finalizeExternalSessionRun } from './external-run-terminal';
 import { validateExternalInvocation } from './external-tool-schemas';
@@ -26,9 +26,7 @@ import {
 import { executeTool } from './tools';
 import { isExternalGlobalReadTool, isExternalRealTool } from './external-tool-policy';
 import { isProposalStale } from './proposal';
-import type { StoredExternalProposal } from '../persist/externalProposalStore';
-import { formatToolApprovalDetails } from './approval-details';
-import { redactTextForAgentRuntime } from './runtime-artifact';
+import { readRegisteredProposal, type StoredExternalProposal } from '../persist/externalProposalStore';
 import { effectiveToolInvocationArgs } from './execution-policy';
 import { executeExternalGlobalReadTool } from './external-global-read';
 import { discardOrphanedExternalSessions, executeExternalSessionRecovery } from './external-session-recovery';
@@ -43,7 +41,7 @@ export class ExternalBridgeRuntime {
   private readonly publish: (snapshot: ExternalProposalSnapshot) => void;
   private readonly persistence: ExternalBridgePersistence;
   private readonly runs = new Map<string, ExternalSessionRunLedger>();
-  private readonly approvalGate = new ExternalApprovalGate();
+  private readonly approvals: ExternalBridgeApprovals;
   onGuardRequest: ((request: ExternalGuardRequest) => void) | null = null;
   constructor(
     projectId: string, editorInstanceId: string, getContext: () => AgentContext,
@@ -52,10 +50,31 @@ export class ExternalBridgeRuntime {
   ) {
     this.projectId = projectId; this.editorInstanceId = editorInstanceId;
     this.getContext = getContext; this.publish = publish; this.persistence = persistence;
+    this.approvals = new ExternalBridgeApprovals(this.runs, getContext, guard => this.onGuardRequest?.(guard));
   }
 
   binding(): ExternalBridgeBinding {
     return bridgeBinding(this.projectId, this.editorInstanceId, this.getContext);
+  }
+
+  async reconcileRegistration(signal?: AbortSignal): Promise<void> {
+    const pending = await readRegisteredProposal(this.projectId);
+    throwIfExternalCallCancelled(signal);
+    const active = findActiveExternalSession(this.sessions);
+    if (active && pending && active.id === pending.sessionId && active.status === pending.status
+      && active.operationCount === pending.operationCount && active.baseRevision === pending.baseRevision
+      && this.runs.get(active.id)?.runId === pending.agentRunId && pending.agentRunId) {
+      try {
+        await this.requireRun(active.id).confirmOwnership();
+        return; // Keep live approvals and tool state across transient transport retries.
+      } catch (error) {
+        if (!(error instanceof ExternalEditSessionOutcomeError && error.outcome === 'stale')) throw error;
+      }
+    }
+    if (!active && (!pending || this.sessions.get(pending.sessionId)?.status === pending.status)) return;
+    await this.disconnect();
+    throwIfExternalCallCancelled(signal);
+    await this.hydrate(pending);
   }
 
   async hydrate(pending: StoredExternalProposal | null): Promise<void> {
@@ -82,7 +101,7 @@ export class ExternalBridgeRuntime {
 
   async disconnect(): Promise<void> {
     const runs = [...this.runs.values()];
-    this.runs.clear(); this.approvalGate.clear();
+    this.runs.clear(); this.approvals.approvalGate.clear();
     await Promise.all(runs.map((run) => run.disconnect()));
   }
 
@@ -111,6 +130,7 @@ export class ExternalBridgeRuntime {
         currentRevision: () => revisionOf(this.getContext().getDoc()),
         info: (session) => this.info(session),
         requireSession: (sessionId) => this.requireSession(sessionId),
+        confirmRun: (sessionId) => this.requireRun(sessionId).confirmOwnership(),
         discard: (session) => this.discard(session),
         markStale: (session) => this.markTerminal(session, 'stale'),
         rebase: (session) => this.rebaseDraft(session),
@@ -161,97 +181,17 @@ export class ExternalBridgeRuntime {
       throw new ExternalEditSessionOutcomeError('rejected','配片会话禁止其他工程操作');
     }
     if (isExternalRealTool(name, invocationArgs)) {
-      return this.runRealTool(requiredSession, name, invocationArgs, signal);
+      return this.approvals.runRealTool(requiredSession, name, invocationArgs, signal);
     }
     return this.runEditorTool(requiredSession, name, invocationArgs, signal);
   }
 
-  private async runRealTool(
-    session: ExternalEditSession,
-    name: string,
-    args: Record<string, unknown>,
-    signal?: AbortSignal,
-  ): Promise<unknown> {
-    if (session.status !== 'drafting') {
-      throw new ExternalEditSessionOutcomeError(
-        'rejected',
-        `Edit session ${session.id} is ${session.status}; real-project tools require drafting status.`,
-      );
-    }
-    const run = this.requireRun(session.id);
-    const operationId = typeof args.operationId === 'string' ? args.operationId : undefined;
-    const approved = await this.approvalGate.consume({
-      sessionId: session.id, runId: run.runId, tool: name, args, operationId,
-    });
-    if (!approved) {
-      // auto (YOLO) sessions skip the confirmation card entirely — the
-      // client explicitly opted into unapproved real-project execution.
-      if (session.approvalMode === 'auto') {
-        const invocation = await run.requested(name, args);
-        return run.executeApprovedTool(invocation, args, this.getContext(), signal);
-      }
-      return this.requestRealToolApproval(session, run, name, args);
-    }
-    return run.executeApprovedTool(
-      invocationFromApproval(approved),
-      args,
-      this.getContext(),
-      signal,
-    );
+  confirmRealTool(guardId: string, allow: boolean): Promise<void> {
+    return this.approvals.confirmRealTool(guardId, allow);
   }
 
-  private async requestRealToolApproval(
-    session: ExternalEditSession,
-    run: ExternalSessionRunLedger,
-    tool: string,
-    args: Record<string, unknown>,
-  ): Promise<Record<string, unknown>> {
-    const invocation = await run.requested(tool, args);
-    const presentation = tool === 'search_media' ? {
-      summary: '确认本轮配片范围 · ' + (session.approvalMode === 'auto' ? '自动应用' : '先看草案'),
-      details: [{ kind: 'target' as const, label: '仅在以下范围内使用素材与剪辑', value: String((args.broll as Record<string,unknown>)?.request ?? args.sharedFolder) }],
-    } : formatToolApprovalDetails(tool, args);
-    const guard = await this.approvalGate.request({
-      sessionId: session.id,
-      runId: run.runId,
-      toolCallId: invocation.toolCallId,
-      tool,
-      argsDigest: invocation.argsDigest,
-      operationId: invocation.operationId,
-      summary: presentation.summary,
-      details: presentation.details,
-    }, (entry) => run.approvalRequested(entry));
-    this.onGuardRequest?.({
-      kind: 'real_tool_confirmation', id: guard.guardId, sessionId: session.id, tool,
-      summary: guard.summary, details: guard.details,
-      argsDigest: guard.argsDigest,
-      operationId: guard.operationId ? redactTextForAgentRuntime(guard.operationId) : undefined,
-    });
-    return {
-      needs_confirmation: true,
-      confirmationId: guard.guardId,
-      tool,
-      status: 'pending',
-      note: '这个操作会作用于真实工程。请在 AgentEditing 中确认后重试同一次调用。',
-    };
-  }
-  async confirmRealTool(guardId: string, allow: boolean): Promise<void> {
-    await this.approvalGate.resolve(guardId, allow, async (binding, decision) => {
-      const run = this.runs.get(binding.sessionId);
-      if (!run || run.runId !== binding.runId) {
-        throw new Error(`Agent run ${binding.runId} is not active.`);
-      }
-      await run.approvalDecision(binding, decision);
-    });
-  }
   pendingGuard(): ExternalGuardRequest | null {
-    const pending = this.approvalGate.pending();
-    return pending ? {
-      kind: 'real_tool_confirmation', id: pending.guardId, sessionId: pending.sessionId, tool: pending.tool,
-      summary: pending.summary, details: pending.details,
-      argsDigest: pending.argsDigest,
-      operationId: pending.operationId ? redactTextForAgentRuntime(pending.operationId) : undefined,
-    } : null;
+    return this.approvals.pendingGuard();
   }
 
   async apply(
@@ -312,13 +252,15 @@ export class ExternalBridgeRuntime {
     const session = this.currentProposalSession();
     if (!session) return;
     await this.requireRun(session.id).confirmOwnership();
-    await this.complete(session, 'rejected');
+    await this.markTerminal(session, 'rejected');
   }
 
   private async begin(clientName: unknown, approvalMode: unknown, reuseExisting?: unknown, intent?: BrollIntent): Promise<unknown> {
     const active = findActiveExternalSession(this.sessions);
     if (active) {
       if (reuseExisting === true && !intent && !active.brollIntent) {
+        assertDraftApprovalMode(active, approvalMode);
+        await this.requireRun(active.id).confirmOwnership();
         return this.info(active);
       }
       throw new ExternalEditSessionOutcomeError(
@@ -333,10 +275,15 @@ export class ExternalBridgeRuntime {
       if (isBrollRequest(intent.request)) bindBroll(session.id);
     }
     const run = await ExternalSessionRunLedger.start(this.projectId, session.clientName, session.id, 'external-connected', executeTool);
+    try {
+      await this.persistence.saveExternalProposal(this.projectId,
+        storedExternalSession(session, 'drafting', undefined, run.runId));
+    } catch (error) {
+      await run.disconnect();
+      throw error;
+    }
     this.runs.set(session.id, run);
     this.sessions.set(session.id, session);
-    await this.persistence.saveExternalProposal(this.projectId,
-      storedExternalSession(session, 'drafting', undefined, run.runId));
     return this.info(session);
   }
 
@@ -403,6 +350,7 @@ export class ExternalBridgeRuntime {
 
   private async discard(session: ExternalEditSession): Promise<unknown> {
     if (!EXTERNAL_ACTIVE_STATUSES.has(session.status)) return this.info(session);
+    await this.requireRun(session.id).confirmOwnership();
     await this.markTerminal(session, 'cancelled');
     return this.info(this.requireSession(session.id));
   }
@@ -424,10 +372,10 @@ export class ExternalBridgeRuntime {
         throw Error('请在首次 search_media 的 broll.request 中提供用户原始配片指令，等待本轮授权');
       if (session.approvalMode === 'auto' && (previewRequest(request) || readOnlyRequest(request)) && args.broll)
         throw Error('本轮要求只读或先看草案，请使用 manual 编辑会话');
-      const guard = await this.approvalGate.consume({ sessionId: session.id, runId: run.runId, tool: name, args });
+      const guard = await this.approvals.approvalGate.consume({ sessionId: session.id, runId: run.runId, tool: name, args });
       if (!guard) {
-        if (this.approvalGate.pendingForSession(session.id).length) return { needs_confirmation: true, status: 'pending' };
-        return this.requestRealToolApproval(session, run, name, args);
+        if (this.approvals.approvalGate.pendingForSession(session.id).length) return { needs_confirmation: true, status: 'pending' };
+        return this.approvals.requestRealToolApproval(session, run, name, args);
       }
       approved = invocationFromApproval(guard);
       session.brollIntent = { request };
@@ -508,19 +456,11 @@ export class ExternalBridgeRuntime {
     await finalizeExternalSessionRun(
       session,
       status,
-      this.approvalGate,
+      this.approvals.approvalGate,
       this.runs.get(session.id),
       (guardId) => this.confirmRealTool(guardId, false),
     );
   }
-  private async complete(
-    session: ExternalEditSession,
-    status: Extract<ExternalEditSessionTerminalStatus, 'applied' | 'rejected'>,
-    appliedOperationCount?: number,
-  ): Promise<void> {
-    await this.markTerminal(session, status, appliedOperationCount);
-  }
-
   private finishInMemory(
     session: ExternalEditSession,
     status: ExternalEditSessionTerminalStatus,

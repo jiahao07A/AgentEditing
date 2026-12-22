@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
 import { mock } from 'node:test';
 import {
+  editorBinding,
+  invokeEditorTool,
   isProjectConnected,
   nextEditorCall,
   registerEditor,
   resetExternalAgentBrokerForTest,
+  settleEditorCall,
   touchEditor,
 } from './broker.ts';
 
@@ -73,6 +76,23 @@ try {
   );
 } finally {
   mock.timers.reset();
+  resetExternalAgentBrokerForTest();
+}
+
+// Registration can change while the old poll awaits the lease renewal, even
+// when the replacement uses the same editor id and only rotates the capability.
+for (const replacement of ['other-editor', editorId]) {
+  const old = registerEditor(projectId, editorId, revision, tools, undefined, null);
+  const stalePoll = nextEditorCall(projectId, editorId, revision, AbortSignal.timeout(1000), old);
+  const current = registerEditor(projectId, replacement, revision, tools, undefined, null);
+  const binding = editorBinding(projectId);
+  assert(binding);
+  const result = invokeEditorTool('current-owner', binding, 'read_timeline', {});
+  assert.equal(await stalePoll, null);
+  const next = await nextEditorCall(projectId, replacement, revision, AbortSignal.timeout(1000), current);
+  assert(next);
+  assert.equal(settleEditorCall(next.id, 'applied', { fps: 25 }, current), true);
+  assert.deepEqual(await result, { fps: 25 });
   resetExternalAgentBrokerForTest();
 }
 

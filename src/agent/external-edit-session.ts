@@ -48,14 +48,17 @@ export interface ExternalDraftCheckpoint {
 
 export class ExternalEditSessionOutcomeError extends Error {
   readonly outcome: Exclude<ExternalEditSessionTerminalStatus, 'applied'>;
+  readonly code?: 'APPROVAL_MODE_MISMATCH';
 
   constructor(
     outcome: Exclude<ExternalEditSessionTerminalStatus, 'applied'>,
     message: string,
+    code?: 'APPROVAL_MODE_MISMATCH',
   ) {
     super(message);
     this.name = 'ExternalEditSessionOutcomeError';
     this.outcome = outcome;
+    this.code = code;
   }
 }
 
@@ -87,6 +90,14 @@ function normalizedApprovalMode(value: unknown): ExternalApprovalMode {
   if (value === undefined || value === 'manual') return 'manual';
   if (value === 'auto') return 'auto';
   throw new Error('approvalMode must be "manual" or "auto".');
+}
+
+export function assertDraftApprovalMode(session: ExternalEditSession, requested: unknown): void {
+  if (session.approvalMode !== normalizedApprovalMode(requested)) {
+    throw new ExternalEditSessionOutcomeError('rejected',
+      'The requested approval mode differs from the existing draft. Inspect list_edit_sessions and preserve the original draft.',
+      'APPROVAL_MODE_MISMATCH');
+  }
 }
 
 export function isExternalEditSessionStale(session: ExternalEditSession, liveDoc: ProjectDoc): boolean {

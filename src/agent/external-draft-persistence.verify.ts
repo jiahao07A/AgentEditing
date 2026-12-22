@@ -147,6 +147,29 @@ globalThis.requestAnimationFrame = (callback) => {
   callback(performance.now());
   return 1;
 };
+const takeoverId = projectId + '-takeover';
+const windowRuntime = (id: string) => new ExternalBridgeRuntime(
+  takeoverId, id, () => ({ ...context(live), getProjectId: () => takeoverId }), () => undefined,
+);
+const waitingWindow = windowRuntime('waiting');
+const editingWindow = windowRuntime('editing');
+await waitingWindow.hydrate(null);
+const draftId = sessionId(await editingWindow.execute('begin_edit_session', {}, editingWindow.binding()));
+await setRatio(editingWindow, editingWindow.binding(), draftId, '9:16');
+await editingWindow.execute('review_edit_session', { editSessionId: draftId }, editingWindow.binding());
+await editingWindow.disconnect();
+const beforeTakeover = await loadExternalProposal(takeoverId);
+assert.equal(beforeTakeover?.status, 'awaiting_review');
+await waitingWindow.reconcileRegistration();
+await waitingWindow.reconcileRegistration();
+const restoredList = await waitingWindow.execute('list_edit_sessions', {}, waitingWindow.binding());
+assert(Array.isArray(restoredList) && restoredList.length === 1);
+assert.equal(restoredList[0].editSessionId, draftId);
+assert.equal(restoredList[0].operationCount, 1);
+assert.equal(restoredList[0].status, 'awaiting_review');
+await assert.rejects(waitingWindow.execute('begin_edit_session', {}, waitingWindow.binding()), /list_edit_sessions/);
+assert.deepEqual(await loadExternalProposal(takeoverId), beforeTakeover);
+await waitingWindow.disconnect();
 await reloaded.execute('review_edit_session', {
   editSessionId,
   summary: 'three persisted operations',

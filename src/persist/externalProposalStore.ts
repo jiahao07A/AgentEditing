@@ -11,6 +11,8 @@ import type { AnyAction } from '../editor/store';
 import { parseProposal } from './proposalStore';
 import { migrateProjectDoc } from './projectStore';
 import { kvGet, kvSet } from './sharedKv';
+import { requestEntry } from './sharedKvRequests';
+import { projectStoreRemoteAvailable } from './projectStoreTransport';
 
 export interface StoredExternalProposal {
   sessionId: string;
@@ -134,6 +136,19 @@ function parseStoredExternalProposal(raw: unknown): StoredExternalProposal | nul
 
 export async function loadExternalProposal(projectId: string): Promise<StoredExternalProposal | null> {
   return parseStoredExternalProposal(await kvGet<unknown>(externalProposalKey(projectId)));
+}
+
+/** Registration is an ownership boundary. Never fall back to the old tab's cache here. */
+export async function readRegisteredProposal(projectId: string): Promise<StoredExternalProposal | null> {
+  if (!projectStoreRemoteAvailable()) return loadExternalProposal(projectId);
+  const entry = await requestEntry(externalProposalKey(projectId));
+  if (!entry.found) return null;
+  const proposal = parseStoredExternalProposal(entry.value);
+  if (!proposal || (typeof entry.value === 'object' && entry.value && 'status' in entry.value
+    && entry.value.status === 'drafting' && proposal.status !== 'drafting')) {
+    throw new Error('无法核对已保存的外部草案，已暂停接收工具调用。');
+  }
+  return proposal;
 }
 
 export async function saveExternalProposal(

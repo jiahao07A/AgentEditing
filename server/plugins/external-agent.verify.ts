@@ -38,9 +38,10 @@ const operations = {
     projectId: string,
     ownerId: string,
     baseRevision: string,
-    _allowExistingBrowserOwner?: boolean,
+    allowBrowserTakeover?: boolean,
   ) => {
     calls.claimBrowserOwnership += 1;
+    if (ownerId === 'older-window' && allowBrowserTakeover === false) return { status: 'blocked' as const };
     if (staleBrowserRevision) return { status: 'stale' as const, currentRevision: 'authoritative-revision' };
     return {
       status: 'claimed' as const,
@@ -371,9 +372,7 @@ try {
   const wrongCapabilityHeaders = {
     'X-OpenChatCut-Editor-Registration': 'w'.repeat(43),
   };
-  // A different window without the live capability may still re-claim a
-  // same-revision project (claim gate re-issues ownership); capability-based
-  // anti-spoof lives at the poll/call layer below.
+  // A stale renewal must not rotate the persisted ownership epoch.
   const claimCount = calls.claimBrowserOwnership;
   assert.equal((await requestBridge('/register', {
     ...registerRequest,
@@ -381,9 +380,13 @@ try {
       ...Object.fromEntries(new Headers(registerRequest.headers)),
       ...wrongCapabilityHeaders,
     },
-  })).status, 200);
-  assert.equal(calls.claimBrowserOwnership, claimCount + 1,
-    'a capability-less browser re-claims ownership through the normal gate');
+  })).status, 409);
+  assert.equal(calls.claimBrowserOwnership, claimCount);
+  assert.equal((await requestBridge('/register', {
+    ...registerRequest,
+    body: JSON.stringify({ projectId: 'project-a', editorId: 'older-window', baseRevision: 'rev-a', tools: [], reconnectOnly: true }),
+  })).status, 409, 'an automatic retry cannot reclaim from the newer window');
+  assert.equal(calls.registerEditor, registerCount + 1);
   assert.equal((await requestBridge(
     '/poll?projectId=project-a&editorId=editor-a&baseRevision=rev-a',
     { headers: wrongCapabilityHeaders },
