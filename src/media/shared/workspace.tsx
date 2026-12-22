@@ -1,3 +1,4 @@
+import { useT } from '../../i18n/locale';
 import { createContext, useContext, type ReactNode } from 'react';
 import type { ProjectDoc } from '../../editor/types';
 import { activeTimeline } from '../../editor/types';
@@ -15,16 +16,17 @@ const Workspace = createContext<
 export const useSharedWorkspace = () => useContext(Workspace);
 
 export function SharedWorkspace({ children, ...host }: Host & { children: ReactNode }) {
+  const t = useT();
   const { getDoc, applyDoc, project } = host;
   async function placeSelection(id: string, track?: string, from = 0) {
     const base = getDoc();
     const bins = await readBins();
     const select = bins.selects.find((s) => s.id === id && !s.archived);
     const source = bins.sources.find((s) => s.id === select?.source);
-    if (!source || !select) throw Error('精选已失效，请刷新');
+    if (!source || !select) throw Error(t('精选已失效，请刷新'));
     const status = await inspectSources([source.asset.src]);
-    if (status[source.asset.src]?.stamp !== source.stamp) throw Error('原片离线或已换版');
-    if (getDoc() !== base) throw Error('工程已改变，请重试');
+    if (status[source.asset.src]?.stamp !== source.stamp) throw Error(t('原片离线或已换版'));
+    if (getDoc() !== base) throw Error(t('工程已改变，请重试'));
     const { fps } = activeTimeline(base);
     const sourceIn = Math.ceil(select.inSec * fps - 1e-6);
     const to = from + Math.floor(select.outSec * fps + 1e-6) - sourceIn;
@@ -50,7 +52,7 @@ export function SharedWorkspace({ children, ...host }: Host & { children: ReactN
         )
       : registerSource(base, source, select).doc;
     if (next !== base) applyDoc(next);
-    showAppToast(next === base ? '已在本工程中' : track ? '已放入时间线' : '已加入本工程');
+    showAppToast(next === base ? t('已在本工程中') : track ? t('已放入时间线') : t('已加入本工程'));
   }
   return (
     <Workspace.Provider

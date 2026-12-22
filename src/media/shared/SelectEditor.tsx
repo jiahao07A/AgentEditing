@@ -1,3 +1,4 @@
+import { useT } from '../../i18n/locale';
 import { useRef, useState } from 'react';
 import type { Select, SharedSource } from '../../../shared/shared-bins';
 
@@ -14,6 +15,7 @@ export function SelectEditor({
   save: (next: Select) => void;
   cancel: () => void;
 }) {
+  const t = useT();
   const [s, set] = useState(initial);
   const video = useRef<HTMLVideoElement>(null);
   const duration = source.asset.durationInFrames / source.fps;
@@ -53,11 +55,11 @@ export function SelectEditor({
       }}
     >
       <div className="sb-row">
-        <strong>{licenseOnly ? '原片使用范围' : '编辑精选'}</strong>
+        <strong>{licenseOnly ? t('原片使用范围') : t('编辑精选')}</strong>
         <button type="button" onClick={cancel}>
-          取消
+          {t('取消')}
         </button>
-        <button className="sb-primary">保存</button>
+        <button className="sb-primary">{t('保存')}</button>
       </div>
       {!licenseOnly && source.asset.kind !== 'image' && (
         <>
@@ -70,36 +72,36 @@ export function SelectEditor({
           />
           <div className="sb-row">
             <button type="button" onClick={() => mark('inSec')}>
-              标记入点
+              {t('标记入点')}
             </button>
             <button type="button" onClick={() => mark('outSec')}>
-              标记出点
+              {t('标记出点')}
             </button>
-            <small>原片 {duration.toFixed(2)} 秒</small>
+            <small>{t('原片 {duration} 秒', { duration: duration.toFixed(2) })}</small>
           </div>
           <div className="sb-pair">
-            {time('inSec', '源入点 / 秒')}
-            {time('outSec', '源出点 / 秒')}
-            {time('head', '前余量 / 秒')}
-            {time('tail', '后余量 / 秒')}
+            {time('inSec', t('源入点 / 秒'))}
+            {time('outSec', t('源出点 / 秒'))}
+            {time('head', t('前余量 / 秒'))}
+            {time('tail', t('后余量 / 秒'))}
           </div>
         </>
       )}
-      {!licenseOnly && text('name', '精选名称')}
-      {text('tags', '标签')}
-      {text('purpose', '用途')}
-      <strong>来源与授权</strong>
-      {text('origin', '来源或原页')}
-      {text('author', '作者')}
-      {text('license', '许可与适用范围')}
-      {text('checked', '核对日期')}
+      {!licenseOnly && text('name', t('精选名称'))}
+      {text('tags', t('标签'))}
+      {text('purpose', t('用途'))}
+      <strong>{t('来源与授权')}</strong>
+      {text('origin', t('来源或原页'))}
+      {text('author', t('作者'))}
+      {text('license', t('许可与适用范围'))}
+      {text('checked', t('核对日期'))}
       <label>
         <input type="checkbox" checked={s.allowed} onChange={(e) => set({ ...s, allowed: e.target.checked })} />
-        许可允许剪辑使用
+        {t('许可允许剪辑使用')}
       </label>
       <label>
         <input type="checkbox" checked={s.portable} onChange={(e) => set({ ...s, portable: e.target.checked })} />
-        允许随工程分发原片
+        {t('允许随工程分发原片')}
       </label>
     </form>
   );

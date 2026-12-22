@@ -1,3 +1,4 @@
+import { useT } from '../../i18n/locale';
 import { useEffect, useRef, useState } from 'react';
 import { addSource, checkBins, emptyBins, licensed, type Select, type SharedBins } from '../../../shared/shared-bins';
 import { activeTimeline, type MediaAsset } from '../../editor/types';
@@ -22,10 +23,11 @@ export function SharedTabs({
   open(ids: string[] | null): void;
   selected: MediaAsset[];
 }) {
+  const t = useT();
   return (
     <div className="sb-tabs">
       <button aria-pressed={!shared} onClick={() => open(null)}>
-        本工程
+        {t('本工程')}
       </button>
       <button
         aria-pressed={shared}
@@ -36,11 +38,11 @@ export function SharedTabs({
         }}
         onClick={() => open([])}
       >
-        共享媒体夹
+        {t('共享媒体夹')}
       </button>
       {!shared && selected.length === 1 && <ProjectLicense key={selected[0]!.id} asset={selected[0]!} />}
       {!shared && selected.length > 0 && (
-        <button onClick={() => open(selected.map((a) => a.id))}>收录所选 ({selected.length})</button>
+        <button onClick={() => open(selected.map((a) => a.id))}>{t('收录所选 ({count})', { count: selected.length })}</button>
       )}
     </div>
   );
@@ -54,6 +56,7 @@ interface Props {
   clearCollect(): void;
 }
 export function SharedPanel({ assets, fps, used, collectIds, clearCollect }: Props) {
+  const t = useT();
   const workspace = useSharedWorkspace();
   const [bins, setBins] = useState(emptyBins);
   const [status, setStatus] = useState<Status>({});
@@ -70,7 +73,7 @@ export function SharedPanel({ assets, fps, used, collectIds, clearCollect }: Pro
   const [busy, setBusy] = useState(false);
   const lifetime = useRef(new AbortController());
   const current = bins.folders.find((f) => f.id === folder);
-  const path = current ? folderPath(current, bins.folders) : '根目录';
+  const path = current ? folderPath(current, bins.folders) : t('根目录');
   const doc = workspace?.getDoc();
   const tl = doc && activeTimeline(doc);
   const item = tl?.items.find((i) => i.id === tl.selectedId);
@@ -115,13 +118,13 @@ export function SharedPanel({ assets, fps, used, collectIds, clearCollect }: Pro
   }
   function collectItem(next: SharedBins) {
     const asset = assets.find((a) => a.id === item?.sourceAssetId);
-    if (!asset || !item || item.src !== asset.src) throw Error('无法确认该片段的原片');
+    if (!asset || !item || item.src !== asset.src) throw Error(t('无法确认该片段的原片'));
     addSource(next, asset, fps, folder, asset.kind === 'image' ? undefined : usableRange(item, fps));
   }
   function folderOptions() {
     return (
       <>
-        <option value="">根目录</option>
+        <option value="">{t('根目录')}</option>
         {bins.folders.map((f) => (
           <option key={f.id} value={f.id}>
             {folderPath(f, bins.folders)}
@@ -154,10 +157,10 @@ export function SharedPanel({ assets, fps, used, collectIds, clearCollect }: Pro
   const chosen = checked.filter((id) => visible.includes(id));
   const editSource = edit && byId.get(edit.source);
   return (
-    <section className="sb" aria-label="共享媒体夹">
+    <section className="sb" aria-label={t('共享媒体夹')}>
       {error && (
         <div role="alert">
-          {error} <button onClick={refresh}>刷新</button>
+          {error} <button onClick={refresh}>{t('刷新')}</button>
         </div>
       )}
       {edit && editSource ? (
@@ -197,7 +200,7 @@ export function SharedPanel({ assets, fps, used, collectIds, clearCollect }: Pro
             }
           >
             <select
-              aria-label="共享夹"
+              aria-label={t('共享夹')}
               value={folder ?? ''}
               onChange={(e) => {
                 open(e.target.value || undefined);
@@ -217,36 +220,36 @@ export function SharedPanel({ assets, fps, used, collectIds, clearCollect }: Pro
                   })
                 }
               >
-                将 {collectIds.length} 项收录至 {path}
+                {t('将 {count} 项收录至 {path}', { count: collectIds.length, path })}
               </button>
-              <button onClick={clearCollect}>取消</button>
+              <button onClick={clearCollect}>{t('取消')}</button>
             </div>
           )}
           <div className="sb-row">
             <input
-              aria-label="搜索精选"
-              placeholder="名称、标签、用途"
+              aria-label={t('搜索精选')}
+              placeholder={t('名称、标签、用途')}
               value={filter}
               onChange={(e) => setFilter(e.target.value)}
             />
-            <select aria-label="类型" value={kind} onChange={(e) => setKind(e.target.value)}>
-              <option value="">类型</option>
-              <option value="video">视频</option>
-              <option value="image">图片</option>
-              <option value="audio">音频</option>
+            <select aria-label={t('类型')} value={kind} onChange={(e) => setKind(e.target.value)}>
+              <option value="">{t('类型')}</option>
+              <option value="video">{t('视频')}</option>
+              <option value="image">{t('图片')}</option>
+              <option value="audio">{t('音频')}</option>
             </select>
           </div>
           <div className="sb-row">
-            <select aria-label="状态" value={condition} onChange={(e) => setCondition(e.target.value)}>
-              <option value="">全部状态</option>
-              <option value="online">在线</option>
-              <option value="offline">离线或换版</option>
-              <option value="used">已使用</option>
-              <option value="unused">未使用</option>
-              <option value="portrait">竖屏</option>
-              <option value="landscape">横屏</option>
+            <select aria-label={t('状态')} value={condition} onChange={(e) => setCondition(e.target.value)}>
+              <option value="">{t('全部状态')}</option>
+              <option value="online">{t('在线')}</option>
+              <option value="offline">{t('离线或换版')}</option>
+              <option value="used">{t('已使用')}</option>
+              <option value="unused">{t('未使用')}</option>
+              <option value="portrait">{t('竖屏')}</option>
+              <option value="landscape">{t('横屏')}</option>
             </select>
-            <input placeholder="最短秒数" type="number" min={0} value={min} onChange={(e) => setMin(e.target.value)} />
+            <input placeholder={t('最短秒数')} type="number" min={0} value={min} onChange={(e) => setMin(e.target.value)} />
             <button
               aria-pressed={archive}
               onClick={() => {
@@ -254,17 +257,17 @@ export function SharedPanel({ assets, fps, used, collectIds, clearCollect }: Pro
                 check([]);
               }}
             >
-              {archive ? '返回精选' : '归档'}
+              {archive ? t('返回精选') : t('归档')}
             </button>
           </div>
           <small>
-            {cards.length} 项 · 已选 {chosen.length} 项 · 拖到轨道可直接放置
+            {t('{count} 项 · 已选 {selected} 项 · 拖到轨道可直接放置', { count: cards.length, selected: chosen.length })}
           </small>
           {chosen.length > 0 && (
             <div className="sb-row">
-              <button onClick={() => check([])}>清除选择</button>
+              <button onClick={() => check([])}>{t('清除选择')}</button>
               <select
-                aria-label="移动精选"
+                aria-label={t('移动精选')}
                 value="-"
                 onChange={(e) =>
                   void change((b) => {
@@ -273,7 +276,7 @@ export function SharedPanel({ assets, fps, used, collectIds, clearCollect }: Pro
                 }
               >
                 <option value="-" disabled>
-                  移动到…
+                  {t('移动到…')}
                 </option>
                 {folderOptions()}
               </select>
@@ -281,9 +284,9 @@ export function SharedPanel({ assets, fps, used, collectIds, clearCollect }: Pro
           )}
           {!cards.length && (
             <div className="sb-empty">
-              暂无匹配的精选
+              {t('暂无匹配的精选')}
               <br />
-              从本工程多选收录，或直接导入原片。
+              {t('从本工程多选收录，或直接导入原片。')}
             </div>
           )}
           {cards.map(({ s, source, a, online, inUse }) => (
@@ -291,7 +294,7 @@ export function SharedPanel({ assets, fps, used, collectIds, clearCollect }: Pro
               <div className="sb-row">
                 <input
                   type="checkbox"
-                  aria-label={'选择 ' + s.name}
+                  aria-label={t('选择 {name}', { name: s.name })}
                   checked={checked.includes(s.id)}
                   onChange={(e) => check(e.target.checked ? [...checked, s.id] : checked.filter((id) => id !== s.id))}
                 />
@@ -303,50 +306,51 @@ export function SharedPanel({ assets, fps, used, collectIds, clearCollect }: Pro
                   {s.name}
                 </strong>
                 <small className={online ? 'sb-ok' : 'sb-warn'}>
-                  {online ? '在线' : status[a.src] ? '已换版' : '离线'}
+                  {online ? t('在线') : status[a.src] ? t('已换版') : t('离线')}
                 </small>
               </div>
               <small>
-                {source.reference ? '引用原片' : '库内副本'} · {a.width ? a.width + '×' + a.height : '音频'} ·{' '}
-                {(s.outSec - s.inSec).toFixed(2)} 秒 · {inUse ? '已用' : '未用'}
+                {source.reference ? t('引用原片') : t('库内副本')} · {a.width ? a.width + '×' + a.height : t('音频')} ·{' '}
+                {t('{seconds} 秒', { seconds: (s.outSec - s.inSec).toFixed(2) })} · {inUse ? t('已用') : t('未用')}
               </small>
               <small>
-                源 {s.inSec.toFixed(2)}–{s.outSec.toFixed(2)} 秒 · {licensed(s) ? '已核许可' : '待核许可'} {s.tags}
+                {t('源 {start}–{end} 秒', { start: s.inSec.toFixed(2), end: s.outSec.toFixed(2) })} · {licensed(s) ? t('已核许可') : t('待核许可')} {s.tags}
               </small>
               {preview === s.id && online && <Preview source={source} s={s} />}
               <div className="sb-row">
                 <button disabled={!online} onClick={() => show(preview === s.id ? '' : s.id)}>
-                  {preview === s.id ? '收起' : '循环预览'}
+                  {preview === s.id ? t('收起') : t('循环预览')}
                 </button>
                 {!archive && (
                   <button disabled={!online} onClick={() => workspace?.drop(s.id)}>
-                    加入本工程
+                    {t('加入本工程')}
                   </button>
                 )}
-                <button onClick={() => setEdit(s)}>编辑</button>
+                <button onClick={() => setEdit(s)}>{t('编辑')}</button>
               </div>
               <details>
-                <summary>来源、使用位置与更多操作</summary>
+                <summary>{t('来源、使用位置与更多操作')}</summary>
                 <small>
-                  {a.sourceFilename ?? a.name} · {s.origin || '未注明来源'} · {s.author} · {s.license} {s.checked}
+                  {a.sourceFilename ?? a.name} · {s.origin || t('未注明来源')} · {s.author} · {s.license} {s.checked}
                 </small>
                 <small>
-                  {s.portable ? '可随工程分发' : '未许可分发原片'} · {s.purpose}
+                  {s.portable ? t('可随工程分发') : t('未许可分发原片')} · {s.purpose}
                 </small>
-                {doc?.timelines.flatMap((t) =>
-                  t.items
+                {doc?.timelines.flatMap((timeline) =>
+                  timeline.items
                     .filter((i) => i.src === a.src)
                     .map((i) => (
-                      <small key={t.id + i.id}>
-                        {t.name} · 时间线 {i.startFrame}–{i.startFrame + i.durationInFrames} 帧 · 源 {i.srcInFrame ?? 0}{' '}
-                        帧起
+                      <small key={timeline.id + i.id}>
+                        {timeline.name} · {t('时间线 {start}–{end} 帧 · 源 {source} 帧起', {
+                          start: i.startFrame, end: i.startFrame + i.durationInFrames, source: i.srcInFrame ?? 0,
+                        })}
                       </small>
                     )),
                 )}
                 <div className="sb-row">
                   {!archive && (
-                    <button onClick={() => setEdit({ ...s, id: crypto.randomUUID(), name: s.name + ' · 精选' })}>
-                      另存选段
+                    <button onClick={() => setEdit({ ...s, id: crypto.randomUUID(), name: t('{name} · 精选', { name: s.name }) })}>
+                      {t('另存选段')}
                     </button>
                   )}
                   <button
@@ -356,7 +360,7 @@ export function SharedPanel({ assets, fps, used, collectIds, clearCollect }: Pro
                       })
                     }
                   >
-                    {archive ? '还原' : '归档'}
+                    {archive ? t('还原') : t('归档')}
                   </button>
                   {s.folder && (
                     <button
@@ -366,11 +370,11 @@ export function SharedPanel({ assets, fps, used, collectIds, clearCollect }: Pro
                         })
                       }
                     >
-                      移出此夹
+                      {t('移出此夹')}
                     </button>
                   )}
                 </div>
-                {!online && <small>请重连原盘后刷新。不同版本请另行收录，原工程不会被替换。</small>}
+                {!online && <small>{t('请重连原盘后刷新。不同版本请另行收录，原工程不会被替换。')}</small>}
               </details>
             </article>
           ))}

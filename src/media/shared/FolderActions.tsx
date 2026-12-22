@@ -1,3 +1,4 @@
+import { useT } from '../../i18n/locale';
 import { useState, type MouseEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import type { MediaFolder } from '../../editor/types';
@@ -17,6 +18,7 @@ interface Props {
 }
 
 export function FolderActions({ folder, children, moveOptions, saveName, move, collect, refresh, importHere }: Props) {
+  const t = useT();
   const menu = useAssetMenu();
   const [action, setAction] = useState<'new' | 'rename'>();
   const [name, setName] = useState('');
@@ -38,20 +40,20 @@ export function FolderActions({ folder, children, moveOptions, saveName, move, c
     <>
       <div className="sb-row" onContextMenu={open}>
         {children}
-        <button className="cc-media-icon" aria-label="新建共享夹" title="新建共享夹" onClick={() => edit(false)}>
+        <button className="cc-media-icon" aria-label={t('新建共享夹')} title={t('新建共享夹')} onClick={() => edit(false)}>
           <Icon name="folderPlus" size={18} />
         </button>
         <button
           className="cc-media-icon"
-          aria-label="共享夹操作"
-          title="共享夹操作"
+          aria-label={t('共享夹操作')}
+          title={t('共享夹操作')}
           aria-expanded={!!menu.position}
           onClick={open}
         >
           <Icon name="more" size={18} />
         </button>
         <button className="sb-primary" onClick={importHere}>
-          导入素材
+          {t('导入素材')}
         </button>
       </div>
       {menu.position &&
@@ -66,14 +68,14 @@ export function FolderActions({ folder, children, moveOptions, saveName, move, c
               className="cc-media-popover cc-media-toolbar-menu-fixed"
               style={{ ...menu.position, width: 152 }}
               role="group"
-              aria-label="共享夹操作"
+              aria-label={t('共享夹操作')}
             >
-              <button onClick={() => edit(false)}>新建共享夹</button>
+              <button onClick={() => edit(false)}>{t('新建共享夹')}</button>
               {folder && (
                 <>
-                  <button onClick={() => edit(true)}>重命名</button>
+                  <button onClick={() => edit(true)}>{t('重命名')}</button>
                   <select
-                    aria-label="移动共享夹"
+                    aria-label={t('移动共享夹')}
                     value="-"
                     onChange={(e) => {
                       menu.close();
@@ -81,7 +83,7 @@ export function FolderActions({ folder, children, moveOptions, saveName, move, c
                     }}
                   >
                     <option disabled value="-">
-                      移动到…
+                      {t('移动到…')}
                     </option>
                     {moveOptions}
                   </select>
@@ -89,13 +91,13 @@ export function FolderActions({ folder, children, moveOptions, saveName, move, c
               )}
               {collect && (
                 <button
-                  title="只保存原片和选段，不复制变速、字幕或特效"
+                  title={t('只保存原片和选段，不复制变速、字幕或特效')}
                   onClick={() => {
                     menu.close();
                     collect();
                   }}
                 >
-                  收录时间线所选片段
+                  {t('收录时间线所选片段')}
                 </button>
               )}
               <button
@@ -104,7 +106,7 @@ export function FolderActions({ folder, children, moveOptions, saveName, move, c
                   refresh();
                 }}
               >
-                刷新
+                {t('刷新')}
               </button>
             </div>
           </>,
@@ -113,7 +115,7 @@ export function FolderActions({ folder, children, moveOptions, saveName, move, c
       {action &&
         createPortal(
           <PromptDialog
-            prompt={{ title: action === 'new' ? '新建共享夹' : '重命名共享夹', initialValue: '', onSubmit: submit }}
+            prompt={{ title: action === 'new' ? t('新建共享夹') : t('重命名共享夹'), initialValue: '', onSubmit: submit }}
             promptValue={name}
             onPromptValue={setName}
             onSubmitPrompt={submit}

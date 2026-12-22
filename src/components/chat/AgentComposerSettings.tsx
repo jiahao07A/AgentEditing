@@ -66,17 +66,17 @@ export function AgentComposerSettings(props: AgentComposerSettingsProps) {
           : t('Ask 模式：时间线提案等待你应用；工具直接执行，关键选项仍会询问。')}
       </div>
       <label style={{display:'flex',alignItems:'center',justifyContent:'space-between',padding:'8px 10px 4px',fontSize:12,color:theme.text}}>
-        共享素材访问
+        {t('共享素材访问')}
         <select value={settings.sharedMedia ?? 'off'} style={{background:theme.panel,color:theme.text,fontSize:12}}
           onChange={e=>onSettingsChange({sharedMedia:e.target.value as AgentSettings['sharedMedia']})}>
-          <option value="off">关闭</option>
-          <option value="text">仅搜索文字</option>
-          <option value="preview">允许发图看片</option>
-          <option value="edit">看片并引入原片</option>
+          <option value="off">{t('关闭')}</option>
+          <option value="text">{t('仅搜索文字')}</option>
+          <option value="preview">{t('允许发图看片')}</option>
+          <option value="edit">{t('看片并引入原片')}</option>
         </select>
       </label>
       <div style={{fontSize:11,color:theme.textDim,padding:'0 10px 6px'}}>
-        内置 Agent 和已连接的 MCP 共用。看片会向模型发送源帧和合成画面。引入只登记选中的整条原片。
+        {t('内置 Agent 和已连接的 MCP 共用。看片会向模型发送源帧和合成画面。引入只登记选中的整条原片。')}
       </div>
       <div style={{ padding: '8px 10px 4px', color: theme.text, fontSize: 12.5 }}>{t('MG 质量')}</div>
       <div style={{ display: 'flex', gap: 4, padding: '0 10px' }}>

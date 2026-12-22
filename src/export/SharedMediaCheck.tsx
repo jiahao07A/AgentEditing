@@ -1,9 +1,11 @@
+import { useT } from '../i18n/locale';
 import { useEffect, useState } from 'react';
 import type { ProjectDoc } from '../editor/types';
 import { inspectSources, type Status } from '../media/shared/client';
 import { licensed } from '../../shared/shared-bins';
 
 export function SharedMediaCheck({ project }: { project: ProjectDoc }) {
+  const t = useT();
   const [status, setStatus] = useState<Status>();
   const [failed, setFailed] = useState(false);
   const assets = new Map(project.assets.map((a) => [a.id, a]));
@@ -33,7 +35,7 @@ export function SharedMediaCheck({ project }: { project: ProjectDoc }) {
     };
   }, [sources]);
   if (!clips.length) return null;
-  const rows = clips.map(({ t, i, s, src, pinned }) => {
+  const rows = clips.map(({ t: timeline, i, s, src, pinned }) => {
     const online = failed
       ? '无法核对'
       : !status
@@ -45,27 +47,21 @@ export function SharedMediaCheck({ project }: { project: ProjectDoc }) {
             : '在线';
     const start = i.srcInFrame ?? 0;
     return {
-      key: t.id + i.id,
+      key: timeline.id + i.id,
       name: s.name,
       online,
       license: licensed(s),
-      detail:
-        t.name +
-        ' · 时间线 [' +
-        i.startFrame +
-        ', ' +
-        (i.startFrame + i.durationInFrames) +
-        ') 帧 · 源 ' +
-        (start / t.fps).toFixed(2) +
-        '–' +
-        ((start + i.durationInFrames * (i.playbackRate ?? 1)) / t.fps).toFixed(2) +
-        ' 秒',
+      detail: timeline.name + ' · ' + t('时间线 [{from}, {to}) 帧 · 源 {start}–{end} 秒', {
+        from: i.startFrame, to: i.startFrame + i.durationInFrames,
+        start: (start / timeline.fps).toFixed(2),
+        end: ((start + i.durationInFrames * (i.playbackRate ?? 1)) / timeline.fps).toFixed(2),
+      }),
       source: [
-        s.origin || '来源未填',
+        s.origin || t('来源未填'),
         s.author,
-        s.license || '许可未填',
+        s.license || t('许可未填'),
         s.checked,
-        s.portable ? '可随工程分发' : '原片不可随工程分发',
+        s.portable ? t('可随工程分发') : t('原片不可随工程分发'),
       ]
         .filter(Boolean)
         .join(' · '),
@@ -75,13 +71,14 @@ export function SharedMediaCheck({ project }: { project: ProjectDoc }) {
   return (
     <details className="cc-export-progress" style={{ fontSize: 12, lineHeight: 1.65, marginBottom: 12 }}>
       <summary style={{ cursor: 'pointer' }}>
-        共享素材交付检查 · {rows.length} 个镜头{warnings ? ' · ' + warnings + ' 项待核对' : ''}
+        {t('共享素材交付检查 · {count} 个镜头', { count: rows.length })}
+        {warnings ? ' · ' + t('{count} 项待核对', { count: warnings }) : ''}
       </summary>
       {rows.map((row) => (
         <div key={row.key} style={{ paddingBlock: 6, overflowWrap: 'anywhere' }}>
           <strong>
-            {row.name} · {row.online}
-            {!row.license ? ' · 许可待核对' : ''}
+            {row.name} · {t(row.online)}
+            {!row.license ? ' · ' + t('许可待核对') : ''}
           </strong>
           <div>{row.detail}</div>
           <div>{row.source}</div>
