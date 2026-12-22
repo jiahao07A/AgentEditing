@@ -6,6 +6,7 @@ import type { EditorBootstrapInfo } from '../../../shared/editor-auth-transport'
 import { editorBootstrapInfo } from '../../agent/editor-credential';
 import { theme, themeAlpha } from '../../theme';
 import { useT } from '../../i18n/locale';
+import { CodexConnection } from './CodexConnection';
 import { Icon } from '../icons';
 import { qwenWorkConnectJson } from './mcpClientConfig';
 import claudeSvg from '../../../assets/vendor-icons/claude-color.svg?raw';
@@ -157,7 +158,7 @@ function ConnectButton({ client, onStatus }: { client: ClientSnippet['client']; 
       }}
     >
       <Icon name={state === 'done' ? 'check' : 'plug'} size={11} />
-      {busy ? t('连接中…') : state === 'done' ? t('已连接') : state === 'error' ? t('连接失败') : t('连接')}
+      {busy ? t('连接中…') : state === 'done' ? t('已配置') : state === 'error' ? t('连接失败') : t('连接')}
     </button>
   );
 }
@@ -215,7 +216,15 @@ const snippetStyle: React.CSSProperties = {
   margin: 0, whiteSpace: 'pre-wrap', overflowX: 'visible',
 };
 
-export function McpGuideDialog({ onClose }: { onClose: () => void }) {
+function PrivateConfig({ value, label }: { value: () => string; label: string }) {
+  const [visible, setVisible] = useState(false);
+  return <details onToggle={event => setVisible(event.currentTarget.open)}>
+    <summary style={{ cursor: 'pointer' }}>{label}</summary>
+    {visible && <pre style={snippetStyle}>{value()}</pre>}
+  </details>;
+}
+
+export function McpGuideDialog({ onClose, projectId, projectName }: { onClose: () => void; projectId?: string; projectName?: string }) {
   const t = useT();
   const endpoint = `${window.location.origin}/api/external-mcp/mcp`;
   const [connection, setConnection] = useState<EditorBootstrapInfo | null>(null);
@@ -258,6 +267,7 @@ export function McpGuideDialog({ onClose }: { onClose: () => void }) {
           <button type="button" onClick={onClose} style={{ marginLeft: 'auto', padding: '3px 9px' }}>{t('关闭')}</button>
         </div>
 
+        {connection && <CodexConnection key={projectId ?? 'dashboard'} dev={!!connection.isolatedDev} endpoint={endpoint} projectId={projectId} projectName={projectName} />}
         <div style={cardStyle}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <span style={{ fontSize: 12, fontWeight: 600 }}>{t('端点地址')}</span>
@@ -272,14 +282,13 @@ export function McpGuideDialog({ onClose }: { onClose: () => void }) {
             <div style={{ color: theme.textMuted, fontSize: 12, lineHeight: 1.55 }}>
               {t('在客户端仅供本机使用的项目设置中新增名为 agentediting-dev 的 Streamable HTTP 服务，填写上方端点和下方请求头。保留安装版的 openchatcut 配置，不要改动全局环境变量或将令牌提交到 Git。')}
             </div>
-            <details style={{ color: theme.textMuted, fontSize: 12 }}>
-              <summary style={{ cursor: 'pointer' }}>{t('显示开发版请求头，含私密令牌')}</summary>
-              <pre style={snippetStyle}>{`Authorization: Bearer ${connection.mcpToken}`}</pre>
-            </details>
+            <PrivateConfig label={t('显示开发版请求头，含私密令牌')} value={() => `Authorization: Bearer ${connection.mcpToken}`} />
           </div>
         ) : mcpToken ? (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-            {clientSnippets().map((snippet) => (
+            <details><summary style={{ cursor: 'pointer' }}>{t('其他客户端与手动连接')}</summary>
+            <PrivateConfig label={t('显示私密请求头')} value={() => `Authorization: Bearer ${mcpToken}`} />
+            {clientSnippets().filter(s => s.client !== 'codex' || (window.openChatCutDesktop?.platform && window.openChatCutDesktop.platform !== 'win32')).map((snippet) => (
               <div key={snippet.name} style={cardStyle}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                   {snippet.logo}
@@ -301,7 +310,7 @@ export function McpGuideDialog({ onClose }: { onClose: () => void }) {
                     )}
                   </div>
                 </div>
-                {snippet.mode === 'paste' ? <pre style={snippetStyle}>{qwenWorkConnectJson(endpoint, mcpToken)}</pre> : null}
+                {snippet.mode === 'paste' ? <PrivateConfig label={t('显示私密配置')} value={() => qwenWorkConnectJson(endpoint, mcpToken)} /> : null}
                 {connectStatus[snippet.client]?.message ? (
                   <div style={{ color: connectStatus[snippet.client].ok ? theme.accent : theme.danger, fontSize: 11 }}>
                     {connectStatus[snippet.client].message}
@@ -309,8 +318,9 @@ export function McpGuideDialog({ onClose }: { onClose: () => void }) {
                 ) : null}
               </div>
             ))}
+            </details>
             <div style={{ color: theme.textDim, fontSize: 11 }}>
-              {t('连接后重启对应客户端生效；Codex 需新开终端使环境变量生效。')}
+              {t('配置后请在目标客户端执行检查指令，确认实际连接。')}
             </div>
           </div>
         ) : (
@@ -335,7 +345,7 @@ export function McpGuideDialog({ onClose }: { onClose: () => void }) {
         </div>
 
         <div style={{ color: theme.textDim, fontSize: 11.5, lineHeight: 1.55, borderTop: `0.5px solid ${theme.borderLight}`, paddingTop: 8 }}>
-          {t('MCP 端点始终要求 Bearer 令牌。令牌在首次启动时生成并保存在本机，重启后保持不变，配置一次即可持续使用；OPENCHATCUT_MCP_TOKEN 环境变量可覆盖。令牌只在当前受信任编辑器会话中显示，不写入工程、聊天或浏览器存储。')}
+          {t('请勿分享私密请求头或配置截图。安装版优先读取 AGENTEDITING_OPENCHATCUT_TOKEN，兼容 OPENCHATCUT_MCP_TOKEN。开发版独立保存凭据。')}
         </div>
       </div>
     </div>

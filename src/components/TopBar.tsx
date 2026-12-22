@@ -91,7 +91,7 @@ export function TopBar({ projectId, projectName, canUndo, canRedo, exporting, ex
       <TopBarIconButton icon="undo" label={t('撤销')} onClick={() => invokeAction('undo', undefined, 'toolbar')} disabled={!canUndo} />
       <TopBarIconButton icon="redo" label={t('重做')} onClick={() => invokeAction('redo', undefined, 'toolbar')} disabled={!canRedo} />
       <TopBarIconButton icon="keyboard" label={t('编辑快捷键')} onClick={() => invokeAction('keyboard-shortcuts', undefined, 'toolbar')} />
-      <TopBarIconButton icon="plug" label={t('外部 Agent 接入 (MCP)')} onClick={() => setMcpOpen(true)} />
+      <TopBarIconButton icon="plug" label={t('在 Codex 中继续 / 外部 Agent')} onClick={() => setMcpOpen(true)} />
       <span id="cc-agent-change-log-slot" style={{ display: 'contents' }} />
       <TopBarIconButton icon="palette" label={t('设计风格(品牌)')} onClick={() => invokeAction('open-design', undefined, 'toolbar')} />
       <SkinPicker />
@@ -113,7 +113,7 @@ export function TopBar({ projectId, projectName, canUndo, canRedo, exporting, ex
       {/* No fallback: a dialog that is still loading shows nothing, exactly as it
           did before it was opened — the same treatment the other overlays get. */}
       <Suspense fallback={null}>
-        {mcpOpen && <McpGuideDialog onClose={() => setMcpOpen(false)} />}
+        {mcpOpen && <McpGuideDialog projectId={projectId} projectName={projectName} onClose={() => setMcpOpen(false)} />}
       </Suspense>
     </header>
   );
