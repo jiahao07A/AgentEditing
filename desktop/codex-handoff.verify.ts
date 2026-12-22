@@ -1,0 +1,26 @@
+import assert from 'node:assert/strict';
+import { codexHandoffUrl, handoffText, type CodexHandoff } from '../shared/codex-handoff.ts';
+
+const task: CodexHandoff = { task: 'broll', dev: true, projectId: 'demo_01', instanceId: crypto.randomUUID() };
+assert.notEqual(handoffText(task), handoffText({ ...task, instanceId: crypto.randomUUID() }));
+assert.throws(() => handoffText({ ...task, instanceId: undefined }));
+const hash = '#/editor/demo_01';
+const dir = 'D:/工作 区&name=abc?#90%';
+const url = new URL(codexHandoffUrl(task, hash, true, dir));
+assert.equal(url.protocol, 'codex:');
+assert.equal(url.hostname, 'new');
+assert.deepEqual([...url.searchParams.keys()], ['prompt', 'path']);
+assert.equal(url.searchParams.get('path'), dir);
+assert.equal(url.searchParams.get('prompt'), handoffText(task));
+assert.match(handoffText(task), /agentediting-dev.*demo_01.*requireBrowser=true.*manual.*applied/);
+assert.match(handoffText({ ...task, task: 'inspect' }), /只读/);
+assert.match(handoffText({ ...task, task: 'custom' }), /未给具体任务时等待/);
+assert.throws(() => codexHandoffUrl(task, '#/editor/other', true));
+assert.throws(() => codexHandoffUrl(task, hash, false));
+assert.throws(() => codexHandoffUrl(task, hash, true, '长'.repeat(800)));
+assert.throws(() => handoffText({ ...task, projectId: 'hello&url=bad' }));
+assert.throws(() => handoffText({ ...task, task: 'javascript:' as never }));
+const check = handoffText({ task: 'check', dev: false, checkId: crypto.randomUUID() });
+assert.match(check, /openchatcut_status/);
+assert.doesNotMatch(check, /demo_01|list_projects|begin_edit_session|Bearer/);
+console.log('Codex handoff passed: scoped desktop links, clipboard text, read-only checks and invalid targets');

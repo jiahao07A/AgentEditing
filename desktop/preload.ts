@@ -90,6 +90,9 @@ export interface DesktopInferenceApi {
 export interface OpenChatCutDesktopApi {
   getPathForFile(file: File): string | undefined;
   platform: NodeJS.Platform;
+  detectCodex(): Promise<boolean>;
+  chooseCodexWorkspace(): Promise<string | null>;
+  openCodex(request: import('../shared/codex-handoff').CodexHandoff, workspace?: string): Promise<boolean>;
   selectDirectory(defaultPath?: string): Promise<string | null>;
   selectExportDirectory(): Promise<DesktopExportDirectoryGrant | null>;
   selectExportFile(suggestedFilename: string): Promise<DesktopExportFileGrant | null>;
@@ -145,6 +148,9 @@ async function invokeDesktopUpdate(
 const api: OpenChatCutDesktopApi = {
   getPathForFile: (file) => webUtils.getPathForFile(file) || undefined,
   platform: process.platform,
+  detectCodex: () => ipcRenderer.invoke('openchatcut:codex', 'detect'),
+  chooseCodexWorkspace: () => ipcRenderer.invoke('openchatcut:codex', 'choose'),
+  openCodex: (request, workspace) => ipcRenderer.invoke('openchatcut:codex', 'open', request, workspace),
   selectDirectory: (defaultPath) =>
     ipcRenderer.invoke('openchatcut:select-directory', defaultPath) as Promise<string | null>,
   selectExportDirectory: () =>
