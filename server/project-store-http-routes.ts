@@ -1,10 +1,12 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
+  isBrowserOwner,
   isProjectStoreEntries,
   isProjectStoreKey,
   isProjectStoreRequest,
 } from '../shared/project-store-validation.ts';
 import type {
+  BrowserOwner,
   ProjectStoreMutationResponse,
   ProjectDocumentMutationResponse,
   ProjectStoreRequest,
@@ -25,7 +27,7 @@ export interface ProjectStoreHttpOperations {
   mergeEntries(entries: Record<string, unknown>): Promise<{ entries: Record<string, unknown> }>;
   purgeProject(projectId: string): Promise<void>;
   readSnapshot(): Promise<ProjectStoreResponse>;
-  setEntry(key: string, value: unknown): Promise<void>;
+  setEntry(key: string, value: unknown, browserOwner?: BrowserOwner): Promise<void>;
   rotateAgentSession(projectId: string): Promise<ProjectStoreMutationResponse>;
   updateAgentRunLease(
     input: Extract<ProjectStoreRequest, { operation: 'agent-run-lease' }>,
@@ -205,10 +207,12 @@ async function handleEntryMutation(
   if (req.method === 'PUT' && req.url === '/entry') {
     const body = await readBody(req);
     if (!isProjectStoreKey(body.key) || !Object.hasOwn(body, 'value')) throw new Error('invalid entry');
+    if (body.browserOwner !== undefined && (!body.key.startsWith('external-proposal:')
+      || !isBrowserOwner(body.browserOwner))) throw new Error('invalid browser owner');
     if (isProjectDocumentKey(body.key)) {
       throw new Error('project document writes require authoritative ownership');
     }
-    await operations.setEntry(body.key, body.value);
+    await operations.setEntry(body.key, body.value, body.browserOwner);
     sendProjectStoreJson(res, 200, { ok: true });
     return true;
   }

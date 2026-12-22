@@ -87,6 +87,31 @@ async function verifyConcurrentProjectIndexUpdates(): Promise<void> {
   assert.equal(stored.found, true);
   const ids = new Set((stored.value as Array<{ id: string }>).map((item) => item.id));
   assert.deepEqual(ids, new Set([first.id, second.id]));
+  const key = 'external-proposal:race-first';
+  const draft = { sessionId: 'first', status: 'drafting' };
+  const other = { sessionId: 'other', status: 'drafting' };
+  await setStoredEntry(key, draft);
+  await assert.rejects(setStoredEntry(key, other), /active draft/);
+  const pending = { ...draft, status: 'awaiting_review' };
+  await setStoredEntry(key, pending);
+  await assert.rejects(setStoredEntry(key, { ...other, status: 'cancelled' }), /active draft/);
+  assert.deepEqual((await getStoredEntry(key)).value, pending);
+  await setStoredEntry(key, { ...pending, status: 'rejected' });
+  await setStoredEntry(key, other);
+  assert.deepEqual((await getStoredEntry(key)).value, other);
+  const { withSerializedProjectStore } = await import('./project-store.ts');
+  const { renewedProjectEditOwnership, projectEditOwnershipKey } =
+    await import('../external-agent/project-edit-ownership-codec.ts');
+  const { executeProjectStoreRequest } = await import('../project-store-transport.ts');
+  const browserOwner = { ownerId: 'browser-b', epoch: 2 };
+  await withSerializedProjectStore(store => store.writeEntry(projectEditOwnershipKey(first.id),
+    renewedProjectEditOwnership({ projectId: first.id, ...browserOwner, ownerKind: 'browser', baseRevision: 'v1' }, 'v1')));
+  const write = { operation: 'set', key, value: { ...other, status: 'awaiting_review' }, browserOwner };
+  await executeProjectStoreRequest(write);
+  await assert.rejects(setStoredEntry(key, other, { ...browserOwner, epoch: 1 }), /no longer owned/);
+  await assert.rejects(setStoredEntry(key, other), /no longer owned/);
+  await assert.rejects(executeProjectStoreRequest({ ...write, browserOwner: { ...browserOwner, epoch: 0 } }), /invalid/);
+  assert.deepEqual((await getStoredEntry(key)).value, write.value);
 }
 
 const storeRoot = await mkdtemp(join(tmpdir(), 'openchatcut-project-store-'));

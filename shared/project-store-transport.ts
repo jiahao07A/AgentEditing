@@ -33,11 +33,16 @@ export interface ProjectDocumentMutationResponse extends ProjectStoreMutationRes
   ownershipEpoch?: number;
 }
 
+export interface BrowserOwner {
+  readonly ownerId: string;
+  readonly epoch: number;
+}
+
 export type ProjectStoreRequest =
   | { operation: 'snapshot' }
   | { operation: 'entry'; key: string }
   | { operation: 'merge'; entries: Record<string, unknown> }
-  | { operation: 'set'; key: string; value: unknown }
+  | { operation: 'set'; key: string; value: unknown; browserOwner?: BrowserOwner }
   | { operation: 'delete'; key: string }
   | { operation: 'purge-project'; projectId: string }
   | {
@@ -66,6 +71,7 @@ export type ProjectStoreRequest =
   }
   | {
     operation: 'agent-run-lease';
+    browserOwner?: BrowserOwner;
     key: string;
     runId: string;
     action: AgentRunLeaseAction;

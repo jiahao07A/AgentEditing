@@ -156,7 +156,9 @@ async function requestHttp(request: ProjectStoreRequest): Promise<ProjectStoreRe
     case 'set':
       path = '/entry';
       headers['Content-Type'] = 'application/json';
-      init = { ...init, method: 'PUT', body: JSON.stringify({ key: request.key, value: request.value }) };
+      init = { ...init, method: 'PUT', body: JSON.stringify({
+        key: request.key, value: request.value, browserOwner: request.browserOwner,
+      }) };
       break;
     case 'delete':
       path = `/entry?key=${encodeURIComponent(request.key)}`;

@@ -1,5 +1,5 @@
 import { parseAgentSessionGenerationRecord } from './agent-session-generation.ts';
-import type { ProjectStoreRequest } from './project-store-transport.ts';
+import type { BrowserOwner, ProjectStoreRequest } from './project-store-transport.ts';
 
 const VALID_KEY = /^(?!__proto__$)(?!prototype$)(?!constructor$)[a-zA-Z0-9:_-]{1,300}$/;const VALID_AGENT_PROJECT_ID = /^[a-zA-Z0-9_-]{1,160}$/;
 const SEMANTIC_EMBEDDING_DIMENSION = 512;
@@ -224,6 +224,7 @@ export function isProjectStoreEntries(value: unknown): value is Record<string, u
 
 const PROJECT_DOCUMENT_CAS_KEY = /^project:[a-zA-Z0-9_-]{1,160}$/;
 const AGENT_RUN_LEASE_KEYS: Record<string, true> = {
+  browserOwner: true,
   operation: true,
   key: true,
   runId: true,
@@ -273,6 +274,11 @@ function isProjectDocumentWriteRequest(value: Record<string, unknown>): boolean 
     && value.ownershipEpoch >= 1;
 }
 
+export function isBrowserOwner(value: unknown): value is BrowserOwner {
+  return isProjectStoreRecord(value) && Object.keys(value).length === 2
+    && typeof value.ownerId === 'string' && /^[a-zA-Z0-9_-]{1,200}$/.test(value.ownerId)
+    && typeof value.epoch === 'number' && Number.isSafeInteger(value.epoch) && value.epoch >= 1;
+}
 function isAgentRunLeaseRequest(value: Record<string, unknown>): boolean {
   const keys = Object.keys(value);
   const validLeaseToken = value.leaseToken === undefined
@@ -285,7 +291,8 @@ function isAgentRunLeaseRequest(value: Record<string, unknown>): boolean {
       && value.leaseMs >= 1_000
       && value.leaseMs <= 300_000);
   return keys.length >= 5
-    && keys.length <= 7
+    && keys.length <= 8
+    && (value.browserOwner === undefined || isBrowserOwner(value.browserOwner))
     && keys.every((key) => Object.hasOwn(AGENT_RUN_LEASE_KEYS, key))
     && isProjectStoreKey(value.key)
     && isAgentRuntimeKey(value.key)
@@ -354,8 +361,9 @@ export function isProjectStoreRequest(value: unknown): value is ProjectStoreRequ
       && !Object.keys(value.entries).some((key) => key.startsWith('export-recovery:'));
   }
   if (value.operation === 'set') {
-    return Object.keys(value).length === 3
+    return Object.keys(value).length === (value.browserOwner === undefined ? 3 : 4)
       && isProjectStoreKey(value.key)
+      && (value.browserOwner === undefined || (value.key.startsWith('external-proposal:') && isBrowserOwner(value.browserOwner)))
       && !value.key.startsWith('agent-session-generation:')
       && !value.key.startsWith('export-recovery:')
       && Object.hasOwn(value, 'value');

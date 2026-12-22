@@ -54,7 +54,7 @@ export async function executeProjectStoreRequest(
       if (/^project:[a-zA-Z0-9_-]{1,160}$/.test(request.key)) {
         throw new Error('project document writes require authoritative ownership CAS');
       }
-      await setStoredEntry(request.key, request.value);
+      await setStoredEntry(request.key, request.value, request.browserOwner);
       return { ok: true };
     case 'delete':
       await deleteStoredEntry(request.key);

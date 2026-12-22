@@ -1,14 +1,17 @@
 import { randomUUID } from 'node:crypto';
 import type {
+  BrowserOwner,
   AgentRunLeaseAction,
   AgentRunLeaseState,
   ProjectStoreMutationResponse,
 } from '../../shared/project-store-transport.ts';
 import {
   classifyAgentRuntimeStoreValue,
+  projectIdFromProjectStoreKey,
   isProjectStoreRecord,
 } from '../../shared/project-store-validation.ts';
 import { normalizeAgentRuntimeSidecar } from '../../src/persist/agentRuntimeCodec.ts';
+import { currentBrowserOwner, projectEditOwnershipKey } from '../external-agent/project-edit-ownership-codec.ts';
 import type {
   LockedProjectStore,
   StoredEntryValue,
@@ -21,6 +24,7 @@ export interface AgentRuntimeWriteInput {
 }
 
 export interface AgentRunLeaseInput {
+  browserOwner?: BrowserOwner;
   key: string;
   runId: string;
   action: AgentRunLeaseAction;
@@ -214,6 +218,14 @@ async function updateLease(
     const runs = Array.isArray(runtime?.runs) ? runtime.runs : [];
     const run = runs.find((item) => isProjectStoreRecord(item) && item.runId === input.runId);
     if (!runtime || !isProjectStoreRecord(run)) return mutationResponse(current, false);
+    // Check under the same store lock as the lease transfer. A renderer may
+    // finish reading the draft after a newer window has already taken over.
+    if (run.backend === 'external-connected' && input.action !== 'release') {
+      const projectId = projectIdFromProjectStoreKey(input.key);
+      if (!projectId) return mutationResponse(current, false);
+      const ownership = await store.readEntry(projectEditOwnershipKey(projectId));
+      if (!currentBrowserOwner(ownership.value, projectId, input.browserOwner)) return mutationResponse(current, false);
+    }
     const now = Date.now();
     const lease = acceptedLease(run, input, now);
     if (!lease) return mutationResponse(current, false);
