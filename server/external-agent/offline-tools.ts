@@ -23,7 +23,7 @@ import { TIMELINE_IMPORT_TOOL_SCHEMAS } from '../../src/agent/tools/schemas/time
 import { EXPORT_VIDEO_TOOL_SCHEMA } from '../../src/agent/tools/schemas/external-export-tools.js';
 
 const OFFLINE_TOOL_DESCRIPTIONS: Record<string, string> = {
-  begin_edit_session: 'Start an offline server draft. approvalMode must be auto; open the editor URL for manual approval.',
+  begin_edit_session: 'Offline requires auto. For a new draft pass reuseExisting=false. Omitting it resumes a saved checkpoint. Confirm before reusing it. Open the editor for manual approval.',
   review_edit_session: 'Atomically commit the complete offline draft and return terminal status applied, or write nothing.',
   edit_captions: 'Edit built-in caption template, style, layout, text, source, and language data. preset_* actions require the browser editor.',
 };

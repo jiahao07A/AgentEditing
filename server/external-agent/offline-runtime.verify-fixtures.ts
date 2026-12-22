@@ -133,13 +133,13 @@ export class MemoryPersistence implements OfflineEditPersistence {
 export function editSessionId(value: unknown): string {
   assert(value && typeof value === 'object' && 'editSessionId' in value);
   const id = value.editSessionId;
-  assert.equal(typeof id, 'string');
+  assert(typeof id === 'string');
   return id;
 }
 
 export function agentRunId(value: unknown): string {
   assert(value && typeof value === 'object' && 'agentRunId' in value);
   const id = value.agentRunId;
-  assert.equal(typeof id, 'string');
+  assert(typeof id === 'string');
   return id;
 }

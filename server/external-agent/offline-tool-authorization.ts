@@ -29,7 +29,7 @@ export function assertOfflineToolAllowed(
   if (!isExternalServerDirectTool(name)) {
     throw new ExternalEditorCallError(
       'rejected',
-      `Tool ${name} requires the browser editor. Open ${editorUrl} for visual/canvas inspection, generation, upload, network, preset, render, or export tools.`,
+      `Tool ${name} requires the browser editor. Open ${editorUrl} for visual/canvas inspection, generation, upload, network, preset or browser render tools. Check the current catalog for offline export_video.`,
     );
   }
   if (!isExternalServerDirectCall(name, args)) {

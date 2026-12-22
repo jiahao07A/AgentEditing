@@ -40,6 +40,8 @@ const PROGRESSIVE_BOOT_NAMES = [
   'read_project',
   'read_timeline',
   'read_agent_artifact',
+  'list_edit_sessions',
+  'recover_edit_session',
   'begin_edit_session',
   'get_edit_session',
   'review_edit_session',
@@ -61,12 +63,17 @@ export function initialMcpToolExposure(mode: McpToolExposureMode): McpToolExposu
   return { mode, names: [...PROGRESSIVE_BOOT_NAMES], revision: 1 };
 }
 
+export function effectiveExposureMode(exposure: McpToolExposure, tools: readonly Tool[]): McpToolExposureMode {
+  return exposure.mode === 'progressive' && !tools.some(t => t.name === 'ToolSearch' || t.name === 'load_skill')
+    ? 'full' : exposure.mode;
+}
+
 export function projectMcpToolExposure(
   exposure: McpToolExposure,
   tools: readonly Tool[],
   controlNames: Readonly<Record<string, true>>,
 ): Tool[] {
-  if (exposure.mode === 'full') return [...tools];
+  if (effectiveExposureMode(exposure, tools) === 'full') return [...tools];
   const visible = new Set(exposure.names);
   if (exposure.mode === 'claude-code') {
     // The CLI must index the complete permitted catalog for native ToolSearch.
