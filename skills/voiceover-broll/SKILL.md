@@ -16,11 +16,13 @@ description: 在 AgentEditing 中为已经剪好的口播匹配免费或本地�
 
 ## 常规剪辑
 
+普通时间线模式新增补画面后，按返回的片段 ID 用 `edit_item` 的 `updates` 设置 `volume: 0`。用 `read_timeline` 复核静音、落点、源入点和原声。只换一个镜头时，直接用 `updates: [{type: "video", itemId, assetId, sourceStartFrame}]` 原位替换，避免先添加再删除造成同轨冲突。自动配片会话仍按上方镜头流程执行。
+
 配合项目内 openchatcut 官方 Skill 使用。默认先做可审核的草案，不修改原声、原片顺序、速度或总长。
 
 离线时只读。写入前复核绑定、时间线、轨道、片段编号及锁定状态。出现多处匹配、异步结果未确认或工程改变时，先复读工程，禁止自动重试。仅在明确授权时剪辑口播，重新转写不能保留播放窗口时保留原有剪辑。
 
-1. 调用 openchatcut_status、list_projects。仅打开用户指定工程的 editorUrl，确认编辑器已连接后调用 target_project。人工审批需要 bindingMode 为 browser，离线时先重新连接，禁止自动改用免审批模式。刷新工具列表，使用 load_skill 读取 voiceover-broll。需要动效时读取 create-motion-graphics。若一次返回过大，指定 file 为 SKILL.md、limit 为 1800，按 nextOffset 继续取页。
+1. 调用 openchatcut_status、list_projects。只在用户指定的本机编辑器中打开工程，确认在线后调用 target_project。若有交接指令，三个调用都传入原始 expectedInstanceId，并核对实例、工程 ID 及 browser 绑定。不支持核验或不匹配时停止。人工审核传 requireBrowser=true，禁止切换为免审批或接管自动草案。刷新工具列表，使用 load_skill 读取 voiceover-broll。需要动效时读取 create-motion-graphics。若一次返回过大，指定 file 为 SKILL.md、limit 为 1800，按 nextOffset 继续取页。
 2. 按官方流程创建或复用人工审批会话。先读工程、时间线、字幕和锁定状态。主轨锁定，新增补画面和动效轨。无字幕时先确认本地转写能力及外部费用，禁止自动删停顿或清理台词。
 3. 分镜给出原句、口播起止、视觉意图和理由。优先已有素材，再按许可从 Pexels 或 Pixabay 检索。记录作者、原页、许可和片段。无密钥时给本地候选或检索词，不伪造已检索结果。只将必要的脱敏关键词用于检索。
 4. 检查首、中、尾帧。分别确定素材 ID、素材源入点、时间线落点及持续时间。按工程帧率换算，素材默认静音。事实画面不能拿无关人物或地点冒充。找不到时保留本人，纯音频可用图解。

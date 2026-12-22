@@ -21,36 +21,54 @@ running editor and is loaded on demand with `load_skill`.
 
 ## Essentials
 
-1. Start AgentEditing before connecting. The default MCP endpoint is
-   `http://localhost:5199/api/external-mcp/mcp`.
-2. Call `openchatcut_status`, then `list_projects`. Select a project only when
-   the user names it or the current context identifies it. For manual review,
-   open its `editorUrl` first. Call `target_project` and check for
-   `bindingMode: "browser"` before starting a manual session.
+1. Match the user-selected instance and workspace. Use `openchatcut` for
+   installed AgentEditing or `agentediting-dev` for the isolated checkout.
+   Never substitute one for the other. For a connection check call only
+   `openchatcut_status` with the supplied checkId, report checkAccepted and
+   instance, and stop. Never pass credentials as tool arguments.
+2. For a handoff carry the exact original `expectedInstanceId` and projectId
+   through status, list and target calls. Check returned instanceId at status
+   and binding. Stop on mismatch, restart or unsupported identity checks.
+   Never replace the expected value with one from a different server.
+   For project work, check `openchatcut_status` and `list_projects` with
+   the provided projectId. If the target is ambiguous, ask. For manual
+   review open the exact project first, use `target_project` with
+   `requireBrowser: true`, then verify the returned ID and browser binding.
+   On older servers verify connectedProjectIds before binding. Do not enable
+   auto to compensate for a missing editor.
 3. Call `load_skill` before specialized work. It is read-only and requires
    neither `begin_edit_session` nor `editSessionId`; available names and support
    files come from the live MCP tool description.
-   With progressive exposure enabled, this call reveals the skill's referenced
+   Check the effective toolExposureMode. With progressive exposure enabled, this call reveals the skill's referenced
    tools and emits `tools/list_changed`; refresh the list before continuing.
 4. Before project reads or edits, call `begin_edit_session`. Keep its
    `editSessionId` and pass it to every draft-safe editor tool.
-5. Set `reuseExisting: true` on `begin_edit_session` to reuse your active draft
+5. Inspect existing drafts and their approval modes before reuse. Pass the
+   authorized approvalMode on resume or reuse. A mismatch must preserve the
+   original draft. Never switch to auto to make a manual task succeed. Only when
+   continuing the requested draft, set `reuseExisting: true` to reuse your active draft
    or adopt an unchanged orphan. Existing operations and approval mode are kept.
-   If reuse is rejected, call `list_edit_sessions`. Use `recover_edit_session`
+   For authorized offline auto work, set `reuseExisting: false` when starting
+   fresh. Omitting it can resume an old checkpoint. Stop on
+   `OFFLINE_CHECKPOINT_EXISTS` and confirm before resuming. Offline mode has
+   no list or recovery tools. In browser mode, if reuse is rejected, call
+   `list_edit_sessions`. Use `recover_edit_session`
    only with a listed `recoveryActions` value; another online owner must finish
    or discard its own session.
 6. Use `approvalMode: "manual"` unless the user explicitly asks for unattended
    application. In manual mode, the user approves the complete proposal in
    AgentEditing. In auto mode, `review_edit_session` applies the complete draft.
-7. Finish with `review_edit_session`. Report success only after
+7. For inspection only, release only your own newly created empty draft
+   as described in `references/editing-workflow.md`. Never submit it.
+   For edits finish with `review_edit_session`. Report success only after
    `get_edit_session` returns `applied`.
 
 ## Skill version
 
-`2026-09-04.1`
+`2026-12-22.3`
 
 The AgentEditing MCP server announces its required skill baseline. If the server
-baseline is newer, run:
+baseline is newer, tell the user and obtain approval before installing or updating:
 
 ```bash
 npx skills update openchatcut
