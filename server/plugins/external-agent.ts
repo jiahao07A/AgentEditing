@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { TLSSocket } from 'node:tls';
 import type { Plugin } from 'vite';
 import {
+  editorBinding,
   editorCallBinding,
   touchEditor,
   editorRegistrationMatches,
@@ -14,6 +15,10 @@ import {
 import { handleMcpRequest, mcpTools } from '../external-agent/mcp.ts';
 import { exportJianyingDraft } from '../external-agent/jianying-export.ts';
 import { CONNECT_CLIENTS, connectExternalClient } from '../external-agent/client-connect.ts';
+import { beginMcpCheck, readMcpCheck } from '../external-agent/mcp-checks.ts';
+import { manageCodexRegistration } from '../external-agent/codex-registration.ts';
+import { editorReadiness } from '../external-agent/mcp-tool-catalog.ts';
+import { probeMcp } from '../external-agent/connection-probe.ts';
 import { isIsolatedDevProfile } from '../runtime-profile.ts';
 import { claimBrowserProjectOwnership } from '../external-agent/project-edit-ownership.ts';
 import {
@@ -59,7 +64,7 @@ function requestBaseUrl(req: IncomingMessage): string {
   const configured = configuredEditorOrigin();
   if (configured) return configured;
   const protocol = req.socket instanceof TLSSocket ? 'https:' : 'http:';
-  return `${protocol}//${headerValue(req, 'host') ?? '127.0.0.1:5199'}`;
+  return `${protocol}//127.0.0.1:${req.socket.localPort ?? 5199}`;
 }
 
 function isJsonRequest(req: IncomingMessage): boolean {
@@ -113,6 +118,43 @@ export async function handleExternalAgentBridge(
     sendBridgeJson(res, result.ok ? 200 : 400, result);
     return;
   }
+  if (write && url.pathname === '/connection') {
+    const body = await readBridgeJson(req);
+    res.setHeader('Cache-Control', 'no-store');
+    const dev = isIsolatedDevProfile();
+    const port = req.socket.localPort;
+    if (body.action === 'readiness' && typeof body.projectId === 'string') {
+      return sendBridgeJson(res, 200, {
+        ...editorReadiness(body.projectId), editorId: editorBinding(body.projectId)?.editorInstanceId,
+      });
+    }
+    if (body.action === 'begin') return sendBridgeJson(res, 200, beginMcpCheck());
+    if (body.action === 'poll') return sendBridgeJson(res, 200, readMcpCheck(body.handle));
+    if (!port || !['inspect', 'probe', 'apply', 'undo'].includes(String(body.action))) {
+      return sendBridgeJson(res, 400, { error: 'invalid-request' });
+    }
+    if (dev && (body.action === 'apply' || body.action === 'undo')) {
+      return sendBridgeJson(res, 403, { error: 'isolated-dev' });
+    }
+    if (body.action === 'probe') {
+      if (req.socket.localAddress !== '127.0.0.1' && req.socket.localAddress !== '::ffff:127.0.0.1') {
+        return sendBridgeJson(res, 400, { error: 'unsupported-origin' });
+      }
+      const target = typeof body.projectId === 'string' ? body.projectId : undefined;
+      const probe = await probeMcp(port, externalMcpToken(), target);
+      return sendBridgeJson(res, 200, {
+        ...probe, editorId: target ? editorBinding(target)?.editorInstanceId : undefined,
+      });
+    }
+    try {
+      const endpoint = `http://127.0.0.1:${port}/api/external-mcp/mcp`;
+      const report = await manageCodexRegistration(endpoint, externalMcpToken(), dev, body);
+      return sendBridgeJson(res, 200, report);
+    } catch {
+      // Never pass child process output or credential data through to the renderer.
+      return sendBridgeJson(res, 409, { error: 'inspect-again' });
+    }
+  }
   if (write && url.pathname === '/connect-client') {
     const body = await readBridgeJson(req);
     const client = body.client;
@@ -125,6 +167,9 @@ export async function handleExternalAgentBridge(
     if (isIsolatedDevProfile()) {
       sendBridgeJson(res, 403, { ok: false, error: 'isolated-dev' });
       return;
+    }
+    if (client === 'codex' && process.platform === 'win32') {
+      return sendBridgeJson(res, 409, { error: 'preview-required' });
     }
     const result = await connectExternalClient(client, `${requestBaseUrl(req)}/api/external-mcp/mcp`, externalMcpToken());
     sendBridgeJson(res, result.ok ? 200 : 500, result);
