@@ -185,7 +185,6 @@ function threadStartParams(request: CodexTurnRequest, registration: ToolRegistra
         code_mode_host: true,
         ...(registration.nativeSearch ? { code_mode_tool_search: true } : {}),
       },
-      tools: { view_image: false },
       web_search: 'disabled',
     },
   };
