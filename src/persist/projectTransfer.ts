@@ -8,11 +8,7 @@ import {
   type PersistedChat, type ProjectMigrationOptions,
 } from './projectStore';
 import type { ProjectMeta } from './projectStoreCoordinators';
-import {
-  initializeImportedAgentSession,
-  persistImportedChat,
-  sanitizePortableChat,
-} from './projectChatTransfer';
+import { initializeImportedAgentSession, persistImportedChat, sanitizePortableChat } from './projectChatTransfer';
 import {
   createMediaBlobImportNamespace, discardMediaBlobImport, stageMediaBlobImport,
   type StagedMediaBlobImportEntry,
