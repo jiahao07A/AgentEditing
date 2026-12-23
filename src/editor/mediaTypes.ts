@@ -29,6 +29,7 @@ export interface SourceClockMetadata {
 }
 
 export interface MediaAsset extends TranscriptCarrier {
+  sharedSource?: { id: string; stamp: string; transferHash?: string; local?: boolean; selection: import('../../shared/shared-bins.js').Select };
   /** Master uploaded, but compatibility processing has not finished. */
   importPending?: boolean;
   id: string;

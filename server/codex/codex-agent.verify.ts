@@ -58,7 +58,8 @@ if (process.env.CODEX_HOME !== ${JSON.stringify(join(directory, '.agentediting',
 const requiredFeatureArgs = ${JSON.stringify(CODEX_DISABLED_FEATURES.map((feature) => `features.${feature}=false`))};
 if (requiredFeatureArgs.some((arg) => !process.argv.includes(arg))) process.exit(71);
 if (!process.argv.includes('features.code_mode_host=true')) process.exit(71);
-if (!process.argv.includes('tools.view_image=false') || !process.argv.includes('web_search=disabled')) process.exit(71);
+if (!process.argv.includes('features.view_image=false') || process.argv.includes('tools.view_image=false')
+  || !process.argv.includes('web_search=disabled')) process.exit(71);
 if (process.argv.includes('debug')) {
   if (process.argv.at(-1) !== 'models') process.exit(82);
   console.log(JSON.stringify({ models: [{ slug: 'gpt-5.4', supports_search_tool: true }] }));
@@ -164,6 +165,8 @@ lines.on('line', (line) => {
     if (message.params.config?.features?.code_mode !== false
       || message.params.config?.features?.code_mode_host !== true
       || message.params.config?.features?.computer_use !== false
+      || message.params.config?.features?.view_image !== false
+      || message.params.config?.tools?.view_image !== undefined
       || message.params.config?.features?.unified_exec !== false
       || message.params.config?.web_search !== 'disabled') process.exit(81);
     activeThread = 'thread-1';

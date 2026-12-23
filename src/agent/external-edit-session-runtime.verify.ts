@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { makeDraft } from '../editor/store';
-import { loadAgentRuntimeSidecar } from '../persist/agentRuntimeStore';
+import { loadAgentRuntimeSidecar, patchAgentRun } from '../persist/agentRuntimeStore';
 import { ExternalBridgeRuntime } from './external-bridge-runtime';
 import {
   captureExternalToolActions,
@@ -368,6 +368,15 @@ const autoBinding = {
 };
 const autoYoloSession = await autoRuntime.execute('begin_edit_session', { approvalMode: 'auto' }, autoBinding);
 assert(autoYoloSession && typeof autoYoloSession === 'object' && 'editSessionId' in autoYoloSession);
+for (const approvalMode of ['manual', undefined]) {
+  const mode = approvalMode ? { approvalMode } : {};
+  await assert.rejects(autoRuntime.execute('begin_edit_session', { reuseExisting: true, ...mode }, autoBinding),
+    /approval mode/i);
+  await assert.rejects(autoRuntime.execute('recover_edit_session', {
+    editSessionId: autoYoloSession.editSessionId, action: 'resume', ...mode,
+  }, autoBinding), /approval mode/i);
+}
+assert.deepEqual(await autoRuntime.execute('begin_edit_session', { reuseExisting: true, approvalMode: 'auto' }, autoBinding), autoYoloSession);
 const autoGuarded = await autoRuntime.execute(
   'read_export_history',
   { editSessionId: autoYoloSession.editSessionId },
@@ -375,6 +384,22 @@ const autoGuarded = await autoRuntime.execute(
 );
 assert(!needsConfirmation(autoGuarded), 'auto sessions execute real-project tools directly without confirmation');
 assert(autoRuntime.pendingGuard() === null, 'auto execution leaves no pending approval');
+
+// Returning to an old tab must not report a successful resume when another
+// window already took over the durable run behind its in-memory session.
+await patchAgentRun('runtime-project', agentRunId(autoYoloSession), { ownerInstanceId: undefined });
+await assert.rejects(autoRuntime.execute('recover_edit_session', {
+  editSessionId: autoYoloSession.editSessionId, action: 'resume', approvalMode: 'auto',
+}, autoBinding), /reload/i);
+await assert.rejects(autoRuntime.execute('begin_edit_session', {
+  reuseExisting: true, approvalMode: 'auto',
+}, autoBinding), /reload/i);
+await assert.rejects(autoRuntime.execute('recover_edit_session', {
+  editSessionId: autoYoloSession.editSessionId, action: 'discard',
+}, autoBinding), /reload/i);
+assert.equal((await autoRuntime.execute('get_edit_session', {
+  editSessionId: autoYoloSession.editSessionId,
+}, autoBinding) as { status: string }).status, 'drafting', 'an old window must not discard another window’s draft');
 
 const ambiguousInvocation: ExternalRecordedInvocation = {
   toolCallId: 'ambiguous-call',

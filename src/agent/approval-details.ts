@@ -121,5 +121,19 @@ export function formatToolApprovalDetails(
       ? designDetails(args)
       : genericDetails(args);
   if (tool === 'download_media') add(details, 'output', '输出目录', '/media/uploads/');
+  if (tool === 'submit_render_job' || tool === 'submit_export' || tool === 'export_video') {
+    add(details, 'parameter', '起始帧', args.startFrame);
+    add(details, 'parameter', '结束帧（不含）', args.endFrameExclusive);
+    add(details, 'parameter', '开始秒数', args.startSeconds);
+    add(details, 'parameter', '结束秒数', args.endSeconds);
+    add(details, 'parameter', '帧率', args.fps);
+    if (typeof args.saveToMediaPool === 'boolean') {
+      add(details, 'output', '添加到素材库', args.saveToMediaPool ? '是' : '否');
+    }
+  }
+  if (tool === 'track_export') {
+    add(details, 'target', '导出任务', args.renderIds ?? args.renderId);
+    add(details, 'parameter', '等待秒数', args.timeoutSeconds);
+  }
   return approvalPresentationFromDetails(tool, details);
 }

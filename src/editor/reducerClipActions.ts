@@ -64,6 +64,7 @@ export function applyClipAction(s: TimelineState, a: Action): TimelineState | un
       if (!timing) return s;
       const {
         sourceAssetId: _sourceAssetId,
+        sharedSelect: _sharedSelect,
         denoisedSrc: _denoisedSrc,
         denoiseStrength: _denoiseStrength,
         sourceTimecode: _sourceTimecode,

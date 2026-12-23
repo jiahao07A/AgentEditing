@@ -4,7 +4,8 @@ import {
   isProjectStoreRecord,
   projectIdFromProjectStoreKey,
 } from '../../shared/project-store-validation.ts';
-import type { ProjectStoreMutationResponse } from '../../shared/project-store-transport.ts';
+import type { BrowserOwner, ProjectStoreMutationResponse } from '../../shared/project-store-transport.ts';
+import { currentBrowserOwner, projectEditOwnershipKey } from '../external-agent/project-edit-ownership-codec.ts';
 import {
   mergeProjectEntries,
   mergeProjectIndex,
@@ -73,6 +74,17 @@ async function readDeletedProjects(): Promise<Record<string, number>> {
 }
 
 
+/** Keep the same deletion filter and ordering as readStore, without loading
+ * every timeline, media record, version and agent sidecar for an index read. */
+export async function readProjectIndex(): Promise<unknown> {
+  return serializeProjectStore(async () => {
+    await initializeSqliteProjectStore();
+    const deletedIds = new Set(Object.keys(await readDeletedProjects()));
+    const index = await sqliteReadEntry('projects');
+    return withoutDeletedProjects({ projects: index.value }, deletedIds).projects;
+  });
+}
+
 export async function readStore(): Promise<StoreFile> {
   return serializeProjectStore(async () => {
     await initializeSqliteProjectStore();
@@ -103,7 +115,7 @@ export async function mergeStoredEntries(incoming: Record<string, unknown>): Pro
   });
 }
 
-export async function setStoredEntry(key: string, value: unknown): Promise<void> {
+export async function setStoredEntry(key: string, value: unknown, browserOwner?: BrowserOwner): Promise<void> {
   if (!isProjectStoreKey(key)) throw new Error('invalid project store entry key');
   if (key.startsWith(PROJECT_EDIT_OWNERSHIP_PREFIX)
     || key.startsWith('agent-session-generation:')) {
@@ -114,6 +126,20 @@ export async function setStoredEntry(key: string, value: unknown): Promise<void>
     const deletedIds = new Set(Object.keys(await readDeletedProjects()));
     const projectId = projectIdFromProjectStoreKey(key);
     if (projectId && deletedIds.has(projectId)) return;
+    if (key.startsWith('external-proposal:')) {
+      if (!projectId) throw new Error('Invalid draft project');
+      const ownership = await sqliteReadEntry(projectEditOwnershipKey(projectId));
+      if ((ownership.found || browserOwner) && !currentBrowserOwner(ownership.value, projectId, browserOwner)) {
+        throw new Error('The project is no longer owned by this window. Reconnect before saving the draft.');
+      }
+      const current = (await sqliteReadEntry(key)).value;
+      if (isProjectStoreRecord(current)
+        && (current.status === 'drafting' || current.status === 'awaiting_review')
+        && (!isProjectStoreRecord(value) || typeof value.sessionId !== 'string'
+          || current.sessionId !== value.sessionId)) {
+        throw new Error('Cannot overwrite another active draft. Reopen the project to recover it.');
+      }
+    }
     if (key === 'projects') {
       const current = await sqliteReadEntry('projects');
       const safeCurrent = withoutDeletedProjects(

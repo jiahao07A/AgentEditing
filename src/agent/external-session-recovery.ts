@@ -1,5 +1,5 @@
 import type { ExternalEditSession } from './external-edit-session';
-import { ExternalEditSessionOutcomeError } from './external-edit-session';
+import { assertDraftApprovalMode, ExternalEditSessionOutcomeError } from './external-edit-session';
 import {
   EXTERNAL_ACTIVE_STATUSES,
   externalSessionId,
@@ -11,6 +11,7 @@ interface RecoveryDependencies {
   currentRevision: () => string;
   info: (session: ExternalEditSession) => unknown;
   requireSession: (sessionId: string) => ExternalEditSession;
+  confirmRun: (sessionId: string) => Promise<void>;
   discard: (session: ExternalEditSession) => Promise<unknown>;
   markStale: (session: ExternalEditSession) => Promise<void>;
   /** Moves a drafting session onto the live project; null when it cannot. */
@@ -39,6 +40,8 @@ export async function executeExternalSessionRecovery(
   if (args.action !== 'resume') {
     throw new ExternalEditSessionOutcomeError('rejected', 'action must be "resume" or "discard".');
   }
+  assertDraftApprovalMode(session, args.approvalMode);
+  await dependencies.confirmRun(session.id);
   if (session.baseRevision !== dependencies.currentRevision()) {
     // Resuming after a reload or reconnect usually meets a project that moved
     // on in unrelated ways; rebase the draft rather than lose it.

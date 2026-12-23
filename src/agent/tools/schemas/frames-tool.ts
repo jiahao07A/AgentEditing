@@ -12,6 +12,7 @@ export const FRAMES_TOOL_SCHEMAS: AgentToolSchema[] = [
     input_schema: {
       type: 'object',
       properties: {
+        broll: { type: 'object', description: 'After search_media.broll in this run/session: {shot}. Compare baseline and the current trial at the host selected cut and action frames. Follow next.' },
         frames: { type: 'array', items: { type: 'number' }, maxItems: 8, description: 'Absolute timeline frame numbers to render.' },
         seconds: { type: 'array', items: { type: 'number' }, maxItems: 8, description: 'Absolute timeline seconds (converted by timeline fps).' },
         count: { type: 'number', minimum: 1, maximum: 8, description: 'Even midpoints across the timeline/range (default 4, max 8).' },
@@ -33,6 +34,7 @@ export const FRAMES_TOOL_SCHEMAS: AgentToolSchema[] = [
     input_schema: {
       type: 'object',
       properties: {
+        broll: { type: 'object', description: 'After search_media.broll in this run/session: {shot,candidate,sourceIn?,around?}. Inspect first/middle/last of the actual source window. Resample after changing sourceIn. For action alignment additionally inspect around.' },
         assetId: { type: 'string', description: 'Media-pool asset id (prefix ok).' },
         itemId: { type: 'string', description: 'Placed clip id/prefix. Uses its exact visible source window; alternative to assetId.' },
         timelineId: { type: 'string', description: 'Timeline containing itemId; omit for the active timeline.' },

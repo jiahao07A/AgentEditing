@@ -503,6 +503,7 @@ try {
   assert.equal(basename(directory).startsWith('openchatcut-upload-routes-'), true);
 } finally {
   await server?.close();
+  (await import('../storage/sqlite-store.ts')).closeSqliteProjectStore();
   await rm(directory, { recursive: true, force: true });
   restoreEnv();
 }

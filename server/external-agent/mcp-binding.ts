@@ -18,9 +18,19 @@ export interface McpBindingSession {
   binding: EditorBinding | null;
   offline: OfflineExternalEditRuntime | null;
   staleReason: string | null;
+  targeting?: { superseded: boolean };
+  needsExplicitTarget?: boolean;
+  instanceConflict?: boolean;
 }
 
 export type McpTargetBinding = EditorBinding | OfflineEditorBinding;
+
+// A later selection (even a malformed or busy one) must survive completion
+// of an earlier async offline lease check. Never roll back the old draft.
+export function requireExplicitTarget(session: McpBindingSession): void {
+  session.needsExplicitTarget = true;
+  if (session.targeting) session.targeting.superseded = true;
+}
 
 export function requestedProjectId(value: unknown): string | null {
   return typeof value === 'string' && value.trim() ? value.trim() : null;
@@ -144,7 +154,12 @@ export function bindBrowserForCall(
   session: McpBindingSession,
   requested: unknown,
   allowRevisionDrift = false,
+  explicitRead = false,
 ): EditorBinding {
+  if (session.needsExplicitTarget && !explicitRead) {
+    throw new ExternalEditorCallError('rejected',
+      'The selected editor was unavailable. Call target_project explicitly before continuing.', 'TARGET_REQUIRED');
+  }
   if (session.offline) {
     throw new ExternalEditorCallError('rejected', 'This MCP session is offline-bound and cannot switch binding modes.');
   }
@@ -153,14 +168,14 @@ export function bindBrowserForCall(
     if (session.binding.projectId !== projectId) {
       throw new ExternalEditorCallError(
         'rejected',
-        `This MCP session is bound to project ${session.binding.projectId}; it cannot operate project ${projectId}.`,
+        `This MCP session is bound to project ${session.binding.projectId}; it cannot operate project ${projectId}.`, 'PROJECT_MISMATCH',
       );
     }
     return validateBrowserBinding(session, allowRevisionDrift)!;
   }
   const binding = editorBinding(projectId);
   if (!binding || !editorBindingMatches(binding)) {
-    throw new ExternalEditorCallError('rejected', `Project ${projectId} is not open in a connected AgentEditing editor.`);
+    throw new ExternalEditorCallError('rejected', `Project ${projectId} is not open in a connected AgentEditing editor.`, 'EDITOR_REQUIRED');
   }
   session.binding = binding;
   return binding;
@@ -170,6 +185,27 @@ export async function targetMcpProject(
   session: McpBindingSession,
   projectId: string,
   editorUrl: string,
+  requireBrowser = false,
+): Promise<McpTargetBinding> {
+  // Offline creation yields while claiming a lease. Do not let a second
+  // target interleave and leave a connection with two different bindings.
+  requireExplicitTarget(session);
+  if (session.targeting) throw new ExternalEditorCallError('rejected', 'Wait for target_project to finish.', 'BINDING_BUSY');
+  session.targeting = { superseded: false };
+  try {
+    const result = await bindTarget(session, projectId, editorUrl, requireBrowser);
+    if (!session.targeting.superseded) {
+      session.needsExplicitTarget = false;
+      session.instanceConflict = false;
+    }
+    return result;
+  } finally {
+    session.targeting = undefined;
+  }
+}
+
+async function bindTarget(
+  session: McpBindingSession, projectId: string, editorUrl: string, requireBrowser: boolean,
 ): Promise<McpTargetBinding> {
   if (!VALID_STORED_PROJECT_ID.test(projectId)) {
     throw new ExternalEditorCallError('rejected', 'projectId is invalid');
@@ -178,15 +214,20 @@ export async function targetMcpProject(
   if (currentProjectId && currentProjectId !== projectId) {
     throw new ExternalEditorCallError(
       'rejected',
-      `This MCP session is bound to project ${currentProjectId}; it cannot operate project ${projectId}.`,
+      `This MCP session is bound to project ${currentProjectId}; it cannot operate project ${projectId}.`, 'PROJECT_MISMATCH',
     );
   }
-  if (session.binding) {
+  if (requireBrowser && session.offline) {
+    throw new ExternalEditorCallError('rejected',
+      'This connection has an offline binding. Preserve any draft and use a new connection for manual review.',
+      'OFFLINE_BOUND', editorUrl);
+  }
+  if (requireBrowser || session.binding) {
     const browser = editorBinding(projectId);
     if (!browser || !editorBindingMatches(browser)) {
-      throw new ExternalEditorCallError('rejected', `Project ${projectId} is not open in a connected AgentEditing editor.`);
+      throw new ExternalEditorCallError('rejected', `Project ${projectId} is not open in a connected AgentEditing editor.`, 'EDITOR_REQUIRED', editorUrl);
     }
-    if (session.id) orphanStaleEditorSessions(session.id, browser);
+    if (session.id && session.binding) orphanStaleEditorSessions(session.id, browser);
     session.binding = browser;
     session.staleReason = null;
     return browser;
@@ -222,7 +263,7 @@ export function projectForRead(session: McpBindingSession, requested: unknown): 
   if (currentProjectId && currentProjectId !== projectId) {
     throw new ExternalEditorCallError(
       'rejected',
-      `This MCP session is bound to project ${currentProjectId}; it cannot address project ${projectId}.`,
+      `This MCP session is bound to project ${currentProjectId}; it cannot address project ${projectId}.`, 'PROJECT_MISMATCH',
     );
   }
   return projectId;

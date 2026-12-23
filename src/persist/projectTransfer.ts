@@ -8,17 +8,14 @@ import {
   type PersistedChat, type ProjectMigrationOptions,
 } from './projectStore';
 import type { ProjectMeta } from './projectStoreCoordinators';
-import {
-  initializeImportedAgentSession,
-  persistImportedChat,
-  sanitizePortableChat,
-} from './projectChatTransfer';
+import { initializeImportedAgentSession, persistImportedChat, sanitizePortableChat } from './projectChatTransfer';
 import {
   createMediaBlobImportNamespace, discardMediaBlobImport, stageMediaBlobImport,
   type StagedMediaBlobImportEntry,
 } from './mediaBlobStore';
 import { sanitizeFileName } from '../media/fileName';
-import { sanitizePortableProjectDoc } from './portableProject';
+import { bindCarriedSources, pinPortableSources } from './sharedSourceTransfer';
+import { restrictedSources, sanitizePortableProjectDoc } from './portableProject';
 import {
   loadAgentRuntimeTransfer, publishTransferredAgentRuntime,
   validateProposalRuntimeTransfer,
@@ -227,6 +224,7 @@ export function parseProjectEnvelope(
 
 
 export interface ProjectExportResult {
+  restricted: string[];
   filename: string;
   blob: Blob;
   mediaTotal: number;
@@ -244,7 +242,9 @@ export async function buildProjectExport(id: string, name: string): Promise<Proj
   const proposal = await loadPortableProposal(id);
   const runtime = await loadAgentRuntimeTransfer(id, chat, proposal);
   const creativeMode = await loadCreativeMode(id);
-  const srcs = includeProposalUploadSrcs(collectUploadSrcs(exportDoc), proposal);
+  const restricted = restrictedSources(exportDoc);
+  await pinPortableSources(exportDoc, restricted);
+  const srcs = includeProposalUploadSrcs(collectUploadSrcs(exportDoc), proposal).filter(src=>!restricted.has(src));
   const mediaMissing: string[] = [];
   const manifest: ProjectStreamManifest = {
     format: PROJECT_STREAM_FORMAT,
@@ -266,6 +266,7 @@ export async function buildProjectExport(id: string, name: string): Promise<Proj
     filename: `${safeName}.ccproj`,
     blob,
     mediaTotal: srcs.length,
+    restricted: [...restricted.values()],
     mediaMissing,
   };
 }
@@ -460,6 +461,7 @@ async function publishStreamProjectImport(
   const mediaPublication = await publishMediaBlobImport(mediaImport.namespace, mediaImport.entries);
   let meta: ProjectMeta;
   try {
+    await bindCarriedSources(staged.doc, mediaImport.entries);
     meta = await publishStagedProject(staged, options.publish);
   } catch (error) {
     try {

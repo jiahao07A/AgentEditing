@@ -184,6 +184,12 @@ const resumedRuntime = await OfflineExternalEditRuntime.create(projectId, editor
   persistence: resumeStore,
   isBrowserConnected: () => false,
 });
+const preserved = structuredClone(resumeStore.checkpoint);
+await assert.rejects(
+  resumedRuntime.execute('begin_edit_session', { approvalMode: 'auto', reuseExisting: false }),
+  (error: unknown) => error instanceof ExternalEditorCallError && error.code === 'OFFLINE_CHECKPOINT_EXISTS',
+);
+assert.deepEqual(resumeStore.checkpoint, preserved);
 const resumed = await resumedRuntime.execute('begin_edit_session', {
   approvalMode: 'auto',
   clientName: 'replacement transport',

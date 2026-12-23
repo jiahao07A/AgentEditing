@@ -197,7 +197,21 @@ async function persistToolAction(
   // Pool imports land now, not when the run ends: the file is already on disk and the
   // model reads the pool back on its next step, so the user sees it at the same time.
   if (turn.persistentOps.length) await commitPersistentOperations(turn);
-  if (turn.liveEdits && turn.ops.length) await landLiveEdits(turn, input, projectId);
+  if (turn.liveEdits && turn.ops.length) {
+    try {
+      await landLiveEdits(turn, input, projectId);
+      if (!turn.liveEdits && turn.ops.length && input.actions.some((a) => a.type === 'tl.broll'))
+        return 'queued';
+    } catch (error) {
+      if (!input.actions.some(action=>action.type==='tl.broll')) throw error;
+      // A fresh invocation or terminal retry must not re-submit an uncertain batch.
+      turn.ops = [];
+      turn.liveEdits = false;
+      turn.completionStatus = 'failed';
+      turn.state.setMessages(messages=>[...messages,{role:'error',text:String(error)}]);
+      throw error;
+    }
+  }
   return projectWriteOutcome(before, added, landableOperations(turn));
 }
 

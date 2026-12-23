@@ -13,6 +13,7 @@ import {
   resetAgentRuntimeStoreMemory,
 } from '../../src/persist/agentRuntimeStore.ts';
 import type { SharedKvBackend } from '../../src/persist/sharedKv.ts';
+import type { AgentRuntimeSidecar } from '../../src/persist/agentRuntimeTypes.ts';
 import { mergeAgentSidecar } from '../plugins/project-store-entries.ts';
 import {
   createAgentRuntimeStoreOperations,
@@ -22,6 +23,7 @@ import type { LockedProjectStore } from '../plugins/project-store.ts';
 import { configureOfflineAgentRuntimeBackend } from './agent-runtime-persistence.ts';
 import { configureSharedKvBackend } from '../../src/persist/sharedKv.ts';
 import { openOfflineSessionRun } from './offline-run-recovery.ts';
+import { projectEditOwnershipKey, renewedProjectEditOwnership } from './project-edit-ownership-codec.ts';
 
 interface MemoryStore {
   backend: SharedKvBackend;
@@ -43,6 +45,7 @@ function memoryStore(): MemoryStore {
           ? { found: true, value: entries.get(key) }
           : { found: false },
         writeEntry: async (key, value) => { entries.set(key, value); },
+        writeEntryExact: async (key, value) => { entries.set(key, value); },
         writeAgentRuntimeExact: async (key, value) => { entries.set(key, value); },
         removeEntry: async (key) => { entries.delete(key); },
       };
@@ -65,9 +68,6 @@ function memoryStore(): MemoryStore {
       entries.set(input.key, input.value);
       return { accepted: true, found: true, value: input.value };
     },
-    // This mock has no server CAS authority; reject replacements so the
-    // active-lease assertions exercise the rejection path deterministically.
-    compareAndSwapAgentRuntime: async () => ({ accepted: false, found: true }),
     updateAgentRunLease: (input) => operations.updateStoredAgentRunLease({
       ...input,
       allowOfflineServerTakeover: true,
@@ -290,6 +290,33 @@ async function verifyNewOfflineRunAdoptsCurrentGeneration(): Promise<void> {
   );
 }
 
+async function verifyLateBrowserRecovery() {
+  const projectId = 'late-browser-recovery';
+  const store = memoryStore();
+  configureOfflineAgentRuntimeBackend(store.backend);
+  const run = await ExternalSessionRunLedger.start(projectId, 'Window test', 'pending');
+  await run.disconnect();
+  const older = { ownerId: 'page-a', epoch: 1 };
+  const newer = { ownerId: 'page-b', epoch: 2 };
+  const register = (owner: typeof older) => store.entries.set(projectEditOwnershipKey(projectId),
+    renewedProjectEditOwnership({ ...owner, projectId, ownerKind: 'browser', baseRevision: 'v1' }, 'v1'));
+  const claim = (browserOwner: typeof older) => ({
+    key: 'agent-runtime:' + projectId, runId: run.runId, action: 'claim' as const,
+    ownerInstanceId: 'run-' + browserOwner.ownerId, browserOwner, leaseMs: 10_000,
+  });
+  register(older);
+  const delayed = claim(older);
+  register(newer);
+  const current = await store.lease(claim(newer));
+  assert(current.accepted && current.lease);
+  assert.equal((await store.lease(delayed)).accepted, false, 'late page cannot reclaim the pending run');
+  assert.equal((await store.lease(claim({ ...newer, epoch: 1 }))).accepted, false);
+  const { browserOwner: _omitted, ...missing } = delayed;
+  assert.equal((await store.lease(missing)).accepted, false);
+  const check = { ...claim(newer), action: 'check' as const, leaseToken: current.lease.leaseToken };
+  assert.equal((await store.lease(check)).accepted, true, 'new page retains approval rights');
+}
+
 const realNow = Date.now;
 let now = 1_000_000;
 Date.now = () => now;
@@ -298,6 +325,7 @@ try {
   now += 1_001;
   await verifyOfflineAuditRestart();
   await verifyNewOfflineRunAdoptsCurrentGeneration();
+  await verifyLateBrowserRecovery();
 } finally {
   Date.now = realNow;
   resetAgentRuntimeStoreMemory();

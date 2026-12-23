@@ -31,6 +31,8 @@ export const TRANSCRIPT_TOOL_SCHEMAS: AgentToolSchema[] = [
       type: 'object',
       properties: {
         query: { type: 'string', description: 'Visual concept or spoken phrase to find.' },
+        sharedFolder: { type:'string',description:'Optional read-only shared catalog lookup by exact folder path. Specify "/" only when the user requested the whole library. Query "*" lists up to 8 items. Omit for normal project searches.' },
+        broll: { type: 'object', description: 'The host enforces the original user request. MCP without client-supplied scope must include request (verbatim user instruction) and retry unchanged after scope approval. Start on the bound draft with {} for project only or {folder:"city/rain",use:"only"|"prefer",from?,to?,timedByUser?,replace?,onlyGaps?,required?,exclude?,excludeSources?}. Folder and select names are exact. replace is a shot ID, item ID, selected or last. Omit shots first for timed words. Then {shots:[{id,line,from,to,query,anchor?,keep?,group?}]}. Absolute frames, exclusive ends. No task ID, paths or access flags. Follow next.' },
         modalities: {
           type: 'array',
           items: { type: 'string', enum: ['visual', 'spoken'] },

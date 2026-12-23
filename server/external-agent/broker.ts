@@ -93,6 +93,12 @@ function finishCall(
     return true;
   }
   sessionOwnership.releaseRecovery(call);
+  if (outcome === 'rejected' && (call.name === 'begin_edit_session' || call.name === 'recover_edit_session')
+    && value && typeof value === 'object' && 'code' in value && value.code === 'APPROVAL_MODE_MISMATCH'
+    && 'message' in value && typeof value.message === 'string') {
+    call.reject(new ExternalEditorCallError(outcome, value.message, value.code));
+    return true;
+  }
   const message = terminalMessage(value);
   if (notifyEditor && call.state === 'in_flight') enqueueCancellation(call, outcome, message);
   call.reject(new ExternalEditorCallError(outcome, message));
@@ -219,8 +225,8 @@ export function editorStatuses(): Array<{
   return registry.statuses();
 }
 
-export function registeredTools(): ExternalToolSchema[] {
-  return registry.tools();
+export function registeredTools(projectId?: string): ExternalToolSchema[] {
+  return registry.tools(projectId);
 }
 
 export function editSessionOwnerMatches(
@@ -377,46 +383,25 @@ export async function nextEditorCall(
   signal: AbortSignal,
   registrationCapability?: string | null,
 ): Promise<ExternalEditorCall | null> {
-  if (!(await touchEditor(
-    projectId,
-    editorInstanceId,
-    baseRevision,
-    registrationCapability,
-  ))) return null;
-  let binding = editorBinding(projectId);
-  let call = binding ? takeNextCall(projectId, binding) : undefined;
-  if (!call) {
-    // Keep the long-poll responsive while refreshing lastSeen. A single
-    // 25-second wait can let an actively-polling editor approach its online
-    // lease boundary on a slow link and appear offline during a read.
-    const startedAt = Date.now();
-    while (!signal.aborted) {
-      const remaining = EDITOR_POLL_BUDGET_MS - (Date.now() - startedAt);
-      if (remaining <= 0) break;
-      await waitForBrokerWake(
-        waiters,
-        projectId,
-        signal,
-        Math.min(EDITOR_POLL_REFRESH_MS, remaining),
-      );
-      if (signal.aborted || !(await touchEditor(
-        projectId,
-        editorInstanceId,
-        baseRevision,
-        registrationCapability,
-      ))) return null;
-      binding = editorBinding(projectId);
-      call = binding ? takeNextCall(projectId, binding) : undefined;
-      if (call) break;
-    }
+  let startedAt: number | undefined;
+  while (!signal.aborted) {
+    if (!await touchEditor(projectId, editorInstanceId, baseRevision, registrationCapability)
+      || signal.aborted) return null;
+    // Recheck synchronously after each renewal, before consuming another window's queue.
+    const binding = editorBinding(projectId);
+    if (binding?.editorInstanceId !== editorInstanceId) return null;
+    if (registrationCapability !== undefined
+      && !editorRegistrationMatches(projectId, editorInstanceId, registrationCapability)) return null;
+    const call = takeNextCall(projectId, binding);
+    if (call) return { id: call.id, name: call.name, arguments: call.arguments, binding: call.binding };
+
+    // Refresh the lease periodically during long polls without extending their total budget.
+    startedAt ??= Date.now();
+    const remaining = EDITOR_POLL_BUDGET_MS - (Date.now() - startedAt);
+    if (remaining <= 0) break;
+    await waitForBrokerWake(waiters, projectId, signal, Math.min(EDITOR_POLL_REFRESH_MS, remaining));
   }
-  if (!call) return null;
-  return {
-    id: call.id,
-    name: call.name,
-    arguments: call.arguments,
-    binding: call.binding,
-  };
+  return null;
 }
 
 export async function nextEditorCancellation(

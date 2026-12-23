@@ -458,12 +458,16 @@ async function viewAssetFrames(args: Args, ctx: AgentContext): Promise<unknown> 
   return 'error' in rendered ? rendered : { ...rendered, ...metadata };
 }
 
-export async function execFramesTool(name: string, args: Args, ctx: AgentContext): Promise<unknown> {
-  const result = name === 'view_timeline_frames'
+export async function rawFrames(name: string, args: Args, ctx: AgentContext): Promise<unknown> {
+  return name === 'view_timeline_frames'
     ? await viewTimelineFrames(args, ctx)
     : name === 'view_asset_frames'
       ? await viewAssetFrames(args, ctx)
       : { error: `unknown tool ${name}` };
+}
+
+export async function execFramesTool(name: string, args: Args, ctx: AgentContext): Promise<unknown> {
+  const result = await rawFrames(name, args, ctx);
   return await maybeDescribeFramesResult(
     result,
     name === 'view_asset_frames' ? 'asset-frames' : 'timeline-frames',

@@ -170,6 +170,13 @@ function commitMediaPlan(ctx: AgentContext, plan: OpResult): OpResult {
     startFrame: plan.startFrame as number | undefined,
     srcInFrame: plan.srcInFrame as number | undefined,
   });
+  const actual = ctx.getState().items.find((item) => item.id === itemId);
+  if (!actual) return { error: 'The target track did not accept the clip. Check its lock and media type.' };
+  if (plan.startFrame !== undefined && actual.startFrame !== plan.startFrame) {
+    // The editor normally slides an overlapping insert into a free slot.
+    // An explicit MCP placement must not silently change the requested cut.
+    return { error: `Cannot place at frame ${plan.startFrame} on ${actual.track}. Choose a free interval or replace in place using updates: [{type, itemId, assetId, sourceStartFrame}].` };
+  }
   return {
     ok: true,
     kind: plan.kind,
@@ -178,10 +185,10 @@ function commitMediaPlan(ctx: AgentContext, plan: OpResult): OpResult {
       itemId,
       name: asset.name,
       kind: asset.kind,
-      track: plan.track,
-      startFrame: plan.startFrame ?? 'appended',
-      durationInFrames: placed.durationInFrames,
-      srcInFrame: plan.srcInFrame,
+      track: actual.track,
+      startFrame: actual.startFrame,
+      durationInFrames: actual.durationInFrames,
+      srcInFrame: actual.srcInFrame,
     },
   };
 }

@@ -15,6 +15,7 @@ export interface ProjectVersion {
   createdAt: number;
   automatic?: boolean;
   doc: ProjectDoc;
+  broll?: { task: string; before: string; after: string; shots: string[] };
 }
 
 // Boundary verification: Persistent data is not trustworthy and should be verified before use (id/name/createdAt + doc is regulated by migrateProjectDoc).
@@ -87,6 +88,7 @@ async function persistVersion(
   name: string,
   doc: ProjectDoc,
   automatic: boolean,
+  broll?: ProjectVersion['broll'],
 ): Promise<ProjectVersion> {
   if (hasTemporaryMedia(doc)) throw new Error('素材尚未导入完成，请稍后重试。');
   const version: ProjectVersion = {
@@ -94,6 +96,7 @@ async function persistVersion(
     name: name.trim() || (automatic ? '自动保存' : '未命名版本'),
     createdAt: Date.now(),
     automatic,
+    ...(broll ? { broll } : {}),
     doc,
   };
   const { valid, opaque } = await readPartitioned(projectId);
@@ -111,6 +114,29 @@ async function persistVersion(
 /** Save the current project document as a named snapshot (pre-insert, latest first).*/
 export function saveVersion(projectId: string, name: string, doc: ProjectDoc): Promise<ProjectVersion> {
   return serializeMutation(projectId, () => persistVersion(projectId, name, doc, false));
+}
+
+/** The receipt and undo snapshot share a single durable write. */
+export function prepareBrollVersion(
+  projectId: string, doc: ProjectDoc, record: NonNullable<ProjectVersion['broll']>, retryVersion?: string,
+) {
+  return serializeMutation(projectId, async () => {
+    const { valid, opaque } = await readPartitioned(projectId);
+    const prior = valid.find(v => v.broll?.task === record.task);
+    if (prior) {
+      if (prior.broll?.before !== record.before) throw Error('本次任务的回撤基线已改变');
+      if (prior.broll.after === record.after) return prior;
+      if (prior.id !== retryVersion || !sameDocument(prior.doc, doc))
+        throw Error('本次任务已有其他提交记录，请核对工程');
+      // Only a verified no-write can re-use a checkpoint with a different selection.
+      const updated = { ...prior, broll: record, name: '口播配片前 · ' + record.shots.join('、') };
+      await idbSet(versionsKey(projectId), withPreservedRecords(
+        valid.map((item) => item === prior ? updated : item), opaque,
+      ));
+      return updated;
+    }
+    return persistVersion(projectId, '口播配片前 · ' + record.shots.join('、'), doc, true, record);
+  });
 }
 
 /** Save a deduplicated automatic snapshot while preserving every manual version. */

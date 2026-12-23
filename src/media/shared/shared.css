@@ -1,0 +1,117 @@
+.sb-tabs,
+.sb-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.sb-tabs {
+  padding: 0 0 7px;
+  border-bottom: 1px solid var(--cc-border);
+  margin-bottom: 6px;
+}
+.sb-tabs button,
+.sb button:not(.cc-media-icon),
+.sb input:not([type='checkbox']),
+.sb select,
+.sb textarea {
+  font: inherit;
+  font-size: 12px;
+  color: var(--cc-text);
+  background: var(--cc-panel-alt, #26272a);
+  border: 1px solid var(--cc-border, #414248);
+  border-radius: 5px;
+  padding: 5px 7px;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+.sb-tabs button,
+.sb button,
+.sb summary {
+  cursor: pointer;
+}
+.sb-tabs button {
+  border-color: transparent;
+  background: transparent;
+  color: var(--cc-text-muted, #aaa);
+}
+.sb-tabs button:hover,
+.sb button:hover,
+.sb-tabs button[aria-pressed='true'],
+.sb button[aria-pressed='true'] {
+  color: var(--cc-text);
+  background: var(--cc-hover, #393a3d);
+}
+.sb button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.sb button.sb-primary {
+  background: var(--cc-accent, #735cfc);
+  color: white;
+  border-color: transparent;
+}
+.sb {
+  overflow: auto;
+  flex: 1;
+  min-height: 0;
+  padding: 0 6px 24px 0;
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.sb :is(article, details, .sb-edit) {
+  border: 1px solid var(--cc-border, #383940);
+  padding: 8px;
+  margin: 6px 0;
+  border-radius: 6px;
+}
+.sb summary {
+  font-weight: 500;
+}
+.sb-row {
+  margin: 5px 0;
+}
+.sb-row :is(input:not([type='checkbox']), select, strong) {
+  flex: 1;
+  min-width: 60px;
+}
+.sb strong[draggable='true'] {
+  cursor: grab;
+}
+.sb label,
+.sb small {
+  display: block;
+  font-size: 12px;
+  line-height: 1.6;
+  margin: 4px 0;
+}
+.sb small {
+  color: var(--cc-muted, #a6a6aa);
+}
+.sb :is(video, img, audio, textarea, label input:not([type='checkbox']), label select) {
+  width: 100%;
+}
+.sb :is(video, img) {
+  max-height: 200px;
+  object-fit: contain;
+  background: #141414;
+}
+.sb small.sb-ok {
+  color: #60bf98;
+}
+.sb small.sb-warn,
+.sb [role='alert'] {
+  color: #edaa61;
+}
+.sb-pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+.sb-empty {
+  text-align: center;
+  color: var(--cc-muted, #aaa);
+  padding: 32px 5px;
+}

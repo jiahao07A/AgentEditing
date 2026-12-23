@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { probeMcp } from './connection-probe.ts';
+import { beginMcpCheck, readMcpCheck } from './mcp-checks.ts';
 import { createServer, type Server } from 'node:http';
 import { ToolListChangedNotificationSchema } from '@modelcontextprotocol/sdk/types.js';
 import {
@@ -20,6 +22,7 @@ import {
 } from './mcp.ts';
 import {
   callOutcome,
+  toolFields,
   closeClient,
   connectClient,
   verifyMcpEditSessions,
@@ -27,6 +30,11 @@ import {
   type ConnectedClient,
 } from './mcp-session-verifier.ts';
 
+
+function boundEditor(sessionId: string): string | undefined {
+  const binding = mcpSessionsForTest().find(s => s.id === sessionId)?.binding;
+  return binding && 'editorInstanceId' in binding ? binding.editorInstanceId : undefined;
+}
 
 async function listen(server: Server): Promise<number> {
   await new Promise<void>((resolve, reject) => {
@@ -166,6 +174,34 @@ try {
   assert.equal(invalidJson.status, 400, 'MCP POST JSON is parsed before transport dispatch');
   const boundA = await connectClient(mcpUrl, 'openchatcut-mcp-binding-a');
   clients.push(boundA);
+  const check = beginMcpCheck();
+  const probe = await boundA.client.callTool({ name: 'openchatcut_status', arguments: { projectId: projectB, checkId: check.checkId } });
+  assert.equal(toolFields(probe).checkAccepted, true);
+  const proof = readMcpCheck(check.handle);
+  assert(proof.state === 'verified' && !proof.codex, 'an external check is not a Codex callback');
+  assert.equal(toolFields(probe).editors, undefined);
+  assert.equal(toolFields(probe).connectedProjectIds, undefined);
+  const targetProbe = await boundA.client.callTool({ name: 'openchatcut_status', arguments: { projectId: projectB } });
+  assert.equal(toolFields(targetProbe).targetOnline, false);
+  assert.equal(toolFields(targetProbe).manualReviewAvailable, false);
+  assert.equal(toolFields(targetProbe).bindingMode, null);
+  const instanceId = toolFields(targetProbe).instanceId;
+  assert.equal(typeof instanceId, 'string');
+  const wrongInstance = await boundA.client.callTool({
+    name: 'target_project', arguments: { projectId: projectA, requireBrowser: true, expectedInstanceId: 'other' },
+  });
+  assert.equal(toolFields(wrongInstance).code, 'INSTANCE_MISMATCH');
+  const retryWithoutIdentity = await boundA.client.callTool({ name: 'target_project', arguments: { projectId: projectA } });
+  assert.equal(toolFields(retryWithoutIdentity).code, 'INSTANCE_MISMATCH');
+  assert.equal(mcpSessionsForTest().find(s => s.id === boundA.sessionId)?.binding, null);
+  const closed = await boundA.client.callTool({ name: 'target_project', arguments: {
+    projectId: projectB, requireBrowser: true, expectedInstanceId: instanceId,
+    editorBaseUrl: 'https://fixture.invalid/?example=FAKE_MARKER',
+  } });
+  assert.equal(toolFields(closed).code, 'EDITOR_REQUIRED');
+  assert.doesNotMatch(JSON.stringify(closed), /fixture\.invalid|FAKE_MARKER/);
+  assert.equal(toolFields(closed).editorUrl, 'http://127.0.0.1/#/editor/' + projectB);
+  assert.equal(mcpSessionsForTest().find(s => s.id === boundA.sessionId)?.binding, null);
   let notify!: () => void;
   const changed = new Promise<void>((resolve) => { notify = resolve; });
   boundA.client.setNotificationHandler(ToolListChangedNotificationSchema, () => notify());
@@ -175,7 +211,11 @@ try {
     changed,
     new Promise((_, reject) => setTimeout(() => reject(new Error('tools/list_changed timeout')), 30_000)),
   ]);
+  const driftStatus = await boundA.client.callTool({ name: 'openchatcut_status', arguments: {} });
+  assert.equal(toolFields(driftStatus).catalogChangedSinceList, true);
   assert.ok((await boundA.client.listTools()).tools.some((tool) => tool.name === extraTool.name));
+  const refreshed = await boundA.client.callTool({ name: 'openchatcut_status', arguments: {} });
+  assert.equal(toolFields(refreshed).catalogChangedSinceList, false);
   const exposureHeaders = { 'x-openchatcut-tool-exposure': 'progressive' };
   const progressiveA = await connectClient(mcpUrl, 'openchatcut-progressive-a', exposureHeaders);
   const progressiveB = await connectClient(mcpUrl, 'openchatcut-progressive-b', exposureHeaders);
@@ -230,7 +270,7 @@ try {
   });
   const searchResult = await searchPending;
   assert.notEqual(searchResult.isError, true);
-  assert.deepEqual(searchResult.structuredContent?.activatedTools, [dynamicTool.name]);
+  assert.deepEqual(toolFields(searchResult).activatedTools, [dynamicTool.name]);
   await Promise.race([
     progressiveListChanged,
     new Promise((_, reject) => setTimeout(
@@ -257,7 +297,7 @@ try {
   registerEditor(projectB, editorB, revisionB, editorTools);
   const targetA = await boundA.client.callTool({
     name: 'target_project',
-    arguments: { projectId: projectA },
+    arguments: { projectId: projectA, requireBrowser: true, expectedInstanceId: instanceId },
   });
   assert.notEqual(targetA.isError, true);
   assert.deepEqual(
@@ -270,6 +310,21 @@ try {
     name: 'target_project',
     arguments: { projectId: projectB },
   })).isError, true);
+  // Two open editors may have different versions and capabilities.
+  const onlyB = { ...dynamicTool, name: 'only_project_b' };
+  registerEditor(projectB, editorB, revisionB, [onlyB]);
+  const namesB = (await boundB.client.listTools()).tools.map(tool => tool.name);
+  assert(namesB.includes(onlyB.name) && !namesB.includes(dynamicTool.name), 'project B must get its own tools');
+  assert(!(await boundA.client.listTools()).tools.some(tool => tool.name === onlyB.name));
+  const statusB = toolFields(await boundB.client.callTool({ name: 'openchatcut_status', arguments: {} }));
+  assert.equal(statusB.targetOnline, true);
+  assert.equal(statusB.manualReviewAvailable, false, 'editor without draft lifecycle cannot offer manual review');
+  let notifiedB = 0;
+  boundB.client.setNotificationHandler(ToolListChangedNotificationSchema, () => { notifiedB++; });
+  registerEditor(projectB, editorB, revisionB, editorTools);
+  for (let attempt = 0; !notifiedB && attempt < 100; attempt++) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(notifiedB, 1, 'refresh only B when its schemas change');
+  assert.equal(toolFields(await boundB.client.callTool({ name: 'openchatcut_status', arguments: {} })).manualReviewAvailable, true);
   const crossProject = await boundA.client.callTool({
     name: dynamicTool.name,
     arguments: { editorProjectId: projectB },
@@ -277,6 +332,14 @@ try {
   assert.equal(crossProject.isError, true);
   assert.equal(callOutcome(crossProject), 'rejected');
   assert.equal(pendingEditorCallsForTest().length, 0, 'wrong-project calls never reach another editor queue');
+  const failedSwitch = await boundA.client.callTool({ name: 'target_project', arguments: { projectId: projectB, requireBrowser: true } });
+  assert.equal(toolFields(failedSwitch).code, 'PROJECT_MISMATCH');
+  const blocked = await boundA.client.callTool({ name: 'begin_edit_session', arguments: {} });
+  assert.equal(toolFields(blocked).code, 'TARGET_REQUIRED');
+  const blockedReview = await boundA.client.callTool({ name: 'review_edit_session', arguments: { editSessionId: 'previous' } });
+  assert.equal(toolFields(blockedReview).code, 'TARGET_REQUIRED');
+  assert.equal(pendingEditorCallsForTest().length, 0);
+  await boundA.client.callTool({ name: 'target_project', arguments: { projectId: projectA, requireBrowser: true } });
 
   const beginPending = boundA.client.callTool({ name: 'begin_edit_session', arguments: {} });
   const begin = await nextEditorCall(projectA, editorA, revisionA, AbortSignal.timeout(1_000));
@@ -294,7 +357,7 @@ try {
   const listPending = boundA.client.callTool({ name: 'list_edit_sessions', arguments: {} });
   const listing = await nextEditorCall(projectA, editorA, 'v2-mcp-project-a', AbortSignal.timeout(1_000));
   settleEditorCall(listing!.id, 'applied', [{ editSessionId: 'recovery-draft', status: 'drafting', stale: true }]);
-  const listed = (await listPending).structuredContent?.result as Array<{ orphaned: boolean; ownerOnline: boolean; recoveryActions: string[] }>;
+  const listed = toolFields((await listPending)).result as Array<{ orphaned: boolean; ownerOnline: boolean; recoveryActions: string[] }>;
   assert.ok(Array.isArray(listed));
   assert.equal(listed[0]!.orphaned, true, 'adopting a new revision must not strand the old draft under a live owner');
   assert.equal(listed[0]!.ownerOnline, false);
@@ -322,7 +385,7 @@ try {
   assert.equal(rebound?.name, dynamicTool.name, 'replacement editors are re-bound automatically');
   settleEditorCall(rebound!.id, 'applied', { ok: true });
   assert.notEqual((await reboundPending).isError, true);
-  assert.equal(mcpSessionsForTest().find((session) => session.id === boundA.sessionId)?.binding?.editorInstanceId,
+  assert.equal(boundEditor(boundA.sessionId),
     'refreshed-editor-a');
   assert.notEqual((await boundA.client.callTool({ name: 'openchatcut_status', arguments: {} })).isError, true);
   assert.equal((await rawSessionRequest(mcpUrl, boundA.sessionId, 'POST')).status, 200);
@@ -333,7 +396,7 @@ try {
   })), 'rejected', 'recovery never switches to another project');
   const recovered = await boundA.client.callTool({ name: 'target_project', arguments: { projectId: projectA } });
   assert.notEqual(recovered.isError, true);
-  assert.equal(mcpSessionsForTest().find((session) => session.id === boundA.sessionId)?.binding?.editorInstanceId, 'refreshed-editor-a');
+  assert.equal(boundEditor(boundA.sessionId), 'refreshed-editor-a');
   const oldDraft = await boundA.client.callTool({ name: 'review_edit_session', arguments: { editSessionId: 'healthy-draft' } });
   assert.equal(oldDraft.isError, true, 'recovery cannot silently apply an old editor draft');
   assert.equal(pendingEditorCallsForTest(boundA.sessionId).length, 0);
@@ -360,6 +423,9 @@ try {
   assert.equal(switchingResult.isError, true);
   assert.equal(callOutcome(switchingResult), 'cancelled');
   assert.equal(pendingEditorCallsForTest(switchClient.sessionId).length, 0);
+  const lost = await switchClient.client.callTool({ name: dynamicTool.name, arguments: {} });
+  assert.equal(toolFields(lost).code, 'STALE_BINDING');
+  assert.equal(callOutcome(lost), 'stale');
 
   registerEditor(projectA, editorA, 'v3-mcp-project-a', editorTools);
   const closeClientConnection = await connectClient(mcpUrl, 'openchatcut-mcp-close');
@@ -428,8 +494,13 @@ try {
     200,
     'a live request updates session lastUsed',
   );
-  cappedClients.push(await connectClient(mcpUrl, 'openchatcut-mcp-cap-overflow'));
   clients.push(...cappedClients);
+  const health = await probeMcp(port, 'fixture');
+  assert.equal(mcpSessionsForTest().length, MCP_SESSION_COUNT_LIMIT, 'opening settings must not evict an edit connection');
+  assert.equal(health.error, 'busy');
+  assert.equal(pendingEditorCallsForTest(cappedClients[1].sessionId).length, 1);
+  const excess = await connectClient(mcpUrl, 'openchatcut-mcp-cap-overflow');
+  clients.push(excess);
   const cappedOutcome = await Promise.race([
     cappedTerminal,
     new Promise<'pending'>((resolve) => setTimeout(() => resolve('pending'), 1_000)),

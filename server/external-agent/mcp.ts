@@ -22,20 +22,17 @@ import {
 import {
   bindingMode,
   bindBrowserForCall,
-  boundProjectId,
   markMcpSessionStale,
-  projectForRead,
   requestedProjectId,
-  targetMcpProject,
   validateBrowserBinding,
   type McpBindingSession,
 } from './mcp-binding.ts';
+import { callControlTool } from './mcp-control-dispatch.ts';
 import { MCP_CONTROL_TOOL_NAMES } from './mcp-controls.ts';
 import type { OfflineEditorBinding } from './offline-runtime.ts';
-import { createExternalProject, listExternalProjects } from './projects.ts';
 import { mcpServerInstructions } from './mcp-instructions.ts';
 import { registerMcpPrompts } from './mcp-prompts.ts';
-import { currentToolList, fullMcpTools, mcpStatus, mcpTools } from './mcp-tool-catalog.ts';
+import { currentToolList, ensureMcpToolExposed, fullMcpTools, mcpTools } from './mcp-tool-catalog.ts';
 export { mcpTools } from './mcp-tool-catalog.ts';
 import {
   activateMcpToolExposure,
@@ -53,7 +50,7 @@ import {
 } from './mcp-result.ts';
 export { toMcpContent, toStructuredContent } from './mcp-result.ts';
 
-export const OPENCHATCUT_SKILL_BASELINE = '2026-09-04.1';
+export const OPENCHATCUT_SKILL_BASELINE = '2026-12-22.3';
 export const MCP_SESSION_IDLE_LIMIT_MS = 60 * 60 * 1000;
 export const MCP_SESSION_COUNT_LIMIT = 64;
 export const MCP_POST_BODY_LIMIT_BYTES = 2 * 1024 * 1024;
@@ -62,10 +59,13 @@ export interface McpSession extends McpBindingSession {
   server: Server | null;
   transport: StreamableHTTPServerTransport;
   toolListDigest: string;
+  lastListedDigest?: string;
+  diagnostic?: boolean;
   exposure: McpToolExposure;
   lastUsed: number;
   /** Non-null only for the built-in Claude Code backend; see builtin-approval-mode.ts. */
   builtinApprovalMode: ExternalApprovalMode | null;
+  builtinRun?: string;
 }
 
 const sessions = new Map<string, McpSession>();
@@ -95,70 +95,42 @@ setEditSessionOwnerLiveness((ownerId, claimantId) => {
   return Date.now() - owner.lastUsed < MCP_EDIT_OWNER_IDLE_MS;
 });
 
-function editorUrl(args: Record<string, unknown>, projectId: string, fallbackBase: string): string {
-  const base = String(args.editorBaseUrl ?? '').trim() || fallbackBase;
-  return `${base.replace(/\/+$/, '')}/#/editor/${encodeURIComponent(projectId)}`;
-}
-
-async function callControlTool(
-  session: McpSession,
-  name: string,
-  args: Record<string, unknown>,
-  baseUrl: string,
-): Promise<unknown | undefined> {
-  if (name === 'openchatcut_status') return mcpStatus(session);
-  if (name === 'list_projects') {
-    const projects = await listExternalProjects(args.includeDeleted === true);
-    return projects.map((project) => ({
-      ...project,
-      editorUrl: editorUrl(args, project.id, baseUrl),
-    }));
-  }
-  if (name === 'create_project') {
-    if (boundProjectId(session)) {
-      throw new ExternalEditorCallError(
-        'rejected',
-        'A project-bound MCP session cannot create or switch to another project. Start a new MCP session.',
-      );
-    }
-    const project = await createExternalProject(args);
-    return { ...project, editorUrl: editorUrl(args, project.id, baseUrl) };
-  }
-  if (name === 'target_project') {
-    const projectId = requestedProjectId(args.projectId);
-    if (!projectId) throw new ExternalEditorCallError('rejected', 'projectId is required');
-    const url = editorUrl(args, projectId, baseUrl);
-    const binding = await targetMcpProject(session, projectId, url);
-    await sendMcpToolListChangedIfChanged(session, mcpTools(session));
-    return { ok: true, bindingMode: bindingMode(session), binding, editorUrl: url };
-  }
-  if (name === 'get_editor_url') {
-    const projectId = projectForRead(session, args.projectId);
-    return { projectId, editorUrl: editorUrl(args, projectId, baseUrl) };
-  }
-  return undefined;
-}
-
 async function callTool(
   session: McpSession,
   name: string,
   rawArgs: unknown,
   baseUrl: string,
   signal?: AbortSignal,
+  clientRequest?: unknown,
 ): Promise<unknown> {
   const args: Record<string, unknown> = rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs)
     ? { ...rawArgs as Record<string, unknown> }
     : {};
+  // Only client metadata or our private run transport may bind the user turn.
+  delete args.__clientRequest;
+  delete args.__builtinRun;
   // The built-in backend's run owns its approval mode, so it overrides whatever
   // the model passed (or omitted, which would normalize to "manual"). Every
   // other MCP client keeps full control of its own argument.
-  if (name === 'begin_edit_session' && session.builtinApprovalMode) {
+  if ((name === 'begin_edit_session' || (name === 'recover_edit_session' && args.action === 'resume')) && session.builtinApprovalMode) {
     args.approvalMode = session.builtinApprovalMode;
   }
   // Control calls remain available even when the editor binding is stale.
   // target_project validates the project and explicitly recovers that binding.
   const control = await callControlTool(session, name, args, baseUrl);
   if (control !== undefined) return control;
+  if (session.instanceConflict) throw new ExternalEditorCallError('rejected', 'Verify the selected instance.', 'INSTANCE_MISMATCH');
+  const explicitRead = (name === 'get_edit_session' || name === 'list_edit_sessions')
+    && !!args.editorProjectId && args.editorProjectId === (session.binding?.projectId ?? session.offline?.binding().projectId);
+  if (session.needsExplicitTarget && !explicitRead) {
+    throw new ExternalEditorCallError('rejected', 'Explicitly select the intended project again.', 'TARGET_REQUIRED');
+  }
+  if (session.targeting) throw new ExternalEditorCallError('rejected', 'Wait for target_project to finish.', 'BINDING_BUSY');
+  const requested = requestedProjectId(args.editorProjectId);
+  const current = session.binding?.projectId ?? session.offline?.binding().projectId;
+  if (requested && current && requested !== current) {
+    throw new ExternalEditorCallError('rejected', 'Select a separate connection for another project.', 'PROJECT_MISMATCH');
+  }
   const allowRevisionDrift = name === 'get_edit_session'
     && Boolean(
       session.id
@@ -167,11 +139,7 @@ async function callTool(
     );
   if (session.offline) {
     if (!session.id) throw new ExternalEditorCallError('failed', 'MCP session initialization is incomplete.');
-    const requested = requestedProjectId(args.editorProjectId);
-    const projectId = session.offline.binding().projectId;
-    if (requested && requested !== projectId) {
-      throw new ExternalEditorCallError('rejected', `This MCP session is bound to project ${projectId}.`);
-    }
+    ensureMcpToolExposed(session, name);
     delete args.editorProjectId;
     return session.offline.execute(name, args);
   }
@@ -182,22 +150,22 @@ async function callTool(
     MCP_CONTROL_TOOL_NAMES[name] !== true,
     carriesSession,
   );
+  ensureMcpToolExposed(session, name, requested ?? undefined);
   if (!session.id) throw new ExternalEditorCallError('failed', 'MCP session initialization is incomplete.');
-  const binding = bindBrowserForCall(session, args.editorProjectId, allowRevisionDrift);
+  const binding = bindBrowserForCall(session, args.editorProjectId, allowRevisionDrift, explicitRead);
   delete args.editorProjectId;
   if ((name === 'track_progress' || name === 'track_export') && args.action === 'wait') {
     const requested = Number(args.timeoutSeconds);
     args.timeoutSeconds = Math.min(45, requested > 0 ? requested : 45);
   }
+  if (name === 'begin_edit_session') {
+    if (session.builtinRun) args.__builtinRun = session.builtinRun;
+    else if (!session.builtinApprovalMode && typeof clientRequest === 'string' && clientRequest.trim())
+      args.__clientRequest = clientRequest;
+  }
   return invokeEditorTool(session.id, binding, name, args, undefined, signal);
 }
-function ensureMcpToolExposed(session: McpSession, name: string): void {
-  if (mcpTools(session).some((tool) => tool.name === name)) return;
-  throw new ExternalEditorCallError(
-    'rejected',
-    `Tool "${name}" is not exposed in this MCP session. Call ToolSearch or load_skill first.`,
-  );
-}
+
 
 async function activateMcpResult(
   session: McpSession,
@@ -233,13 +201,13 @@ function makeServer(baseUrl: string, session: McpSession): Server {
   registerMcpPrompts(server);
   server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
     try {
-      ensureMcpToolExposed(session, request.params.name);
       const rawResult = await callTool(
         session,
         request.params.name,
         request.params.arguments,
         baseUrl,
         extra.signal,
+        request.params._meta?.['agentediting/userRequest'],
       );
       const activatedResult = await activateMcpResult(
         session,
@@ -305,7 +273,10 @@ export function pruneMcpSessions(now = Date.now()): void {
     }
   }
   if (sessions.size <= MCP_SESSION_COUNT_LIMIT) return;
-  const oldest = [...sessions.entries()].sort((left, right) => left[1].lastUsed - right[1].lastUsed);
+  // When initializations overlap, a short-lived settings probe must give
+  // up its place before any editor connection, regardless of last activity.
+  const oldest = [...sessions.entries()].sort(([, a], [, b]) =>
+    Number(!!b.diagnostic) - Number(!!a.diagnostic) || a.lastUsed - b.lastUsed);
   for (const [id] of oldest.slice(0, sessions.size - MCP_SESSION_COUNT_LIMIT)) {
     evictSession(id, 'cancelled', 'MCP transport session was evicted by the session count limit.');
   }
@@ -364,6 +335,11 @@ async function startMcpSession(
   baseUrl: string,
   parsedBody: unknown,
 ): Promise<void> {
+  const diagnostic = req.headers['x-agentediting-self-check'] === '1';
+  if (diagnostic && sessions.size >= MCP_SESSION_COUNT_LIMIT) {
+    sendSessionError(res, 503, 'MCP is at capacity. Retry the self-check later.');
+    return;
+  }
   let session: McpSession;
   const transport = new StreamableHTTPServerTransport({
     sessionIdGenerator: randomUUID,
@@ -380,6 +356,7 @@ async function startMcpSession(
     id: null,
     server: null,
     transport,
+    diagnostic,
     exposure: initialMcpToolExposure(requestedMcpToolExposure(req)),
     toolListDigest: '',
     binding: null,
@@ -387,6 +364,8 @@ async function startMcpSession(
     staleReason: null,
     lastUsed: Date.now(),
     builtinApprovalMode: builtinApprovalMode(req),
+    builtinRun: builtinApprovalMode(req) && typeof req.headers['x-agentediting-run'] === 'string'
+      ? req.headers['x-agentediting-run'] : undefined,
   };
   const server = makeServer(baseUrl, session);
   session.server = server;
@@ -401,7 +380,6 @@ async function startMcpSession(
   await transport.handleRequest(req, res, parsedBody);
   if (!transport.sessionId) await server.close();
 }
-
 
 export function mcpSessionsForTest(): Array<{
   id: string;

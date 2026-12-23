@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
+type CallToolResult = Awaited<ReturnType<Client['callTool']>>;
 import {
   ExternalEditorCallError,
   invokeEditorTool,
@@ -60,17 +60,24 @@ export async function waitForPending(sessionId: string): Promise<void> {
   throw new Error(`editor call for MCP session ${sessionId} was never queued`);
 }
 
+export function toolFields(result: CallToolResult): Record<string, unknown> {
+  const fields = result.structuredContent;
+  assert(fields && typeof fields === 'object' && !Array.isArray(fields), 'expected structured content');
+  return fields as Record<string, unknown>;
+}
+
 export function callOutcome(result: CallToolResult): unknown {
-  return result.structuredContent?.outcome;
+  return toolFields(result).outcome;
 }
 
 export function callStatus(result: CallToolResult): unknown {
-  return result.structuredContent?.status;
+  return toolFields(result).status;
 }
 
 function callMessage(result: CallToolResult): string {
-  return typeof result.structuredContent?.message === 'string'
-    ? result.structuredContent.message
+  const { message } = toolFields(result);
+  return typeof message === 'string'
+    ? message
     : '';
 }
 
@@ -172,7 +179,7 @@ async function verifyAppliedTerminalRead(
   assert.notEqual(result.isError, true);
   assert.equal(callStatus(result), 'applied');
   assert.equal(
-    result.structuredContent?.warning,
+    toolFields(result).warning,
     'The edit was applied, but the project list timestamp could not be updated.',
   );
   assert.equal(
@@ -389,7 +396,8 @@ async function rejectAndSwitchEditor(
   const switchedSession = mcpSessionsForTest().find((candidate) => candidate.id === session.client.sessionId);
   assert.equal(switchedSession?.staleReason, null,
     'an editor switch re-binds the MCP transport instead of stranding it');
-  assert.equal(switchedSession?.binding?.editorInstanceId, switchedEditor);
+  assert(switchedSession?.binding && 'editorInstanceId' in switchedSession.binding);
+  assert.equal(switchedSession.binding.editorInstanceId, switchedEditor);
   return switchedEditor;
 }
 

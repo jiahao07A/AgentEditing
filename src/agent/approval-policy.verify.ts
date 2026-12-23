@@ -197,6 +197,15 @@ async function verifySecretIdentityAndRedactedLog(): Promise<void> {
 }
 
 async function verifyExternalApprovalBinding(): Promise<void> {
+  const render = formatToolApprovalDetails('submit_render_job', {
+    startFrame: 0, endFrameExclusive: 240, fps: 30, saveToMediaPool: false,
+  });
+  assert.match(render.summary, /起始帧=0/);
+  assert.match(render.summary, /结束帧（不含）=240/);
+  assert.match(render.summary, /帧率=30/);
+  assert.match(render.summary, /添加到素材库=否/);
+  const track = formatToolApprovalDetails('track_export', { action: 'wait', renderIds: 'job-a', timeoutSeconds: 20 });
+  assert.match(track.summary, /导出任务=job-a/);
   const gate = new ExternalApprovalGate();
   const args = { command: 'rm -rf /workspace/output', outputs: ['/workspace/output'] };
   const argsDigest = await digestAgentToolArgs(args);

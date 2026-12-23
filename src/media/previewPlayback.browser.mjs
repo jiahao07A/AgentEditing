@@ -3,6 +3,7 @@ import { chromium } from 'playwright-core';
 import { build } from 'esbuild';
 import { execFileSync } from 'node:child_process';
 import ffmpeg from 'ffmpeg-static';
+import { verifyPreviewClockAndPicture } from './previewClock.browser.mjs';
 
 const sources = ['/media/uploads/one.mp4'];
 const fixture = await build({
@@ -18,7 +19,10 @@ const fixture = await build({
     import { historyReduce as history } from './src/editor/reduce';
     import { usePreviewProjectDoc, usePreviewMediaSource, requestPreviewProxy, failedPreviewSource } from './src/media/previewMedia';
     import { setPreviewSourceMode } from './src/media/qualityPolicy';
+    import { usePlayheadPaint } from './src/components/timeline/usePlayheadPaint';
+    import { useCallback, useRef } from 'react';
     window.fixture={createRoot,h,Player,Composition,history,flushSync,usePreviewProjectDoc,usePreviewMediaSource,requestPreviewProxy,failedPreviewSource,setPreviewSourceMode};
+    Object.assign(window.fixture, { usePlayheadPaint, useCallback, useRef });
   `,
   },
   bundle: true,
@@ -472,6 +476,8 @@ async function testPlayer() {
     assert.equal(emptyRequests, 0, '静音占位不应加载原声');
     assert.deepEqual(errors, []);
     console.log('Player crossed cut after HTTP 404');
+    await page.close();
+    await verifyPreviewClockAndPicture(browser, fixture.outputFiles[0].text, sample);
   } finally {
     await browser.close();
   }

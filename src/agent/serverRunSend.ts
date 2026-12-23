@@ -1,3 +1,4 @@
+import { rememberClaudeRun } from './broll/intent';
 import { continuePausedServerRun } from './serverRunContinue';
 import type { AgentContext } from './context';
 import { TOOL_SCHEMAS } from './tools';
@@ -239,6 +240,12 @@ async function admitServerRun(
     baseDoc: active.baseDoc,
   });
   throwIfAborted(abort.signal);
+  if (payload.backend === 'claude-code') {
+    rememberClaudeRun(environment.projectId, payload.runId, {
+      request: active.trimmed, readOnly: payload.askOnly || environment.refs.settings.current.planMode,
+      canSeeImages: getActiveAgentModelChoice()?.capabilities.supportsImages.value,
+    }, abort.signal);
+  }
   await requestServerRunStart(environment.projectId, payload.runId, payload.capability);
   throwIfAborted(abort.signal);
   if (!patchStoredServerRun(environment.projectId, {
@@ -265,6 +272,9 @@ function activateServerRunTools(
 ): void {
   const { payload, abort } = active;
   environment.toolExecutor.start({
+    requestText: active.trimmed,
+    canSeeImages: getActiveAgentModelChoice()?.capabilities.supportsImages.value,
+    askOnly: payload.askOnly,
     capability: payload.capability,
     baseDoc: recovery?.baseDoc ?? active.baseDoc,
     draftDoc: recovery?.draftDoc,

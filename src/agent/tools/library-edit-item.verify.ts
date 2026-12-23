@@ -60,6 +60,36 @@ function ctxOf(draft: ReturnType<typeof makeDraft>): AgentContext {
   };
 }
 
+// An add followed by a delete used to silently move the new clip past the old
+// one while both validation and the receipt claimed the requested start.
+{
+  const ctx = ctxOf(makeDraft({
+    ...base,
+    assets: [{ id: 'new-broll', name: 'replacement.mp4', kind: 'video', src: '/media/uploads/replacement.mp4',
+      durationInFrames: 240, width: 1920, height: 1080 }],
+    timelines: [{ ...tl, items: [vid('first', 190, 80), { ...vid('last', 270, 90), volume: 0 }] }],
+  }));
+  const original = ctx.getDoc();
+  for (const validateOnly of [true, false]) {
+    const result = await execEditItemTool('edit_item', {
+      validateOnly,
+      adds: [{ type: 'video', track: 'V1', assetId: 'new-broll', fromFrame: 270, sourceStartFrame: 18, sourceDurationInFrames: 90 }],
+      deletes: [{ type: 'video', id: 'last' }],
+    }, ctx) as { aborted: boolean; error: string };
+    assert.equal(result.aborted, true, 'do not silently move an explicitly positioned add');
+    assert.match(result.error, /updates/);
+    assert.deepStrictEqual(ctx.getDoc(), original);
+  }
+  const replaced = await execEditItemTool('edit_item', {
+    updates: [{ type: 'video', itemId: 'last', assetId: 'new-broll', sourceStartFrame: 18 }],
+  }, ctx) as { ok: boolean };
+  assert(replaced.ok);
+  const [first, last] = ctx.getState().items;
+  assert.deepStrictEqual(first, original.timelines[0].items[0]);
+  assert.deepStrictEqual([last.id, last.sourceAssetId, last.startFrame, last.durationInFrames, last.srcInFrame, last.volume],
+    ['last', 'new-broll', 270, 90, 18, 0]);
+}
+
 // ── 1. catalog sizes ───────────────────────────────────────────────────────
 assert.ok(FX_IDS.length >= 20, `fx catalog too small: ${FX_IDS.length}`);
 assert.ok(LUT_IDS.length >= 4, `lut catalog too small: ${LUT_IDS.length}`);

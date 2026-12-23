@@ -98,14 +98,21 @@ async function localAgentRuntimeWrite(
   return { accepted: true, found: true, value: request.value };
 }
 
+function projectOwnerFields(key: string) {
+  const projectId = projectIdFromProjectStoreKey(key);
+  const owner = projectId && browserProjectOwnership(projectId);
+  return owner ? { browserOwner: { ownerId: owner.ownerId, epoch: owner.epoch } } : {};
+}
+
 export async function kvUpdateAgentRunLease(
   request: AgentRunLeaseRequest,
 ): Promise<ProjectStoreMutationResponse | null> {
+  const scoped = { ...request, ...projectOwnerFields(request.key) };
   await ready();
   if (!injectedBackend && !canSync()) return null;
   const result = injectedBackend
-    ? await injectedBackend.updateAgentRunLease(request)
-    : await requestMutation(request);
+    ? await injectedBackend.updateAgentRunLease(scoped)
+    : await requestMutation(scoped);
   if (!validMutationResponse(result)) throw new Error('invalid agent run lease response');
   if (!injectedBackend) await cacheMutation(request.key, result);
   return result;
@@ -328,7 +335,12 @@ async function setProjectDocument(key: string, value: unknown): Promise<void> {
 }
 
 export async function kvSet(key: string, value: unknown): Promise<void> {
+  const ownership = key.startsWith('external-proposal:') ? projectOwnerFields(key) : {};
   await ready();
+  const sharedDraft = key.startsWith('external-proposal:') && !injectedBackend && canSync();
+  if (sharedDraft && !remoteCache) {
+    throw new Error('共享工程库暂时不可用，外部草案未保存。');
+  }
   if (isProjectDocumentKey(key)) {
     await setProjectDocument(key, value);
     return;
@@ -342,8 +354,9 @@ export async function kvSet(key: string, value: unknown): Promise<void> {
     throw new Error('共享工程库为只读模式（未连接编辑器会话），修改未同步');
   }
   try {
-    await requestProjectStore({ operation: 'set', key, value });
+    await requestProjectStore({ operation: 'set', key, value, ...ownership });
   } catch (error) {
+    if (sharedDraft) throw error;
     if (isAuthError(error)) {
       throw new Error('共享工程库只读（编辑器会话失效），修改未同步');
     }

@@ -64,6 +64,9 @@ declare global {
     openChatCutDesktop?: {
       getPathForFile(file: File): string | undefined;
       platform: NodeJS.Platform;
+      detectCodex(): Promise<boolean>;
+      chooseCodexWorkspace(): Promise<string | null>;
+      openCodex(request: import('../shared/codex-handoff').CodexHandoff, workspace?: string): Promise<boolean>;
       selectDirectory(defaultPath?: string): Promise<string | null>;
       selectExportDirectory(): Promise<DesktopExportDirectoryGrant | null>;
       selectExportFile(suggestedFilename: string): Promise<DesktopExportFileGrant | null>;

@@ -173,6 +173,7 @@ export async function continuePausedServerRun(environment: ServerRunSendEnvironm
     refs.cursor.current = stored.cursor ?? 0;
     refs.abort.current = new AbortController();
     environment.toolExecutor.start({ capability: stored.capability!, runId: stored.runId,
+      requestText:stored.text,askOnly:stored.askOnly,
       baseDoc: recovery?.baseDoc ?? refs.context.current.getDoc(), draftDoc: recovery?.draftDoc,
       activation, abort: refs.abort.current, recovered: recoveredToolMap(recovery?.tools ?? []) });
     environment.setRunning(true);

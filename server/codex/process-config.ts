@@ -21,12 +21,12 @@ export const CODEX_DISABLED_FEATURES = [
   'tool_call_mcp_elicitation',
   'tool_suggest',
   'unified_exec',
+  'view_image',
   'workspace_dependencies',
 ] as const;
 export const CODEX_CONFIG_ARGS: readonly string[] = [
   ...CODEX_DISABLED_FEATURES.flatMap((feature) => ['-c', `features.${feature}=false`]),
   '-c', 'features.code_mode_host=true',
-  '-c', 'tools.view_image=false',
   '-c', 'web_search=disabled',
 ];
 const CHILD_ENV_NAMES = [

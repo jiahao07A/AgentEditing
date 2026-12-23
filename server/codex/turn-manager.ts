@@ -121,19 +121,24 @@ function validImagePayload(value: unknown): value is Array<{ base64: string }> {
   });
 }
 
-function dynamicToolResult(body: CodexToolResultRequest): Record<string, unknown> {
+export function dynamicToolResult(body: CodexToolResultRequest): Record<string, unknown> {
   const shaped = object(body.result);
   if (validImagePayload(shaped?.__images)) {
     const note = typeof shaped?.note === 'string'
       ? shaped.note.slice(0, 4_000)
       : `${shaped.__images.length} frames rendered`;
+    // Codex receives only the content items. Retain the receipt with the images
+    // without serializing their base64 into the textual response.
+    const guidance = typeof shaped.review === 'string' || typeof shaped.candidate === 'string'
+      ? '\n' + JSON.stringify({ review: shaped.review, candidate: shaped.candidate, next: shaped.next })
+      : '';
     return {
       contentItems: [
         ...shaped.__images.map((image) => ({
           type: 'inputImage',
           imageUrl: `data:image/jpeg;base64,${image.base64}`,
         })),
-        { type: 'inputText', text: note },
+        { type: 'inputText', text: note + guidance },
       ],
       success: body.success,
     };
@@ -180,7 +185,6 @@ function threadStartParams(request: CodexTurnRequest, registration: ToolRegistra
         code_mode_host: true,
         ...(registration.nativeSearch ? { code_mode_tool_search: true } : {}),
       },
-      tools: { view_image: false },
       web_search: 'disabled',
     },
   };

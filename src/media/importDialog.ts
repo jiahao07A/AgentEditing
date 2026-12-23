@@ -16,6 +16,7 @@ import { createDirectoryScanner, createFolderResolver, type Transfer } from './i
 import type { ImportMedia } from './useMediaPoolFileImport';
 
 export interface ImportHost {
+  shared?: { label: string; collect: (asset: MediaAsset, folder?: string) => Promise<void> };
   signal: AbortSignal;
   parent?: string;
   folders?: readonly MediaFolder[];
@@ -77,7 +78,7 @@ export async function openImportDialog(host: ImportHost) {
     if (missingPaths && !copyMode()) return '有 ' + missingPaths + ' 项无法获取原片路径，请重新选择或明确选择复制到工程。';
     if (blocked()) return '仅引用原片需要桌面接口。请重启桌面版或手动选择复制。';
     if (!canReference) return '浏览器会上传副本。可在桌面版引用原片。';
-    if (copyMode()) return '新增素材会复制到工程。合并时沿用已有素材。';
+    if (copyMode()) return host.shared ? '新增素材会复制到工程库，共享夹引用库内副本。' : '新增素材会复制到工程。合并时沿用已有素材。';
     return el('storage').value === 'reference'
       ? '原片只引用，无法引用时报错。请勿移动原片。转码和云备份设置仍适用于衍生文件。'
       : '请保留原片位置。无法获取路径时请手动选择复制。';
@@ -128,6 +129,14 @@ export async function openImportDialog(host: ImportHost) {
   const resolveFolder = createFolderResolver(host.create, host.parent);
   const roots = new Set<string>();
   const watch = createImportWatch(root, host.directoryImport, host.folders, host.parent, resolveFolder);
+  if (host.shared) {
+    const target = root.getElementById('target')!;
+    target.textContent = target.title = '导入至共享媒体夹 / ' + host.shared.label;
+    for (const kind of ['svg','gif']) {
+      kinds.get(kind)!.parentElement!.hidden = true;
+      kinds.delete(kind);
+    }
+  }
   el('watchRoot').onchange = render;
   function distinctRoot(name: string, directory?: File) {
     let candidate = name,

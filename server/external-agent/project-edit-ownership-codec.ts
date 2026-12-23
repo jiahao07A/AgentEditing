@@ -1,3 +1,5 @@
+import type { BrowserOwner } from '../../shared/project-store-transport.ts';
+
 const OWNERSHIP_VERSION = 1;
 const OWNERSHIP_LEASE_MS = 90_000;
 const VALID_PROJECT_ID = /^[a-zA-Z0-9_-]{1,160}$/;
@@ -65,6 +67,14 @@ export function renewedProjectEditOwnership(
     leaseExpiresAt: now + OWNERSHIP_LEASE_MS,
     updatedAt: now,
   };
+}
+
+export function currentBrowserOwner(
+  value: unknown, projectId: string, owner: BrowserOwner | undefined,
+): boolean {
+  const row = parseProjectEditOwnership(value, projectId);
+  return !!owner && row?.ownerKind === 'browser' && row.ownerId === owner.ownerId
+    && row.epoch === owner.epoch && row.leaseExpiresAt > Date.now();
 }
 
 export function projectEditOwnershipMatches(

@@ -196,6 +196,10 @@ export class OfflineExternalEditRuntime {
     approvalMode: unknown,
     reuseExisting?: unknown,
   ): Promise<Record<string, unknown>> {
+    if (approvalMode !== 'auto') {
+      throw new ExternalEditorCallError('rejected',
+        `Offline editing requires approvalMode="auto". Open ${this.editorUrl} for manual approval.`, 'APPROVAL_MODE_MISMATCH');
+    }
     const active = [...this.sessions.values()]
       .find(({ session }) => ACTIVE_SESSION_STATUSES[session.status] === true);
     if (active) {
@@ -204,16 +208,18 @@ export class OfflineExternalEditRuntime {
       }
       throw new Error(`Resolve or discard active edit session ${active.session.id} first.`);
     }
-    if (approvalMode !== 'auto') {
-      throw new ExternalEditorCallError(
-        'rejected',
-        `Offline editing requires approvalMode="auto". Open ${this.editorUrl} for manual approval.`,
-      );
-    }
     const checkpoint = await this.persistence.loadCheckpoint?.(
       this.projectId,
       this.expectedRevision,
     );
+    if (checkpoint && reuseExisting === false) {
+      throw new ExternalEditorCallError('rejected',
+        'An offline draft exists. Preserve it until resuming its original operations is authorized.',
+        'OFFLINE_CHECKPOINT_EXISTS');
+    }
+    if (checkpoint && checkpoint.approvalMode !== approvalMode) {
+      throw new ExternalEditorCallError('rejected', 'Checkpoint approval mode differs. Preserve the existing draft.', 'APPROVAL_MODE_MISMATCH');
+    }
     const session = checkpoint
       ? restoreDraftingExternalEditSession(checkpoint, this.baseDoc)
       : createExternalEditSession(this.baseDoc, clientName, approvalMode);

@@ -308,6 +308,8 @@ export function mergeProjectEntries(
   const incomingMetas = projectMetas(safeIncoming);
   for (const [key, value] of Object.entries(safeIncoming)) {
     if (key.startsWith('project-edit-ownership:')) continue;
+    // A pending browser cache is never newer evidence than a shared draft.
+    if (key.startsWith('external-proposal:') && key in safeBase) continue;
     if (key.startsWith('project:')) {
       const ownedProjectId = projectIdFromProjectStoreKey(key);
       if (ownedProjectId && `project-edit-ownership:${ownedProjectId}` in safeBase) continue;

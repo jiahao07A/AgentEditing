@@ -1,5 +1,6 @@
 import type { Plugin } from 'vite';
 import type { IncomingMessage } from 'node:http';
+import { sharedBinsRequest } from '../shared-bins.ts';
 
 const MAX_BODY_BYTES = 64 * 1024 * 1024;
 
@@ -88,6 +89,17 @@ export function projectStorePlugin(options: { http?: boolean } = {}): Plugin {
   return {
     name: 'openchatcut-project-store',
     configureServer(server) {
+      server.middlewares.use('/api/shared-bins', async (req, res) => {
+        if (req.method !== 'POST' || !projectStoreHttpAuthorized(req)) {
+          sendProjectStoreJson(res, 403, { error: 'invalid library session' });
+          return;
+        }
+        try {
+          sendProjectStoreJson(res, 200, await sharedBinsRequest(await readBody(req)));
+        } catch (error) {
+          sendProjectStoreJson(res, 409, { error: scrubInternalPaths(error instanceof Error ? error.message : String(error)) });
+        }
+      });
       if (options.http === false) return;
       server.middlewares.use('/api/project-store', async (req, res) => {
         // Full-text search: read-only, no session needed (loopback same-origin).

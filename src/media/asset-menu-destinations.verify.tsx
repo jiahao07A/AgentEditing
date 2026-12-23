@@ -122,7 +122,7 @@ try {
   }));
   assert.match(blankMenuMarkup, /粘贴副本 \(2\)/);
   assert.match(blankMenuMarkup, />全选</);
-  assert.match(blankMenuMarkup, />上传素材</);
+  assert.match(blankMenuMarkup, />导入素材</);
   assert.match(blankMenuMarkup, />本地语义搜索</);
   assert.match(blankMenuMarkup, />手机传素材</);
   assert.match(blankMenuMarkup, />新建文件夹</);

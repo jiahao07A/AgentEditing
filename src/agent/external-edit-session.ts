@@ -1,5 +1,5 @@
 import type { AgentContext } from './context';
-import { buildOperation, buildProposal, type Operation, type Proposal } from './proposal';
+import { shotOperations, buildProposal, type Operation, type Proposal } from './proposal';
 import { makeDraft, replayActions, type DraftEngine } from '../editor/store';
 import type { ProjectDoc } from '../editor/types';
 
@@ -18,6 +18,7 @@ export type ExternalEditSessionStatus =
 export type ExternalApprovalMode = 'manual' | 'auto';
 
 export interface ExternalEditSession {
+  brollIntent?: import('./broll/intent').BrollIntent;
   id: string;
   clientName: string;
   approvalMode: ExternalApprovalMode;
@@ -47,14 +48,17 @@ export interface ExternalDraftCheckpoint {
 
 export class ExternalEditSessionOutcomeError extends Error {
   readonly outcome: Exclude<ExternalEditSessionTerminalStatus, 'applied'>;
+  readonly code?: 'APPROVAL_MODE_MISMATCH';
 
   constructor(
     outcome: Exclude<ExternalEditSessionTerminalStatus, 'applied'>,
     message: string,
+    code?: 'APPROVAL_MODE_MISMATCH',
   ) {
     super(message);
     this.name = 'ExternalEditSessionOutcomeError';
     this.outcome = outcome;
+    this.code = code;
   }
 }
 
@@ -88,6 +92,14 @@ function normalizedApprovalMode(value: unknown): ExternalApprovalMode {
   throw new Error('approvalMode must be "manual" or "auto".');
 }
 
+export function assertDraftApprovalMode(session: ExternalEditSession, requested: unknown): void {
+  if (session.approvalMode !== normalizedApprovalMode(requested)) {
+    throw new ExternalEditSessionOutcomeError('rejected',
+      'The requested approval mode differs from the existing draft. Inspect list_edit_sessions and preserve the original draft.',
+      'APPROVAL_MODE_MISMATCH');
+  }
+}
+
 export function isExternalEditSessionStale(session: ExternalEditSession, liveDoc: ProjectDoc): boolean {
   return session.baseRevision !== revisionOf(liveDoc);
 }
@@ -105,6 +117,7 @@ export function rebaseExternalEditSession(
   liveDoc: ProjectDoc,
 ): ExternalEditSession | null {
   if (session.status !== 'drafting' || !session.draft) return null;
+  if (session.operations.some(op => op.actions.some(a => a.type === 'tl.broll'))) return null;
   let draftDoc: ProjectDoc;
   try {
     draftDoc = replayActions(liveDoc, session.operations.flatMap((operation) => operation.actions));
@@ -183,10 +196,11 @@ export function restoreDraftingExternalEditSession(
 /** Draft contexts deliberately omit live project navigation/rename callbacks.
  *  The session's approvalMode still reaches the external real-tool gate, so
  *  auto (YOLO) sessions skip that external-client confirmation. */
-export function externalDraftContext(session: ExternalEditSession, live: AgentContext): AgentContext {
+export function externalDraftContext(session: ExternalEditSession, live: AgentContext, signal?:AbortSignal): AgentContext {
   if (!session.draft) throw new Error(`Edit session ${session.id} is no longer writable.`);
   return {
     commands: session.draft.commands,
+    brollOwner: { ...session.brollIntent, id: session.id, external: true, live: live.getDoc, signal },
     getState: session.draft.getState,
     getDoc: session.draft.getDoc,
     getCreativeMode: live.getCreativeMode,
@@ -216,7 +230,7 @@ export function captureExternalToolActions(
   if (!session.draft) throw new Error(`Edit session ${session.id} is no longer writable.`);
   const actions = session.draft.takeActions();
   const operations = actions.length
-    ? [...session.operations, buildOperation(tool, args, actions)]
+    ? [...session.operations, ...shotOperations(tool, args, actions)]
     : session.operations;
   return { ...session, operations, operationCount: operations.length, updatedAt: Date.now() };
 }

@@ -3,6 +3,7 @@ import { createServer } from 'node:http';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 
 const fixture = await mkdtemp(join(tmpdir(), 'occ-mcp-recovery-'));
 const previousDataDir = process.env.OPENCHATCUT_DATA_DIR;
@@ -10,13 +11,14 @@ process.env.OPENCHATCUT_DATA_DIR = fixture;
 
 // Store paths are captured at import time; keep the real SQLite store isolated.
 const { setStoredEntry } = await import('../plugins/project-store.ts');
+const { handleExternalAgentBridge } = await import('../plugins/external-agent.ts');
 const { resetSqliteStoreForTests } = await import('../storage/sqlite-store.ts');
 const { resetSearchForTests } = await import('../storage/fulltext-search.ts');
 const { claimBrowserProjectOwnership } = await import('./project-edit-ownership.ts');
 const { docFromTimeline } = await import('../../src/persist/projectStore.ts');
 const { INITIAL } = await import('../../src/editor/initial.ts');
 const { revisionOf } = await import('../../src/agent/external-edit-session.ts');
-const { registerEditor, touchEditor, nextEditorCall, settleEditorCall,
+const { registerEditor, editorBinding, touchEditor, nextEditorCall, settleEditorCall,
   pendingEditorCallsForTest, resetExternalAgentBrokerForTest } = await import('./broker.ts');
 const { handleMcpRequest, mcpSessionsForTest, resetMcpSessionsForTest } = await import('./mcp.ts');
 const { connectClient, closeClient, callOutcome, waitForPending } = await import('./mcp-session-verifier.ts');
@@ -25,7 +27,10 @@ const projectId = 'recovery-race';
 const editorId = 'recovery-editor';
 const tool = { name: 'pending_recovery_probe', input_schema: { type: 'object' as const, properties: {} } };
 const server = createServer((req, res) => {
-  void handleMcpRequest(req, res, 'http://127.0.0.1').catch((error) => {
+  const response = req.url === '/register' || req.url === '/unregister' || req.url?.startsWith('/poll?')
+    ? handleExternalAgentBridge(req, res)
+    : handleMcpRequest(req, res, 'http://127.0.0.1');
+  void response.catch((error) => {
     if (!res.headersSent) res.writeHead(500);
     res.end(String(error));
   });
@@ -74,6 +79,62 @@ try {
     assert.notEqual((await resumed).isError, true, 'the recovered binding dispatches a real follow-up request');
     assert.equal(pendingEditorCallsForTest(connection.sessionId).length, 0);
   }
+
+  // Opening the same project in desktop and web must not cause repeated
+  // takeovers when the displaced renderer automatically retries.
+  const origin = `http://127.0.0.1:${address.port}`;
+  const baseRevision = editorBinding(projectId)!.baseRevision;
+  const post = (route: string, editor: string, reconnectOnly: boolean, capability?: string) =>
+    fetch(origin + route, {
+      method: 'POST',
+      headers: {
+        Origin: origin, 'Content-Type': 'application/json',
+        ...(capability ? { 'X-OpenChatCut-Editor-Registration': capability } : {}),
+      },
+      body: JSON.stringify({ projectId, editorId: editor, baseRevision, tools: [tool], reconnectOnly }),
+    });
+  const newer = await post('/register', 'newer-window', false);
+  assert.equal(newer.status, 200);
+  const registered = await newer.json() as { registrationCapability: string };
+  const binding = editorBinding(projectId);
+  assert.equal(binding?.editorInstanceId, 'newer-window');
+  const retries = await Promise.all(Array.from({ length: 4 }, () => post('/register', editorId, true)));
+  for (const retry of retries) {
+    assert.equal(retry.status, 409);
+    await retry.arrayBuffer();
+  }
+  assert.deepEqual(editorBinding(projectId), binding);
+  assert.equal(await touchEditor(projectId, 'newer-window', baseRevision, registered.registrationCapability), true);
+  const released = await post('/unregister', 'newer-window', false, registered.registrationCapability);
+  assert.equal(released.status, 200);
+  const recovered = await post('/register', editorId, true);
+  assert.equal(recovered.status, 200);
+  assert.equal(editorBinding(projectId)?.editorInstanceId, editorId);
+  const { registrationCapability } = await recovered.json() as { registrationCapability: string };
+  async function startPoll() {
+    const arrived = Promise.withResolvers<void>();
+    server.once('request', () => arrived.resolve());
+    const controller = new AbortController();
+    const query = new URLSearchParams({ projectId, editorId, baseRevision });
+    const pending = fetch(origin + '/poll?' + query, {
+      signal: controller.signal,
+      headers: { Origin: origin, 'X-OpenChatCut-Editor-Registration': registrationCapability },
+    });
+    await Promise.race([arrived.promise, pending.then(() => { throw Error('poll ended unexpectedly'); })]);
+    return async () => {
+      controller.abort();
+      await assert.rejects(pending, { name: 'AbortError' });
+    };
+  }
+  const cancelFirst = await startPoll();
+  await cancelFirst();
+  const cancelResumed = await startPoll();
+  await delay(2500);
+  assert.equal(editorBinding(projectId)?.editorInstanceId, editorId, 'a replacement poll keeps its registration');
+  await cancelResumed();
+  for (let i = 0; i < 45 && editorBinding(projectId); i++) await delay(100);
+  assert.equal(editorBinding(projectId), null, 'a closed tab without an unregister cannot keep renewing a dead poll');
+  assert.equal((await post('/register', 'newer-window', true)).status, 200, 'the other editor can take over promptly');
 } finally {
   if (connection) await closeClient(connection);
   await resetMcpSessionsForTest();

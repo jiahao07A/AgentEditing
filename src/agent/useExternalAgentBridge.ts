@@ -31,6 +31,7 @@ import {
   unregisterEditorBridge,
 } from './external-bridge-registration';
 import { handleExternalBridgeAttemptError } from './external-bridge-attempt-error';
+import { trackBridgeWindow, useBridgeWindow } from './external-bridge-window';
 import { useT } from '../i18n/locale';
 import {
   parseExternalCall,
@@ -118,7 +119,8 @@ export async function executeExternalCall(
     } catch (error) {
       const failed = failedOutcome(error, controller.signal);
       outcome = failed.outcome;
-      value = projectExternalReply(failed.message);
+      value = projectExternalReply(error instanceof ExternalEditSessionOutcomeError && error.code
+        ? { code: error.code, message: failed.message } : failed.message);
     }
     await deliverResult(call.id, outcome, value, bridgeSignal, runtime.binding?.().baseRevision);
   } finally {
@@ -237,6 +239,7 @@ async function runBridgeAttempt(
   projectId: string, editorInstanceId: string,
   runtime: ExternalBridgeRuntime, signal: AbortSignal,
   onError: (message: string | null) => void,
+  connection: ReturnType<typeof trackBridgeWindow>,
 ): Promise<void> {
   const cancellations = new ExternalCallCancellationRegistry();
   const controller = new AbortController();
@@ -249,8 +252,13 @@ async function runBridgeAttempt(
       projectId, editorInstanceId, runtime.binding().baseRevision,
       controller.signal,
       browserProjectOwnership(projectId)?.registrationCapability,
+      connection.reconnectOnly(),
     );
+    controller.signal.throwIfAborted();
     installBrowserProjectOwnership(ownership);
+    await runtime.reconcileRegistration(controller.signal);
+    controller.signal.throwIfAborted();
+    connection.connected();
     onError(null);
     await pollRegisteredBridge(
       projectId,
@@ -261,7 +269,9 @@ async function runBridgeAttempt(
       controller.signal,
     );
   } catch (error) {
-    handleExternalBridgeAttemptError(error, signal, onError);
+    const notice = connection.disconnected(error);
+    if (notice) onError(notice);
+    else handleExternalBridgeAttemptError(error, signal, onError);
   } finally {
     controller.abort();
     signal.removeEventListener('abort', cancel);
@@ -281,8 +291,9 @@ async function runBridge(
   onError: (message: string | null) => void,
 ): Promise<void> {
   const { editorInstanceId } = runtime.binding();
+  const connection = trackBridgeWindow(projectId, editorInstanceId, signal);
   while (!signal.aborted) {
-    await runBridgeAttempt(projectId, editorInstanceId, runtime, signal, onError);
+    await runBridgeAttempt(projectId, editorInstanceId, runtime, signal, onError, connection);
     if (!signal.aborted) await retryDelay();
   }
 }
@@ -339,7 +350,11 @@ function installExternalRuntime(
   );
   runtimeRef.current = { projectId, editorInstanceId, runtimeIdentity, runtime };
   setReadiness(null);
-  void hydrateExternalBridge(
+  // A shared draft can only be resumed after this editor owns the project.
+  if (projectStoreRemoteAvailable()) {
+    setSnapshot({ proposal: null, stale: false });
+    setReadiness({ projectId, editorInstanceId, runtimeIdentity });
+  } else void hydrateExternalBridge(
     projectId,
     runtime,
     isCurrent,
@@ -468,11 +483,14 @@ export function useExternalAgentBridge(ctx: AgentContext, projectId: string): Ex
   useExternalPolling(projectId, runtime, setError);
   const actions = useExternalActions(runtime.runtimeRef, setError);
   const guard = useExternalGuard(runtime, projectId, setError, t);
+  const connection = useBridgeWindow(projectId);
+  const paused = projectStoreRemoteAvailable() && !connection?.ready;
   return {
-    proposal: snapshot.proposal,
+    proposal: paused ? null : snapshot.proposal,
     proposalStale: snapshot.stale,
     error,
     ...actions,
     ...guard,
+    pendingGuard: paused ? null : guard.pendingGuard,
   };
 }

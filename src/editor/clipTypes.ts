@@ -134,6 +134,8 @@ export interface ClipEffect {
 }
 
 export interface TimelineItem extends TranscriptCarrier {
+  sharedSelect?: import('../../shared/shared-bins.js').Select;
+  broll?: { task: string; shot: string; line: string; reason: string; locked?: boolean };
   id: string;
   track: TrackId;
   startFrame: number;

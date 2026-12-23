@@ -64,6 +64,11 @@ export async function loadPortableProposal(
   projectId: string,
 ): Promise<StoredProposalRecord | undefined> {
   const record = await loadProposalRecord(projectId);
+  if (record?.proposal.options.some(option=>option.operations.some(op=>op.actions.some(a=>a.type==='tl.broll')))) {
+    // A browser-only grant and its private sources cannot travel with a project.
+    if (record.phase !== 'settled') throw Error('请先应用或拒绝共享配片草案，再导出可携带工程');
+    return undefined;
+  }
   return record ? portableProposalRecord(record) : undefined;
 }
 

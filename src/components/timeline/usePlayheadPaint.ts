@@ -69,6 +69,7 @@ function audioOutputLatencySeconds(): number {
 
 interface MediaMetadataSyncPlayer {
   getContainerNode(): EventTarget | null;
+  isPlaying(): boolean;
   seekTo(frame: number): void;
 }
 
@@ -79,7 +80,11 @@ function attachMediaMetadataSync(
   const target = player?.getContainerNode() ?? null;
   if (!player || !target) return () => undefined;
   const options = { capture: true };
-  const onLoadedMetadata = () => player.seekTo(getDesiredFrame());
+  // Prefetching the next clip also fires loadedmetadata. Never seek the
+  // entire running composition in response to that unrelated media event.
+  const onLoadedMetadata = () => {
+    if (!player.isPlaying()) player.seekTo(getDesiredFrame());
+  };
   target.addEventListener('loadedmetadata', onLoadedMetadata, options);
   return () => target.removeEventListener('loadedmetadata', onLoadedMetadata, options);
 }
@@ -216,15 +221,16 @@ export function usePlayheadPaint({ playerRef, projectId, timelineId, fps, total,
       };
       const detachPlayheadSync = attachPlayheadMediaSync(
         player,
-        () => playheadRef.current,
+        () => player.getCurrentFrame(),
         onFrame,
       );
       const onPlay = () => setPlaying(true);
       const onPause = () => {
         setPlaying(false);
-        // Prefer the last audio-clock frame when marking mode was active, so
-        // pausing does not snap the playhead forward to the wall-clock frame.
-        const f = lastAudioFrameRef.current ?? player.getCurrentFrame();
+        // A queued paint or a stale audio sample must not win over a pause/seek.
+        pendingFrameRef.current = null;
+        lastAudioFrameRef.current = null;
+        const f = player.getCurrentFrame();
         paintPlayheadRef.current(f, true);
         persistHead(f);
       };
@@ -240,6 +246,8 @@ export function usePlayheadPaint({ playerRef, projectId, timelineId, fps, total,
         paintPlayheadRef.current(player.getCurrentFrame(), true);
       }
       return () => {
+        lastAudioFrameRef.current = null;
+        pendingFrameRef.current = null;
         detachPlayheadSync();
         // Persist the last known frame before this Player instance detaches.
         try { persistHead(player.getCurrentFrame()); } catch { /* ignore */ }
@@ -280,26 +288,33 @@ export function usePlayheadPaint({ playerRef, projectId, timelineId, fps, total,
     lastAudioFrameRef.current = null;
     let raf = 0;
     const latency = audioOutputLatencySeconds();
-    const findAudibleMediaElement = (item: AudibleAudioItem | null): HTMLMediaElement | null => {
+    const findAudibleMediaElement = (item: AudibleAudioItem | null): HTMLAudioElement | null => {
+      if (!item) return null;
       const player = playerRef.current;
-      const container = (player as unknown as { getContainerNode?: () => EventTarget | null })?.getContainerNode?.();
-      if (!container || !(container instanceof HTMLElement)) return null;
-      const media = Array.from(container.querySelectorAll<HTMLMediaElement>('audio,video'));
-      if (!media.length) return null;
-      // Prefer the element matching the audible item's src; fall back to the
-      // first element that is actually playing.
-      if (item) {
-        const match = media.find((el) => (el.currentSrc || el.src).includes(item.src));
-        if (match) return match;
-      }
-      return media.find((el) => !el.paused && el.readyState >= 2) ?? null;
+      const container = player?.getContainerNode();
+      if (!container) return null;
+      // A cached WAV may use an opaque blob URL, and WebCodecs may have no
+      // HTML audio tag at all. Neither makes a muted video's local clock valid.
+      const source = URL.parse(item.src, document.baseURI)?.href.split('#')[0];
+      if (!source) return null;
+      return Array.from(container.querySelectorAll('audio')).find((el) =>
+        !el.paused && !el.muted && !el.seeking && el.readyState >= 2 &&
+        (el.currentSrc || el.src).split('#')[0] === source,
+      ) ?? null;
     };
     const loop = () => {
-      const item = getAudibleItemRef.current?.(playheadRef.current) ?? null;
+      const frame = playerRef.current?.getCurrentFrame() ?? playheadRef.current;
+      const item = getAudibleItemRef.current?.(frame) ?? null;
       const el = findAudibleMediaElement(item);
-      if (el && item && el.currentTime > 0 && !el.paused) {
+      if (el && item && el.currentTime > 0 && playerRef.current?.isPlaying()) {
         const mediaSec = Math.max(0, el.currentTime - latency);
         const raw = audioMediaTimeToTimelineFrame(mediaSec, item, fpsRef.current);
+        // Reused media tags can still report their old position after a seek.
+        if (!Number.isFinite(raw) || Math.abs(raw - frame) > fpsRef.current * 0.5) {
+          lastAudioFrameRef.current = null;
+          raf = requestAnimationFrame(loop);
+          return;
+        }
         const clamped = Math.max(0, Math.min(Math.max(0, totalRef.current - 1), Math.round(raw)));
         lastAudioFrameRef.current = clamped;
         paintPlayheadRef.current(clamped);
@@ -320,7 +335,10 @@ export function usePlayheadPaint({ playerRef, projectId, timelineId, fps, total,
       raf = requestAnimationFrame(loop);
     };
     raf = requestAnimationFrame(loop);
-    return () => cancelAnimationFrame(raf);
+    return () => {
+      cancelAnimationFrame(raf);
+      lastAudioFrameRef.current = null;
+    };
   }, [playing, getAudibleItem, playerRef]);
   useEffect(() => {
     const player = playerRef.current;

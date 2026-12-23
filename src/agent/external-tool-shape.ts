@@ -36,6 +36,7 @@ export const EXTERNAL_SESSION_TOOLS: readonly ExternalRegisteredTool[] = [
       properties: {
         editSessionId: SESSION_ID_PROPERTY,
         action: { type: 'string', enum: ['resume', 'discard'] },
+        approvalMode: { type: 'string', enum: ['manual', 'auto'], description: 'Expected original approval mode for resume. Defaults to manual. Never change the original mode.' },
       },
       required: ['editSessionId', 'action'],
     },

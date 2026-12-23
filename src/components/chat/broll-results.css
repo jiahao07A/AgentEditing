@@ -1,0 +1,44 @@
+.cc-chat-messages.empty:has(.cc-broll-results) {
+  display: block;
+  overflow-y: auto;
+  padding-block: 14px;
+}
+.cc-chat-messages.empty:has(.cc-broll-results) .cc-chat-onboarding {
+  margin: 0 auto 16px;
+}
+.cc-broll-results {
+  padding: 12px;
+  font-size: 12px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.cc-broll-results small {
+  display: block;
+  font-size: 12px;
+  color: var(--cc-text-muted, #aaa);
+}
+.cc-broll-results summary {
+  cursor: pointer;
+  margin: 4px 0;
+}
+.cc-broll-results details details {
+  border-top: 1px solid var(--cc-border);
+  padding: 4px 0;
+}
+.cc-broll-results button {
+  font: inherit;
+  color: var(--cc-text);
+  background: var(--cc-panel);
+  border: 1px solid var(--cc-border);
+  border-radius: 4px;
+  margin: 5px 4px 0 0;
+  cursor: pointer;
+  padding: 3px 6px;
+}
+.cc-broll-results button:hover {
+  background: var(--cc-hover);
+}
+.cc-broll-results img {
+  display: block;
+  max-width: 100%;
+}

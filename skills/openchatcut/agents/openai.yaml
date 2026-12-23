@@ -6,13 +6,7 @@ interface:
   icon_large: "./assets/openchatcut-icon.png"
   default_prompt: "Use $openchatcut to connect to AgentEditing and inspect the selected video project."
 
-dependencies:
-  tools:
-    - type: "mcp"
-      value: "openchatcut"
-      description: "AgentEditing local editor MCP server"
-      transport: "streamable_http"
-      url: "http://localhost:5199/api/external-mcp/mcp"
-
+# The selected instance supplies its own endpoint and bearer credentials.
+# A fixed dependency URL would silently target the wrong development checkout.
 policy:
   allow_implicit_invocation: true

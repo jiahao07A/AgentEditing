@@ -133,9 +133,10 @@ export function createImportRun({ host, dialog, el, watch, kinds, resolveFolder,
         prepareImportSource(file, el('storage').value, row.file, row.key);
         let cancelled = false,
           asset: MediaAsset | undefined;
+        const folder = destination(row);
         const errors = await importMediaBatch({
           files: [file],
-          targetFolderId: destination(row),
+          targetFolderId: folder,
           onImport: async (input, progress, lifecycle) => {
             try {
               asset = await host.upload(input, progress, {
@@ -144,6 +145,7 @@ export function createImportRun({ host, dialog, el, watch, kinds, resolveFolder,
                 autoTranscribe,
                 deferVideoFrames: el('onDemand').checked,
               });
+              if (host.shared) await host.shared.collect(asset, folder);
               return asset;
             } catch (e) {
               cancelled = isMediaImportCancelled(e);

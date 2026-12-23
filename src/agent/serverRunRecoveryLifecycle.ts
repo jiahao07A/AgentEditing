@@ -211,6 +211,7 @@ async function startRecoveredBrowserRun(
   patchStoredServerRun(context.projectId, { paused: false });
   state.refs.abort.current = new AbortController();
   state.toolExecutor.start({
+    requestText:stored.text,askOnly:stored.askOnly,
     capability: prepared.capability,
     baseDoc: recovery?.baseDoc ?? baseDoc,
     draftDoc: recovery?.draftDoc,

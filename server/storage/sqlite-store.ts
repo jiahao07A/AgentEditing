@@ -47,6 +47,11 @@ function openDatabase(): DatabaseSync {
         k TEXT PRIMARY KEY,
         v TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS shared_bins (
+        id INTEGER PRIMARY KEY CHECK(id=1),
+        revision INTEGER NOT NULL,
+        catalog TEXT NOT NULL
+      );
     `);
     database = db;
     return db;
@@ -116,6 +121,21 @@ export function closeSqliteProjectStore(): void {
 }
 
 export const resetSqliteStoreForTests = closeSqliteProjectStore;
+
+// Keep the library catalog out of project snapshots and portable project transfers.
+export function readSharedCatalog(): unknown {
+  const row = requireDatabase().prepare('SELECT catalog FROM shared_bins WHERE id=1').get();
+  return row ? JSON.parse(String(row.catalog)) : undefined;
+}
+
+export function replaceSharedCatalog(expected: number, value: unknown): void {
+  const db = requireDatabase();
+  const changed = expected === 0
+    ? db.prepare('INSERT OR IGNORE INTO shared_bins VALUES(1,1,?)').run(JSON.stringify(value))
+    : db.prepare('UPDATE shared_bins SET revision=revision+1,catalog=? WHERE id=1 AND revision=?')
+        .run(JSON.stringify(value), expected);
+  if (!changed.changes) throw Error('共享目录已更新，请刷新后重试');
+}
 
 const encode = (value: unknown): string => JSON.stringify(value);
 const decode = (raw: string): unknown => JSON.parse(raw);
