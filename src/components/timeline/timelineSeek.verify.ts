@@ -174,6 +174,8 @@ class MetadataContainer extends EventTarget {
 }
 
 class SyncPlayer {
+  playing = false;
+  isPlaying() { return this.playing; }
   readonly seeks: number[] = [];
   private readonly frameListeners = new Set<FrameListener>();
   private readonly container: EventTarget | null;
@@ -205,6 +207,9 @@ assert.deepEqual(firstPlayer.seeks, [150], 'media metadata must reassert the res
 firstPlayer.emitFrame(210);
 firstContainer.dispatchFromDescendant();
 assert.deepEqual(firstPlayer.seeks, [150, 210], 'late metadata must preserve a newer frameupdate');
+firstPlayer.playing = true;
+firstContainer.dispatchFromDescendant();
+assert.deepEqual(firstPlayer.seeks, [150, 210], 'a premounted video must not seek the playing timeline');
 
 detachFirstSync();
 firstPlayer.emitFrame(225);

@@ -1,13 +1,12 @@
 import type { CSSProperties } from 'react';
 import {
   Audio as BrowserAudio,
-  Video as BrowserVideo,
   type AudioProps as BrowserAudioProps,
   type VideoProps as BrowserVideoProps,
 } from '@remotion/media';
 import { AbsoluteFill, Audio as ServerAudio, Img, OffthreadVideo, Sequence, useCurrentFrame, useVideoConfig } from 'remotion';
 import { ClipFx } from '../gl/ClipFx';
-import { NonBlockingVideoBuffer } from '../media/NonBlockingVideoBuffer';
+import { NonBlockingVideo } from '../media/NonBlockingVideoBuffer';
 import { firstGlEffect } from '../gl/clipEffects';
 import { selectEffectPreviewAdapter, type SelectedPreviewStatusListener } from '../gl/previewAdapter';
 import { hasVoiceEdits } from '../transcript/voiceTiming';
@@ -29,6 +28,7 @@ import { clampVisualBorderRadius, objectFitInsideVisualFrame, visibleVisualFrame
 
 type RuntimeVideoProps = Pick<BrowserVideoProps, 'src' | 'trimBefore' | 'trimAfter' | 'playbackRate' | 'volume' | 'style' | 'muted'> & {
   browserRenderer: boolean;
+  sourceRevision?: string;
 };
 
 function RuntimeAudio({ browserRenderer, ...props }: BrowserAudioProps & { browserRenderer: boolean }) {
@@ -37,7 +37,7 @@ function RuntimeAudio({ browserRenderer, ...props }: BrowserAudioProps & { brows
     : <ServerAudio {...props} preservePitch pauseWhenBuffering />;
 }
 
-function RuntimeVideo({ browserRenderer, style, ...props }: RuntimeVideoProps) {
+function RuntimeVideo({ browserRenderer, style, sourceRevision, ...props }: RuntimeVideoProps) {
   // The Player and browser export always use @remotion/media; only a server
   // render the server marked 'offthread' (Windows, #162) decodes with FFmpeg.
   const decoder = useRuntimeVideoDecoder(browserRenderer);
@@ -48,9 +48,8 @@ function RuntimeVideo({ browserRenderer, style, ...props }: RuntimeVideoProps) {
   }
   const { objectFit, ...browserStyle } = style ?? {};
   return (
-    <NonBlockingVideoBuffer>
-      <BrowserVideo key={props.src} {...props} style={browserStyle} objectFit={objectFit as BrowserVideoProps['objectFit']} />
-    </NonBlockingVideoBuffer>
+    <NonBlockingVideo key={props.src} {...props} sourceRevision={sourceRevision}
+      style={browserStyle} objectFit={objectFit as BrowserVideoProps['objectFit']} />
   );
 }
 
@@ -250,6 +249,7 @@ export function SharedVideoVisualGroup({ group, fit, muted, canvasW, canvasH, pr
   };
   let visual = (
     <RuntimeVideo browserRenderer={browserRenderer} src={first.src} trimBefore={first.srcInFrame ?? 0}
+      sourceRevision={first.sourceRevision ?? first.sourceContentHash}
       playbackRate={first.playbackRate ?? 1} volume={0} muted={muted} style={style} />
   );
   if (item.zoom) {
@@ -316,6 +316,7 @@ export function BackgroundFillLayer({ item, frameOffset, canvasW, canvasH, brows
         : item.kind === 'image'
           ? <Img src={item.src!} style={style} />
           : <RuntimeVideo browserRenderer={browserRenderer} src={item.src!} trimBefore={trimBefore}
+              sourceRevision={item.sourceRevision ?? item.sourceContentHash}
               playbackRate={item.playbackRate ?? 1} volume={0} muted style={style} />}
     </AbsoluteFill>
   );
@@ -374,10 +375,12 @@ function PlainMediaFill({ props, trimBefore, volume }: {
         ? <Img src={item.src!} style={style} />
         : item.denoisedSrc
           ? <><RuntimeVideo browserRenderer={browserRenderer} src={item.src!} trimBefore={trimBefore}
+              sourceRevision={item.sourceRevision ?? item.sourceContentHash}
               playbackRate={item.playbackRate ?? 1} volume={0} muted style={style} />
             {!groupedAudio && <MixedRuntimeAudio item={item} browserRenderer={browserRenderer} trimBefore={trimBefore}
               playbackRate={item.playbackRate ?? 1} volume={volume} />}</>
           : <RuntimeVideo browserRenderer={browserRenderer} src={item.src!} trimBefore={trimBefore}
+              sourceRevision={item.sourceRevision ?? item.sourceContentHash}
               playbackRate={item.playbackRate ?? 1} volume={groupedAudio ? 0 : volume}
               muted={groupedAudio || muted} style={style} />}
     </VisualClipSurface>

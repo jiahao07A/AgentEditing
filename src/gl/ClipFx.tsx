@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AbsoluteFill, Img, OffthreadVideo, continueRender, delayRender, getRemotionEnvironment, useCurrentFrame, useVideoConfig } from 'remotion';
-import { Video as MediaVideo } from '@remotion/media';
-import { NonBlockingVideoBuffer } from '../media/NonBlockingVideoBuffer';
+import { NonBlockingVideo as MediaVideo } from '../media/NonBlockingVideoBuffer';
 import { createGlRuntime, type GlRuntime } from './runtime';
 import { cubeSettled, ensureCube } from './fx/cube';
 import { disposeRuntimeSlot, ensureRuntimeSlot } from './runtimeSlot';
@@ -240,10 +239,9 @@ export function ClipFx({ item, fit, width, height, frameOffset = 0, onPreviewSta
             ? <OffthreadVideo src={item.src!} trimBefore={offthreadTrimBefore(trimBefore, fps)} playbackRate={item.playbackRate ?? 1} muted
                 transparent={offthreadVideoTransparent(item.src!)} onVideoFrame={onOffthreadVideoFrame}
                 style={{ width: '100%', height: '100%', objectFit: fit }} />
-            : <NonBlockingVideoBuffer>
-                <MediaVideo key={item.src} src={item.src!} trimBefore={trimBefore} playbackRate={item.playbackRate ?? 1} muted
-                  headless={isRendering} onVideoFrame={onVideoFrame} style={{ width: '100%', height: '100%' }} objectFit={fit} />
-              </NonBlockingVideoBuffer>}
+            : <MediaVideo key={item.src} src={item.src!} trimBefore={trimBefore} playbackRate={item.playbackRate ?? 1} muted
+                sourceRevision={item.sourceRevision ?? item.sourceContentHash}
+                headless={isRendering} onVideoFrame={onVideoFrame} style={{ width: '100%', height: '100%' }} objectFit={fit} />}
       </AbsoluteFill>
       <canvas ref={canvasRef} width={width} height={height} style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', opacity: showingShaderFrame ? 1 : 0 }} />
     </AbsoluteFill>
