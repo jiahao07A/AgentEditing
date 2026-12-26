@@ -1,5 +1,7 @@
+import { handoffRequest, resolveProgress, runResolveHandoff } from './resolveHandoff';
 import { captionsToSrt, captionsToTxt } from '../captions/exportCaptions';
-import type { TimelineItem } from '../editor/types';
+import { nleExportState } from './nleExportPlan';
+import type { TimelineItem, TimelineState } from '../editor/types';
 import { renderClipMovBlob } from '../media/clipExport';
 import { recordExport } from '../persist/exportHistoryStore';
 import {
@@ -8,7 +10,7 @@ import {
   writeBlobToDestination,
   type ExportDestination,
 } from './exportDestination';
-import { timelineToFcpxml } from './fcpxml';
+import { fcpxmlExportWarnings, timelineToFcpxml } from './fcpxml';
 import { fcpxmlMediaLocations } from './exportMediaSources';
 import { motionGraphicRenderFilename, motionGraphicRenderKey } from './motionGraphicRefs';
 import type {
@@ -51,6 +53,15 @@ async function writeArtifactBlob(
   if (!finalTarget) signal?.throwIfAborted();
 }
 
+function frameProgress(context: ArtifactExportContext, index: number, count: number, limit: number) {
+  return (processedFrames: number, totalFrames: number) => {
+    context.setProgress(current => current ? {
+      ...current, processedFrames, totalFrames,
+      percent: Math.floor((index + processedFrames / totalFrames) * limit / count),
+    } : current);
+  };
+}
+
 async function exportMgBatch(context: ArtifactExportContext, signal?: AbortSignal): Promise<void> {
   const { mgItems, state } = context.options;
   signal?.throwIfAborted();
@@ -60,12 +71,12 @@ async function exportMgBatch(context: ArtifactExportContext, signal?: AbortSigna
     context.setBusy(context.t('渲染 MG {i}/{n} · {name}', { i: index + 1, n: mgItems.length, name: item.name }));
     context.setProgress((current) => current ? {
       ...current,
-      phase: 'rendering',
-      percent: Math.round((index / mgItems.length) * 95),
+      phase: 'rendering', processedFrames: undefined, totalFrames: undefined,
+      percent: Math.floor((index / mgItems.length) * 95),
       detail: context.t('正在渲染第 {i}/{n} 个动态图层', { i: index + 1, n: mgItems.length }),
     } : current);
     signal?.throwIfAborted();
-    const rendered = await renderClipMovBlob(state, item, { signal });
+    const rendered = await renderClipMovBlob(state, item, { signal, onFrames: frameProgress(context, index, mgItems.length, 95) });
     signal?.throwIfAborted();
     await writeArtifactBlob(
       context,
@@ -114,8 +125,8 @@ async function exportSubtitles(context: ArtifactExportContext, signal?: AbortSig
   });
 }
 
-function uniqueMgItems(items: TimelineItem[]): Array<[string, TimelineItem]> {
-  return Array.from(new Map(items.map((item) => [motionGraphicRenderKey(item), item] as const)).entries());
+function uniqueMgItems(items: TimelineItem[], state: TimelineState): Array<[string, TimelineItem]> {
+  return Array.from(new Map(items.map((item) => [motionGraphicRenderKey(item, state), item] as const)).entries());
 }
 
 async function renderXmlMgItems(
@@ -125,7 +136,8 @@ async function renderXmlMgItems(
   failedRenderNames: string[],
   signal?: AbortSignal,
 ): Promise<void> {
-  const items = uniqueMgItems(context.options.mgItems);
+  const state = nleExportState(context.options.state, context.options.includeHiddenTracks);
+  const items = uniqueMgItems(context.options.mgItems, state);
   signal?.throwIfAborted();
   for (let index = 0; index < items.length; index++) {
     signal?.throwIfAborted();
@@ -133,14 +145,15 @@ async function renderXmlMgItems(
     context.setBusy(context.t('渲染 MG {i}/{n} · {name}', { i: index + 1, n: items.length, name: item.name }));
     context.setProgress((current) => current ? {
       ...current,
-      phase: 'rendering',
-      percent: Math.round((index / items.length) * 90),
+      phase: 'rendering', processedFrames: undefined, totalFrames: undefined,
+      percent: Math.floor((index / items.length) * 90),
       detail: context.t('正在渲染第 {i}/{n} 个动态图层', { i: index + 1, n: items.length }),
     } : current);
     try {
       signal?.throwIfAborted();
-      const rendered = await renderClipMovBlob(context.options.state, item, {
+      const rendered = await renderClipMovBlob(state, item, {
         filename: motionGraphicRenderFilename(renderKey),
+        onFrames: frameProgress(context, index, items.length, 90),
         signal,
       });
       signal?.throwIfAborted();
@@ -154,20 +167,27 @@ async function renderXmlMgItems(
   signal?.throwIfAborted();
 }
 
+function exportTimeline({ state, project }: UseExportWorkflowOptions) {
+  return project?.assets ? { ...state, assets: project.assets } : state;
+}
+
 async function writeXml(
   context: ArtifactExportContext,
   destination: ExportDestination,
   keys: string[],
   signal?: AbortSignal,
-): Promise<string> {
+): Promise<{ filename: string; warnings: string[] }> {
   signal?.throwIfAborted();
-  const { state, projectName, nleFormat, base } = context.options;
-  const { mediaDir, mediaSources } = await fcpxmlMediaLocations(state, fetch, signal);
+  const { projectName, nleFormat, base } = context.options;
+  const state = exportTimeline(context.options);
+  const visible = nleExportState(state, context.options.includeHiddenTracks);
+  const { mediaDir, mediaSources } = await fcpxmlMediaLocations(visible, fetch, signal);
   signal?.throwIfAborted();
   const xml = timelineToFcpxml(state, {
     title: projectName,
     nleFormat,
     motionGraphicRenderKeys: keys,
+    includeHiddenTracks: context.options.includeHiddenTracks,
     mediaDir,
     mediaSources,
   });
@@ -176,19 +196,52 @@ async function writeXml(
   const filename = `${base}-${suffix}.fcpxml`;
   const blob = new Blob([xml], { type: 'application/xml;charset=utf-8' });
   await writeArtifactBlob(context, destination, filename, blob, true, signal);
-  return filename;
+  return { filename, warnings: fcpxmlExportWarnings(visible, mediaSources) };
 }
 
 async function exportXml(context: ArtifactExportContext, signal?: AbortSignal): Promise<void> {
   signal?.throwIfAborted();
   const destination = context.destination;
+  if (context.options.resolve) {
+    if (destination.type !== 'desktop-directory') throw new Error(context.t('请先选择工程交接目录'));
+    const { projectName, includeHiddenTracks, resolve } = context.options;
+    const state = exportTimeline(context.options);
+    const request = handoffRequest(state, projectName, destination.grantId, !!includeHiddenTracks, resolve);
+    // Desktop can return a saved package even if the ensuing Resolve assembly is cancelled.
+    context.beginTargetCommit();
+    let result;
+    try {
+      result = await runResolveHandoff(request, signal ?? new AbortController().signal, update => {
+        context.setProgress(current => current ? resolveProgress(current, update) : current);
+      });
+    } catch (error) {
+      if (signal?.aborted) {
+        context.setProgress(current => current ? {
+          ...current, detail: undefined, processedFrames: undefined, totalFrames: undefined,
+        } : current);
+      }
+      context.endTargetCommit();
+      signal?.throwIfAborted();
+      throw error;
+    }
+    context.markTargetCommitted();
+    const destinationId = exportHistoryDestinationId(destination);
+    void recordExport({ name: result.folder, format: 'xml', createdAt: Date.now(), ...(destinationId ? { destinationId } : {}) });
+    context.setProgress(current => current ? {
+      ...current, warnings: result.warnings, resultName: result.folder,
+      detail: (result.project ? context.t(result.assemblyIssue === 'retime_review'
+        ? '已导入 {project}，变速待核对' : '已装配 {project}', { project: result.project }) : context.t('已生成交接包'))
+        + ' · ' + context.t('{native} 段原生动画 · {rendered} 段 MOV', { native: result.native, rendered: result.rendered }),
+    } : current);
+    return;
+  }
   const successfulRenderKeys: string[] = [];
   const failedRenderNames: string[] = [];
   if (context.options.includeMg) {
     await renderXmlMgItems(context, destination, successfulRenderKeys, failedRenderNames, signal);
   }
   signal?.throwIfAborted();
-  const filename = await writeXml(context, destination, successfulRenderKeys, signal);
+  const { filename, warnings } = await writeXml(context, destination, successfulRenderKeys, signal);
   const destinationId = exportHistoryDestinationId(context.destination);
   const historyName = exportDestinationFilename(context.destination, filename);
   void recordExport({
@@ -198,9 +251,11 @@ async function exportXml(context: ArtifactExportContext, signal?: AbortSignal): 
     ...(destinationId ? { destinationId } : {}),
   });
   if (failedRenderNames.length) {
-    context.setProgress((current) => current ? {
-      ...current,
-      detail: context.t('{n} 个动态图层渲染失败，XML 已保留占位', { n: failedRenderNames.length }),
+    warnings.push(context.t('{n} 个动态图层渲染失败，XML 已保留占位', { n: failedRenderNames.length }));
+  }
+  if (warnings.length) {
+    context.setProgress(current => current ? {
+      ...current, warnings, detail: context.t('有 {n} 条导出提示', { n: warnings.length }),
     } : current);
   }
 }

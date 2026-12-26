@@ -1,3 +1,4 @@
+import { nleExportState } from '../../export/nleExportPlan';
 export { MG_VIDEO_TOOL_SCHEMAS, MG_VIDEO_TOOL_NAMES } from './schemas/mg-video-tools';
 import type { AgentContext } from '../context';
 import {
@@ -200,7 +201,7 @@ function assetDefaultItem(state: Timeline, asset: MediaAsset): TimelineItem {
     kind: 'motion-graphic',
     templateId: asset.id,
     code: asset.code,
-    props: { ...(asset.props ?? {}) },
+    props: { ...asset.props },
     width: asset.width ?? state.width,
     height: asset.height ?? state.height,
   };
@@ -229,6 +230,8 @@ export function resolveMotionGraphicExportTargets(
   assets: MediaAsset[],
   templates: Tpl[],
 ): MotionGraphicExportTarget[] {
+  const originalItems = state.items;
+  state = nleExportState(state, args.includeHiddenTracks === true);
   const targets: MotionGraphicExportTarget[] = [];
   const seen = new Set<string>();
   const push = (target: MotionGraphicExportTarget | null) => {
@@ -263,6 +266,9 @@ export function resolveMotionGraphicExportTargets(
     const instance = state.items.find((item) => item.kind === 'motion-graphic' && item.templateId === canonicalId)
       ?? state.items.find((item) => item.kind === 'motion-graphic' && (item.templateId === query || item.templateId?.startsWith(query)));
 
+    // Do not substitute a pristine default for a hidden timeline instance.
+    if (preferTimelineInstance && !instance && originalItems.some(item =>
+      item.kind === 'motion-graphic' && item.templateId === canonicalId)) continue;
     if (preferTimelineInstance && instance) {
       push({
         item: instance,
@@ -282,6 +288,7 @@ export function resolveMotionGraphicExportTargets(
 }
 
 export function buildMotionGraphicExportPlan(
+  state: Timeline,
   targets: MotionGraphicExportTarget[],
   args: Args,
 ): MotionGraphicExportPlanEntry[] {
@@ -292,7 +299,7 @@ export function buildMotionGraphicExportPlan(
   const seenXmlKeys = new Set<string>();
   const plan: MotionGraphicExportPlanEntry[] = [];
   for (const target of targets) {
-    const renderKey = motionGraphicRenderKey(target.item);
+    const renderKey = motionGraphicRenderKey(target.item, state);
     if (filenameMode === 'xml' && seenXmlKeys.has(renderKey)) continue;
     seenXmlKeys.add(renderKey);
     const filename = filenameMode === 'xml'
@@ -349,7 +356,8 @@ async function exportProres(args: Args, ctx: AgentContext): Promise<unknown> {
   }
   const targets = resolveMotionGraphicExportTargets(state, args, ctx.getDoc().assets ?? [], ctx.templates);
   if (!targets.length) return { error: 'no MG clip or asset found; pass itemId(s) (preferred) or assetId(s)' };
-  const plan = buildMotionGraphicExportPlan(targets, args);
+  state = nleExportState(state, args.includeHiddenTracks === true);
+  const plan = buildMotionGraphicExportPlan(state, targets, args);
   const { exported, failed } = await runMotionGraphicExportPlan(state, plan);
   return {
     ok: exported.length > 0,

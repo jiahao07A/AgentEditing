@@ -3,12 +3,12 @@
 // only right for managed copies: an in-place reference (desktop file/folder/
 // watched-folder/agent-path import) has no file there, just
 // .references/<name>.json pointing at the user's original.
+import type { ExportMediaProbe } from './media-timecode.ts';
 import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import type {
   ExportMediaSource,
   ExportMediaSourceMap,
-  ExportMediaStart,
 } from '../shared/export-media-sources.ts';
 import { isSafeUploadName, uploadNameOfSource, uploadReadDirs } from './media-dir.ts';
 import {
@@ -98,21 +98,16 @@ export function resolveExportMediaSource(
   return null;
 }
 
-/**
- * A file's embedded start, null when it has none; rejects when the file cannot
- * be read. Production passes media-timecode.ts's ffprobe reader.
- */
-export type StartProbe = (path: string) => Promise<ExportMediaStart | null>;
-/** As StartProbe, with undefined for a file that could not be read in time. */
-type RequestStartProbe = (path: string) => Promise<ExportMediaStart | null | undefined>;
+type MediaProbe = (path: string) => Promise<ExportMediaProbe>;
+type RequestProbe = (path: string) => Promise<ExportMediaProbe | undefined>;
 
 const PROBE_CONCURRENCY = 4;
 /** Past this, remaining files export without a start rather than stall the export. */
 const PROBE_BUDGET_MS = 20_000;
 
 /** One probe per file per request, a few at a time, within the request's budget. */
-function requestStartProbe(probe: StartProbe): RequestStartProbe {
-  const cache = new Map<string, Promise<ExportMediaStart | null | undefined>>();
+function requestProbe(probe: MediaProbe): RequestProbe {
+  const cache = new Map<string, Promise<ExportMediaProbe | undefined>>();
   const waiting: Array<() => void> = [];
   const deadline = Date.now() + PROBE_BUDGET_MS;
   let active = 0;
@@ -129,7 +124,7 @@ function requestStartProbe(probe: StartProbe): RequestStartProbe {
     if (next) next();
     else active -= 1;
   };
-  const run = async (path: string): Promise<ExportMediaStart | null | undefined> => {
+  const run = async (path: string): Promise<ExportMediaProbe | undefined> => {
     await acquire();
     try {
       return Date.now() > deadline ? undefined : await probe(path);
@@ -153,15 +148,19 @@ function requestStartProbe(probe: StartProbe): RequestStartProbe {
  * offline or unreadable original is described by its working copy, because
  * normalization and plain copies keep the timecode track.
  */
-async function withStarts(location: ExportMediaSource, probe: RequestStartProbe): Promise<ExportMediaSource> {
+async function withProbe(location: ExportMediaSource, probe: RequestProbe): Promise<ExportMediaSource> {
   const { path, originalPath } = location;
-  const [pathStart, ownStart] = await Promise.all([
+  const [working, original] = await Promise.all([
     path && existsSync(path) ? probe(path) : undefined,
     originalPath && originalPath !== path && existsSync(originalPath) ? probe(originalPath) : undefined,
   ]);
-  const originalStart = ownStart === undefined ? pathStart : ownStart;
+  const primary = originalPath && originalPath !== path ? original : working;
+  const pathStart = working?.start;
+  const originalStart = primary === undefined ? pathStart : primary.start;
   return {
     ...location,
+    ...(primary?.streams ? { streams: primary.streams } : {}),
+    ...(!primary || primary.unverified ? { unverified: true } : {}),
     ...(pathStart ? { pathStart } : {}),
     ...(originalPath && originalStart ? { originalStart } : {}),
   };
@@ -170,16 +169,16 @@ async function withStarts(location: ExportMediaSource, probe: RequestStartProbe)
 /** Resolve every distinct source and its start; unresolvable ones are left out. */
 export async function resolveExportMediaSources(
   sources: readonly string[],
-  probe: StartProbe,
+  probe: MediaProbe,
   directories: readonly string[] = uploadReadDirs(),
 ): Promise<ExportMediaSourceMap> {
   const listing = cachedReferenceListing();
-  const startOf = requestStartProbe(probe);
+  const probeOnce = requestProbe(probe);
   const located = [...new Set(sources)].flatMap((source) => {
     const location = resolveExportMediaSource(source, directories, listing);
     return location ? [[source, location] as const] : [];
   });
   return Object.fromEntries(await Promise.all(located.map(
-    async ([source, location]) => [source, await withStarts(location, startOf)] as const,
+    async ([source, location]) => [source, await withProbe(location, probeOnce)] as const,
   )));
 }

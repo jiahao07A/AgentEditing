@@ -62,6 +62,7 @@ interface DesktopInferenceApi {
 declare global {
   interface Window {
     openChatCutDesktop?: {
+      resolveHandoff?: import('../shared/resolve-handoff').ResolveDesktopApi;
       getPathForFile(file: File): string | undefined;
       platform: NodeJS.Platform;
       detectCodex(): Promise<boolean>;

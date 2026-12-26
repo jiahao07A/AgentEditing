@@ -1,8 +1,12 @@
+import { nleExportState, nleMotionGraphics } from '../../export/nleExportPlan';
 import assert from 'node:assert/strict';
-import type { MediaAsset, Timeline, TimelineItem } from '../../editor/types';
+import type { CaptionsData } from '../../captions/types';
+import { captionOverlayVisible, captionTrackEntries, type MediaAsset, type Timeline, type TimelineItem, type TimelineState } from '../../editor/types';
+import { bakeClipToVideo, renderClipMovBlob } from '../../media/clipExport';
 import type { Tpl } from '../../types';
 import { timelineToFcpxml } from '../../export/fcpxml';
 import {
+  motionGraphicDesignKey,
   motionGraphicRenderFilename,
   motionGraphicRenderKey,
 } from '../../export/motionGraphicRefs';
@@ -67,29 +71,35 @@ const template: Tpl = {
   code: 'return null',
 };
 
+const ordered = { ...instance, code: "const Demo=({item})=><div>{Object.values(item.props.labels).join('')}</div>",
+  props: { labels: { a: '甲', b: '乙' } } };
+const reversed = { ...ordered, props: { labels: { b: '乙', a: '甲' } } };
+assert.notEqual(motionGraphicDesignKey(ordered, state), motionGraphicDesignKey(reversed, state));
+assert.notEqual(motionGraphicRenderKey(ordered, state), motionGraphicRenderKey(reversed, state));
 const reorderedProps = { ...instance, props: { title: 'Hello', subtitle: 'World' } };
-assert.equal(
-  motionGraphicRenderKey(instance),
-  motionGraphicRenderKey(reorderedProps),
-  'render keys must be stable across property insertion order',
+assert.equal(motionGraphicRenderKey(instance, state), motionGraphicRenderKey(structuredClone(instance), state));
+assert.notEqual(
+  motionGraphicRenderKey(instance, state),
+  motionGraphicRenderKey(reorderedProps, state),
+  'template-visible enumeration order is part of the render identity',
 );
 assert.notEqual(
-  motionGraphicRenderKey(instance),
-  motionGraphicRenderKey({ ...instance, props: { title: 'Changed', subtitle: 'World' } }),
+  motionGraphicRenderKey(instance, state),
+  motionGraphicRenderKey({ ...instance, props: { title: 'Changed', subtitle: 'World' } }, state),
   'property changes must produce a new render key',
 );
 assert.notEqual(
-  motionGraphicRenderKey(instance),
-  motionGraphicRenderKey({ ...instance, durationInFrames: instance.durationInFrames * 2 }),
+  motionGraphicRenderKey(instance, state),
+  motionGraphicRenderKey({ ...instance, durationInFrames: instance.durationInFrames * 2 }, state),
   'duration changes must produce a new render key',
 );
 assert.equal(
-  motionGraphicRenderFilename(instance),
-  `mg-${motionGraphicRenderKey(instance)}.mov`,
+  motionGraphicRenderFilename(motionGraphicRenderKey(instance, state)),
+  `mg-${motionGraphicRenderKey(instance, state)}.mov`,
 );
 assert.equal(
-  motionGraphicRenderKey({ ...instance, props: undefined }),
-  motionGraphicRenderKey({ ...instance, props: undefined }),
+  motionGraphicRenderKey({ ...instance, props: undefined }, state),
+  motionGraphicRenderKey({ ...instance, props: undefined }, state),
   'missing property overrides must use a deterministic render identity',
 );
 
@@ -132,12 +142,96 @@ const exactItem = resolveMotionGraphicExportTargets(
 );
 assert.equal(exactItem[0].item.id, instance.id, 'itemId always means the edited timeline instance');
 
-const xmlPlan = buildMotionGraphicExportPlan(preferred, { filenameMode: 'xml' });
-assert.equal(xmlPlan[0].filename, motionGraphicRenderFilename(instance));
-const assetPlan = buildMotionGraphicExportPlan(preferred, { filenameMode: 'asset', name: 'Custom / title' });
+const xmlPlan = buildMotionGraphicExportPlan(state, preferred, { filenameMode: 'xml' });
+assert.equal(xmlPlan[0].filename, motionGraphicRenderFilename(motionGraphicRenderKey(instance, state)));
+const assetPlan = buildMotionGraphicExportPlan(state, preferred, { filenameMode: 'asset', name: 'Custom / title' });
 assert.equal(assetPlan[0].filename, 'Custom _ title.mov');
 
-const key = motionGraphicRenderKey(instance);
+const key = motionGraphicRenderKey(instance, state);
+const a = { ...instance, designDurationInFrames: 19122, srcInFrame: 0, durationInFrames: 74 };
+const b = { ...a, id: 'other', startFrame: 200, srcInFrame: 4191 };
+assert.notEqual(motionGraphicRenderKey(a, state), motionGraphicRenderKey(b, state), 'distinct source windows must not share MOV');
+const withHidden = {
+  ...state, items: [a, b, { ...a, track: 'V2', name: 'unused', id: 'unused', startFrame: 500 }],
+  tracks: { ...state.tracks, V2: { kind: 'video' as const, hidden: true } },
+};
+assert.equal(motionGraphicDesignKey(a, state), motionGraphicDesignKey(b, state));
+assert.notEqual(motionGraphicDesignKey(a, state), motionGraphicDesignKey({ ...a, code: 'changed' }, state));
+assert.notEqual(motionGraphicRenderKey(a, state), motionGraphicRenderKey(a, { ...state, fps: 24 }));
+assert.equal(resolveMotionGraphicExportTargets(withHidden, { itemId: 'unused' }, [], []).length, 0);
+assert.equal(resolveMotionGraphicExportTargets(withHidden, { itemId: 'unused', includeHiddenTracks: true }, [], []).length, 1);
+const windows = buildMotionGraphicExportPlan(withHidden, resolveMotionGraphicExportTargets(
+  withHidden, { itemIds: [a.id, b.id] }, [], [],
+), { filenameMode: 'xml' });
+assert.equal(windows.length, 2);
+const windowXml = timelineToFcpxml(withHidden, { motionGraphicRenderKeys: windows.map(entry => entry.renderKey) });
+for (const entry of windows) assert.ok(windowXml.includes(entry.filename));
+const onlyHidden = { ...state, tracks: { V1: { hidden: true } } };
+assert.equal(resolveMotionGraphicExportTargets(onlyHidden, { assetId: asset.id }, [asset], []).length, 0);
+assert.equal(resolveMotionGraphicExportTargets(onlyHidden, { assetId: asset.id, preferTimelineInstance: false }, [asset], []).length, 1);
+const included = nleExportState(withHidden, true);
+assert.equal(included.tracks.V2.hidden, false);
+assert.equal(withHidden.tracks.V2.hidden, true);
+
+const captions: CaptionsData = { enabled: true, template: 'plain', pacing: 'word', sourceItemId: 'missing-audio' };
+const animated: TimelineItem = {
+  ...b, track: 'V2', fadeInFrames: 6, props: { title: 'Visible title', image: '/uploads/overlay.png' },
+};
+const withOverlays: TimelineState = {
+  ...state,
+  items: [a, animated],
+  trackOrder: ['V2', 'V1', 'C1'],
+  tracks: { V2: { kind: 'video', hidden: true }, V1: { kind: 'video' }, C1: { kind: 'caption', captions } },
+  captions,
+  captionsHidden: true,
+  watermark: { enabled: true, text: 'Project watermark', position: 'br', opacity: 0.7 },
+  assets: [asset],
+  fxDefs: {},
+};
+const renderRequests: { state: TimelineState; mode: string }[] = [];
+const originalFetch = globalThis.fetch;
+try {
+  globalThis.fetch = async (url, init) => {
+    assert.equal(url, '/render-clip');
+    renderRequests.push(JSON.parse(String(init?.body)));
+    return new Response(JSON.stringify({ path: '/uploads/baked.mp4' }));
+  };
+  await renderClipMovBlob(withOverlays, animated);
+  await bakeClipToVideo(withOverlays, animated);
+} finally {
+  globalThis.fetch = originalFetch;
+}
+const [movRequest, bakeRequest] = renderRequests;
+assert.equal(movRequest.mode, 'download');
+assert.equal(!!movRequest.state.watermark?.enabled, false, 'standalone MOV excludes the project watermark');
+assert.equal(movRequest.state.captions, null, 'standalone MOV excludes legacy captions');
+assert.equal(captionTrackEntries(movRequest.state).some(entry => entry.captions?.enabled), false);
+assert.equal(captionOverlayVisible(movRequest.state), true, 'the CC toggle cannot hide the title in a standalone MOV');
+assert.equal(!!movRequest.state.tracks?.V2?.hidden, false, 'an explicitly exported hidden clip is visible in the render');
+assert.deepEqual(movRequest.state.items, [{ ...animated, startFrame: 0 }]);
+assert.deepEqual(movRequest.state.assets, withOverlays.assets);
+assert.deepEqual(movRequest.state.fxDefs, withOverlays.fxDefs);
+assert.deepEqual(bakeRequest, {
+  ...bakeRequest, mode: 'bake',
+  state: { ...withOverlays, selectedId: null, markers: [], transitions: [], items: [{ ...animated, startFrame: 0 }] },
+});
+
+const visibleOverlays: TimelineState = { ...withOverlays, tracks: { ...withOverlays.tracks, V2: { kind: 'video' } } };
+for (const plan of [nleExportState(visibleOverlays), nleExportState(withOverlays), nleExportState(withOverlays, true)]) {
+  assert.equal(plan.captions, null, 'interchange preflight excludes legacy captions for every visibility selection');
+  assert.equal(plan.tracks?.C1?.captions, null, 'interchange preflight excludes per-track caption references');
+}
+assert.deepEqual(nleMotionGraphics(withOverlays).map(item => item.id), [a.id]);
+assert.deepEqual(nleMotionGraphics(withOverlays, true).map(item => item.id), [a.id, animated.id]);
+assert.equal(withOverlays.tracks?.V2?.hidden, true);
+assert.equal(withOverlays.tracks?.C1?.captions, captions);
+
+const visibleXml = timelineToFcpxml(withHidden);
+assert.doesNotMatch(visibleXml, /unused/);
+assert.match(visibleXml, /duration="574\/30s"/, 'preserve original extent');
+assert.match(timelineToFcpxml(withHidden, { includeHiddenTracks: true }), /unused/);
+assert.throws(() => timelineToFcpxml(state, { motionGraphicRenderKeys: ['oldkey'] }), /重新/);
+assert.throws(() => timelineToFcpxml(state, { motionGraphicRenderKeys: [windows[0].renderKey] }), /重新/);
 const xmlWithRender = timelineToFcpxml(state, { motionGraphicRenderKeys: [key] });
 assert.match(xmlWithRender, new RegExp(`name="mg-${key}\\.mov"`));
 assert.match(xmlWithRender, new RegExp(`src="file:\\./mg-${key}\\.mov"`));
@@ -152,7 +246,7 @@ const twoTargets = [
   ...preferred,
   { ...preferred[0], item: { ...preferred[0].item, id: 'item_title_2', props: { title: 'Second' } } },
 ];
-const twoPlans = buildMotionGraphicExportPlan(twoTargets, { filenameMode: 'xml' });
+const twoPlans = buildMotionGraphicExportPlan(state, twoTargets, { filenameMode: 'xml' });
 const attempted: string[] = [];
 const result = await runMotionGraphicExportPlan(state, twoPlans, async (_timeline, _item, filename) => {
   attempted.push(filename);

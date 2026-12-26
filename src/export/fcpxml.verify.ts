@@ -11,10 +11,11 @@ import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { resolveAssetSrc, timelineToFcpxml } from './fcpxml';
+import { fcpxmlExportWarnings, resolveAssetSrc, timelineToFcpxml } from './fcpxml';
 import { fcpxmlDtdViolations } from './fcpxml.verify-support';
 import { exportMediaSources, fcpxmlMediaLocations } from './exportMediaSources';
 import { motionGraphicRenderKey } from './motionGraphicRefs';
+import { buildOGrafDesign } from './ograf/design';
 import { keptSegments } from '../transcript/edit';
 import type { TimelineItem, TimelineState } from '../editor/types';
 import { EXPORT_MEDIA_SOURCES_ROUTE, type ExportMediaStart } from '../../shared/export-media-sources';
@@ -111,7 +112,7 @@ function sourceFrameAt(xml: string, name: string, frame: number, fps: number): Q
 
   const rendered = state.items[0]!;
   const renderedXml = timelineToFcpxml({ ...state, items: [rendered, state.items[2]!] }, {
-    motionGraphicRenderKeys: [motionGraphicRenderKey(rendered)],
+    motionGraphicRenderKeys: [motionGraphicRenderKey(rendered, state)],
   });
   assert.ok(renderedXml.includes('src="file:./mg-'), 'fixture exercises the rendered-MG asset path');
   assert.deepEqual(fcpxmlDtdViolations(renderedXml), [], 'rendered MG references validate against the DTD');
@@ -404,7 +405,7 @@ function sourceFrameAt(xml: string, name: string, frame: number, fps: number): Q
         clip('tone', 'A1', '/media/uploads/c3d4.wav', 'audio', { originalFilePath: join(root, 'stale', 'tone.wav') }),
       ],
     };
-    const mediaSources = await resolveExportMediaSources(state.items.map((item) => item.src!), async () => null, [uploads]);
+    const mediaSources = await resolveExportMediaSources(state.items.map((item) => item.src!), async () => ({ start: null }), [uploads]);
     const xml = timelineToFcpxml(state, { mediaDir: uploads, mediaSources });
     const asset = (id: string): string => xml.match(new RegExp(`<asset id="id-${id}"[\\s\\S]*?</asset>`))?.[0] ?? '';
     const pathOf = (id: string, kind: 'original-media' | 'proxy-media'): string | undefined => {
@@ -612,6 +613,90 @@ function sourceFrameAt(xml: string, name: string, frame: number, fps: number): Q
   assert.ok(resolveXml.includes('colorSpace="1-1-1 (Rec. 709)"'), 'Resolve 变体带 Rec.709');
   assert.ok(resolveXml.includes('<event name="AgentEditing Export (Resolve)">'), 'Resolve 事件名');
   assert.ok(!timelineToFcpxml(state).includes('colorSpace'), '默认变体不带 colorSpace');
+}
+
+// #25/#28: an OGraf handoff uses the same integer frame grid in the XML and carrier.
+{
+  const clip: TimelineItem = {
+    id: 'carrier', track: 'V1', startFrame: 2, durationInFrames: 5, srcInFrame: 3,
+    kind: 'video', name: 'carrier', src: 'file:./support/ae-carrier.mp4',
+  };
+  const state: TimelineState = { fps: 29.97, width: 1920, height: 1080, selectedId: null, items: [clip] };
+  const sequenceFrames = (xml: string) => over(
+    q(attr(xml.match(/<sequence [^>]*>/)![0], 'duration')),
+    q(attr(xml.match(/<format [^>]*>/)![0], 'frameDuration')),
+  );
+  const legacyXml = timelineToFcpxml(state);
+  assert.match(legacyXml, /frameDuration="1000\/29970s"/);
+  assert.ok(sameQ(sequenceFrames(legacyXml), [30n, 1n]), 'short XML sequence ends on a whole frame');
+  for (const [numerator, aliases] of [
+    [24000, [23.976, 23.98]], [30000, [29.97]], [60000, [59.94]], [120000, [119.88]],
+  ] as const) {
+    for (const fps of [numerator / 1001, ...aliases]) {
+      const fractional = { ...state, fps };
+      const design = buildOGrafDesign({ ...clip, kind: 'motion-graphic', src: undefined, srcInFrame: 0, code: '() => null' }, fractional);
+      assert.deepEqual(design.rate, { numerator, denominator: 1001 }, `OGraf rate at ${fps}`);
+      const xml = timelineToFcpxml(fractional, { nleFormat: 'fcp_xml_resolve', sequenceRate: design.rate });
+      const frameTime = [1001n, BigInt(numerator)] as const;
+      assert.equal(attr(xml.match(/<format [^>]*>/)![0], 'frameDuration'), `1001/${numerator}s`);
+      assert.ok(sameQ(sequenceFrames(xml), [BigInt(Math.ceil(fps)), 1n]), `whole sequence frames at ${fps}`);
+      for (const [key, frames] of [['offset', 2n], ['duration', 5n], ['start', 3n]] as const) {
+        assert.ok(sameQ(q(attr(clipsOf(xml)[0]!, key)), times([frames, 1n], frameTime)), `${key} uses the carrier frame grid at ${fps}`);
+      }
+      assert.deepEqual(fcpxmlDtdViolations(xml), []);
+    }
+  }
+}
+
+// #25: the source clock and stream layout are independent of the edit sequence.
+{
+  const src = '/media/uploads/camera.mp4';
+  const base: TimelineItem = { id: 'cam', track: 'V1', kind: 'video', name: 'Camera', src, startFrame: 0, durationInFrames: 30 };
+  const state: TimelineState = {
+    fps: 30, width: 1920, height: 1080, selectedId: null, tracks: { V1: { muted: true } },
+    items: [base, { ...base, id: 'sound', track: 'A1', kind: 'audio' },
+      { ...base, id: 'tail', track: 'V2', startFrame: 30 },
+      { ...base, id: 'silent', track: 'V2', startFrame: 60, src: '/media/uploads/silent.mov' },
+      { ...base, id: 'zero', track: 'V2', startFrame: 90, volume: 0 }],
+  };
+  const video = { width: 3840, height: 2160, rate: { num: 24000, den: 1001 } };
+  const mediaSources = {
+    [src]: { path: '/camera.mp4', streams: { video, audio: { sources: 1, channels: 2, sampleRate: 48000 } } },
+    '/media/uploads/silent.mov': { path: '/silent.mov', streams: { video } },
+  };
+  assert.deepEqual(fcpxmlExportWarnings(state, mediaSources), []);
+  const curve = (volume: number, values: number[]) => ({ ...state, items: [{
+    ...base, track: 'V2', volume, keyframes: { volume: values.map((value, frame) => ({ value, frame })) },
+  }] });
+  const muted = timelineToFcpxml(curve(1, [0, 0]), { mediaSources });
+  assert.match(muted, /hasAudio="0"/);
+  assert.match(muted, /srcEnable="video"/);
+  assert.match(timelineToFcpxml(curve(0, [1, 0, 1]), { mediaSources }), /srcEnable="all"/);
+  assert.ok(fcpxmlExportWarnings(curve(1, [1, 0, 1]), mediaSources).some(w => w.includes('音量')));
+  const warnings = fcpxmlExportWarnings({
+    ...state, items: [{ ...base, track: 'V2', volume: 0.4, fadeInFrames: 3, playbackRate: 2 }],
+  }, { [src]: { path: '/camera.mp4', unverified: true } });
+  for (const reason of ['重新链接', '音量', '淡入', '变速']) {
+    assert.ok(warnings.some(message => message.includes('Camera') && message.includes(reason)));
+  }
+  for (const nleFormat of ['fcp_xml', 'fcp_xml_resolve'] as const) {
+    const xml = timelineToFcpxml(state, { nleFormat, mediaSources });
+    assert.match(xml, /frameDuration="1001\/24000s"/);
+    assert.match(xml, /width="3840" height="2160"/);
+    assert.match(xml, /audioSources="1" audioChannels="2" audioRate="48000"/);
+    assert.match(xml, /<asset id="id-silent"[^>]*hasAudio="0"/);
+    const streams = (offset: number, lane: number) => attr(clipsOf(xml).find(c =>
+      attr(c, 'lane') === String(lane) && attr(c, 'offset') === offset + '/30s')!, 'srcEnable');
+    assert.match(xml, /<asset id="id-cam"[^>]*hasVideo="1" hasAudio="0"/);
+    assert.match(xml, /<asset id="id-sound"[^>]*hasVideo="0" hasAudio="1"/);
+    assert.match(xml, /<asset id="id-tail"[^>]*hasVideo="1" hasAudio="1"/);
+    assert.equal(streams(0, 1), 'video');
+    assert.equal(streams(0, -1), 'audio');
+    assert.equal(streams(30, 2), 'all');
+    assert.equal(streams(60, 2), 'video');
+    assert.equal(streams(90, 2), 'video');
+    assert.deepEqual(fcpxmlDtdViolations(xml), []);
+  }
 }
 
 console.log('fcpxml.verify: ok (结构/转义/lane/分段/原始与代理媒体/FCPXML 1.10 DTD/src 编码/引用素材原片/起始时间码/Resolve 变体)');

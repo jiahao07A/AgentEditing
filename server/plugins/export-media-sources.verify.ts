@@ -18,7 +18,7 @@ import { resolveExportMediaSources } from '../export-media-sources.ts';
 import { ffmpegBin } from '../media-binaries.ts';
 import { normalizeMediaFile } from '../media-normalization-runner.ts';
 import { registerMediaReference } from '../media-references.ts';
-import { probeMediaStart } from '../media-timecode.ts';
+import { probeExportMedia } from '../media-timecode.ts';
 import { handleExportMediaSourcesRequest } from './export-media-sources.ts';
 
 const run = promisify(execFile);
@@ -93,7 +93,7 @@ try {
   await writeFile(join(writable, 'dup.normalized.mp4'), 'transcode of an ambiguous stem');
   await writeFile(join(writable, 'managed.normalized.mp4'), 'transcode of a managed upload');
   await writeFile(join(legacy, 'r1.mov'), 'a same-named file in a later read dir');
-  const noTimecode = async () => null;
+  const noTimecode = async () => ({ start: null });
   const resolved = await resolveExportMediaSources([
     '/media/uploads/r1.normalized.mp4?v=2',
     '/media/uploads/r1.mov',
@@ -144,7 +144,7 @@ try {
     const probed: string[] = [];
     let inFlight = 0;
     let peak = 0;
-    const probe = async (path: string): Promise<ExportMediaStart | null> => {
+    const probe = async (path: string) => {
       probed.push(path);
       inFlight += 1;
       peak = Math.max(peak, inFlight);
@@ -152,7 +152,7 @@ try {
       inFlight -= 1;
       const start = starts.get(path);
       if (start instanceof Error) throw start;
-      return start ?? null;
+      return { start: start ?? null };
     };
     const located = await resolveExportMediaSources([
       '/media/uploads/inplace.mov', '/media/uploads/inplace.mov?v=2',
@@ -172,13 +172,13 @@ try {
         path: originals.derived, originalPath: originals.derived, pathStart: at(7_200), originalStart: at(7_200),
       },
       '/media/uploads/unreadable.normalized.mp4': {
-        path: copy('unreadable'), originalPath: originals.unreadable, pathStart: at(1_800), originalStart: at(1_800),
+        unverified: true, path: copy('unreadable'), originalPath: originals.unreadable, pathStart: at(1_800), originalStart: at(1_800),
       },
       '/media/uploads/untagged.normalized.mp4': {
         path: copy('untagged'), originalPath: originals.untagged, pathStart: at(900),
       },
       '/media/uploads/offline.normalized.mp4': {
-        path: copy('offline'), originalPath: originals.offline, pathStart: at(600), originalStart: at(600),
+        unverified: true, path: copy('offline'), originalPath: originals.offline, pathStart: at(600), originalStart: at(600),
       },
       '/media/uploads/managed.mp4': { path: join(uploads, 'managed.mp4'), pathStart: at(60) },
       '/media/uploads/extra1.mov': { path: originals.extra1, originalPath: originals.extra1 },
@@ -225,10 +225,12 @@ try {
         clip('plain', 'V3', '/media/uploads/u1.mp4', 4),
       ],
     };
-    const mediaSources = await resolveExportMediaSources(state.items.map((item) => item.src!), probeMediaStart, [uploads]);
+    const mediaSources = await resolveExportMediaSources(state.items.map((item) => item.src!), probeExportMedia, [uploads]);
     for (const nleFormat of ['fcp_xml', 'fcp_xml_resolve'] as const) {
       const xml = timelineToFcpxml(state, { mediaDir: uploads, mediaSources, nleFormat });
       const asset = (id: string) => xml.match(new RegExp(`<asset id="id-${id}"[\\s\\S]*?</asset>`))?.[0] ?? '';
+      assert.match(xml, /frameDuration="1001\/30000s" width="64" height="36"/);
+      assert.match(asset('pal'), /hasAudio="0"/);
       const assetStart = (id: string) => asset(id).match(/<asset [^>]*start="([^"]*)"/)?.[1];
       const clipOf = (id: string) => xml.match(new RegExp(`<asset-clip ref="id-${id}"[^>]*/>`))?.[0] ?? '';
       const reps = (id: string) => [...asset(id).matchAll(/kind="([^"]*)" src="([^"]*)"/g)]
@@ -242,7 +244,7 @@ try {
       assert.match(clipOf('ntsc'), / start="108002292\/30000s" .*tcFormat="DF"/,
         `${nleFormat}: 2 frames at 25 fps past 01:00:00;00, exact`);
       assert.equal(assetStart('plain'), '0s', `${nleFormat}: untagged media still starts at 0s`);
-      assert.match(clipOf('plain'), / start="4\/25s" name="plain"\/>/, `${nleFormat}: untagged clips keep the plain in-point`);
+      assert.match(clipOf('plain'), / start="4\/25s" name="plain" srcEnable="video"\/>/, `${nleFormat}: untagged clips keep the plain in-point`);
       assert.deepEqual(fcpxmlDtdViolations(xml), [], `${nleFormat}: timecoded export validates against the FCPXML 1.10 DTD`);
     }
   }

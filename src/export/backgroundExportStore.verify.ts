@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import type { ResolveDesktopApi } from '../../shared/resolve-handoff';
 import type { TimelineItem, TimelineState } from '../editor/types';
 import type { CaptionsData } from '../captions/types';
 import { createArtifactExporters } from './artifactExportOperations';
@@ -144,8 +145,8 @@ function startArtifactExport(
   tab: Extract<ExportTab, 'mg' | 'subtitles' | 'xml'>,
   destination: ExportDestination,
   done: Deferred,
+  options = workflowOptions(tab),
 ): string {
-  const options = workflowOptions(tab);
   return store.start({
     label: `lifecycle-${tab}`,
     targetPath: `Exports/lifecycle-${tab}`,
@@ -166,7 +167,10 @@ function startArtifactExport(
         exportMg: (ownerSignal) => artifacts.exportMg(ownerSignal),
         exportSubtitles: (ownerSignal) => artifacts.exportSubtitles(ownerSignal),
         exportVideo: idle,
-        exportXml: (ownerSignal) => artifacts.exportXml(ownerSignal),
+        exportXml: async (ownerSignal) => {
+          await artifacts.exportXml(ownerSignal);
+          return { targetCommitted: true };
+        },
       };
       const run = createExportRunner({
         busy: null,
@@ -269,6 +273,54 @@ async function verifyCancelledSubtitleArtifact(): Promise<void> {
   assert.equal(targetWrites, 0, 'subtitle cancellation must not write the target');
   assert.equal(job?.progress.phase, 'cancelled');
   assert.notEqual(job?.progress.phase, 'completed');
+}
+
+async function verifyCancelledResolveHandoff(packageReady: boolean): Promise<void> {
+  const runStarted = deferred();
+  const cancelReceived = deferred();
+  const responseGate = deferred();
+  const done = deferred();
+  const warning = '包已保留，未确认达芬奇装配完成。装配已取消';
+  let nativeJobId: string | undefined;
+  const resolveHandoff: Pick<ResolveDesktopApi, 'run' | 'cancel'> = {
+    async run(id, request, progress) {
+      assert.equal(request.openInResolve, true);
+      nativeJobId = id;
+      progress({ phase: packageReady ? 'mount' : 'preflight', done: 0, total: 1 });
+      runStarted.resolve();
+      await responseGate.promise;
+      if (!packageReady) throw new Error('Error invoking remote method: AbortError');
+      return { folder: 'Lifecycle handoff', designs: 1, native: 1, rendered: 0, warnings: [warning] };
+    },
+    async cancel(id) {
+      assert.equal(id, nativeJobId);
+      cancelReceived.resolve();
+    },
+  };
+  const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: { openChatCutDesktop: { resolveHandoff } } });
+  try {
+    const id = startArtifactExport('xml', { type: 'desktop-directory', label: 'Exports', grantId: 'a'.repeat(32) }, done, {
+      ...workflowOptions('xml'), resolve: { fallback: true, openInResolve: true },
+    });
+    const job = () => store.getSnapshot().jobs.find(entry => entry.id === id);
+    await runStarted.promise;
+    assert.equal(store.cancel(id), true);
+    await cancelReceived.promise;
+    assert.equal(job()?.progress.phase, 'rendering', 'wait for the desktop result before deciding the terminal phase');
+    responseGate.resolve();
+    await done.promise;
+    assert.equal(job()?.progress.phase, packageReady ? 'completed' : 'cancelled');
+    assert.equal(job()?.progress.resultName, packageReady ? 'Lifecycle handoff' : undefined);
+    assert.deepEqual(job()?.progress.warnings, packageReady ? [warning] : undefined);
+    assert.equal(job()?.failure?.code, packageReady ? undefined : 'export_cancelled');
+    assert.equal(job()?.progress.detail?.startsWith('已生成交接包') ?? false, packageReady);
+    if (!packageReady) assert.equal(job()?.progress.detail, undefined);
+  } finally {
+    responseGate.resolve();
+    if (originalWindow) Object.defineProperty(globalThis, 'window', originalWindow);
+    else Reflect.deleteProperty(globalThis, 'window');
+  }
 }
 
 async function verifyRunnerChecksAbortBeforeCompletion(): Promise<void> {
@@ -431,6 +483,8 @@ async function verifyAgentExportTracking(): Promise<void> {
 await verifyCancelledRenderedArtifact('mg');
 await verifyCancelledRenderedArtifact('xml');
 await verifyCancelledSubtitleArtifact();
+await verifyCancelledResolveHandoff(true);
+await verifyCancelledResolveHandoff(false);
 await verifyRunnerChecksAbortBeforeCompletion();
 await verifyCommittedTargetWinsLateAbort();
 await verifyNormalArtifactExport();

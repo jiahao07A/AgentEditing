@@ -10,7 +10,7 @@ import { promisify } from 'node:util';
 import { transparentMovProxyArgs } from './local-media-import.ts';
 import { ffmpegBin } from './media-binaries.ts';
 import { normalizeMediaFile } from './media-normalization-runner.ts';
-import { mediaStartFromProbe, parseFrameRate, probeMediaStart, timecodeStart } from './media-timecode.ts';
+import { mediaStartFromProbe, parseFrameRate, probeExportMedia, probeMediaStart, timecodeStart } from './media-timecode.ts';
 
 const run = promisify(execFile);
 const rate = (num: number, den = 1) => ({ num, den });
@@ -93,6 +93,10 @@ try {
     make('plain.mp4', [...picture('25'), ...tone, '-c:v', 'mpeg4', '-c:a', 'aac']),
     make('bwf.wav', [...tone, '-c:a', 'pcm_s24le', '-write_bext', '1', '-metadata', 'time_reference=1728000000']),
   ]);
+  assert.deepEqual((await probeExportMedia(pal)).streams, {
+    video: { width: 64, height: 36, rate: { num: 25, den: 1 } },
+    audio: { sources: 1, channels: 1, sampleRate: 48000 },
+  });
   assert.deepEqual(await probeMediaStart(pal), { value: 900_000, timescale: 25, timecode: '10:00:00:00', dropFrame: false });
   assert.deepEqual(await probeMediaStart(ntscDf),
     { value: 107_999_892, timescale: 30_000, timecode: '01:00:00;00', dropFrame: true },

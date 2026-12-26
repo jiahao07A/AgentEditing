@@ -1,4 +1,5 @@
 import type { TimelineItem, TimelineState } from '../editor/types';
+import { standaloneMotionGraphicState } from '../export/nleExportPlan';
 import { t } from '../i18n/locale';
 import { sanitizeFileName } from './fileName';
 
@@ -19,6 +20,7 @@ async function fail(res: Response, verb: string, signal?: AbortSignal): Promise<
 }
 
 export interface ClipMovExportOptions {
+  onFrames?: (done: number, total: number) => void;
   /** Download filename or basename. A trailing .mov is normalized automatically. */
   filename?: string;
   signal?: AbortSignal;
@@ -39,17 +41,37 @@ export async function renderClipMovBlob(
   signal?.throwIfAborted();
   const requestedName = options.filename?.replace(/\.mov$/i, '') ?? item.name;
   const filename = sanitizeFileName(requestedName, 'clip');
-  const res = await fetch('/render-clip', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      state: clipState(state, item),
-      codec: 'prores',
-      transparent: true,
-      mode: 'download',
-      filename,
-    }),
-    signal,
-  });
+  const progressId = options.onFrames && globalThis.crypto?.randomUUID?.();
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const poll = async () => {
+    try {
+      const response = await fetch('/render-clip?progress=' + progressId, { signal: controller.signal });
+      if (response.ok) {
+        const { done, total } = await response.json();
+        if (!controller.signal.aborted && total > 0 && done >= 0 && done <= total) options.onFrames?.(done, total);
+      }
+    } catch { /* Rendering remains independent of progress support and network errors. */ }
+    if (!controller.signal.aborted) timer = setTimeout(poll, 800);
+  };
+  if (progressId) timer = setTimeout(poll, 800);
+  let res: Response;
+  try {
+    res = await fetch('/render-clip', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        state: standaloneMotionGraphicState(state, item),
+        codec: 'prores',
+        transparent: true,
+        mode: 'download',
+        filename, progressId,
+      }),
+      signal,
+    });
+  } finally {
+    clearTimeout(timer);
+    controller.abort();
+  }
   signal?.throwIfAborted();
   if (!res.ok) await fail(res, '导出', signal);
   signal?.throwIfAborted();

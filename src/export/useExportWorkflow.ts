@@ -1,3 +1,4 @@
+import { workflowMediaSnapshot, nleMotionGraphics } from './nleExportPlan';
 import { useRef, useState, useSyncExternalStore } from 'react';
 import { useT } from '../i18n/locale';
 import { loadExportAutoQaPreference, saveExportAutoQaPreference } from './autoQa';
@@ -98,6 +99,7 @@ export function suggestedExportFilename(options: UseExportWorkflowOptions): stri
   if (options.tab === 'video') return `${options.base}.${exportMediaExtension('video', options.codec)}`;
   if (options.tab === 'audio') return `${options.base}.mp3`;
   if (options.tab === 'subtitles') return `${options.base}.${options.subtitleFormat}`;
+  if (options.tab === 'xml' && options.resolve) return undefined;
   if (options.tab === 'xml' && !effectiveIncludeMg(options.includeMg, options.mgItems)) {
     const suffix = options.nleFormat === 'fcp_xml_resolve' ? 'resolve' : 'premiere';
     return `${options.base}-${suffix}.fcpxml`;
@@ -106,13 +108,17 @@ export function suggestedExportFilename(options: UseExportWorkflowOptions): stri
 }
 
 function snapshotWorkflowOptions(options: UseExportWorkflowOptions): UseExportWorkflowOptions {
+  const state = immutableExportSnapshot(options.state);
+  const mgItems = options.tab === 'xml' || options.tab === 'mg'
+    ? nleMotionGraphics(state, options.includeHiddenTracks)
+    : [];
   return Object.freeze({
     ...options,
-    includeMg: effectiveIncludeMg(options.includeMg, options.mgItems),
-    state: immutableExportSnapshot(options.state),
+    includeMg: effectiveIncludeMg(options.includeMg, mgItems),
+    state,
     ...(options.project ? { project: immutableExportSnapshot(options.project) } : {}),
     subtitleCaptions: immutableExportSnapshot(options.subtitleCaptions),
-    mgItems: immutableExportSnapshot(options.mgItems),
+    mgItems,
   });
 }
 
@@ -185,22 +191,28 @@ export function useExportWorkflow(options: UseExportWorkflowOptions, exportJobs:
         return;
       }
     }
+    let capturedDestination = destinationState.destination;
+    if (options.resolve && capturedDestination.type !== 'desktop-directory') {
+      try {
+        const selected = await destinationState.chooseDestination();
+        if (!selected) return;
+        capturedDestination = selected;
+      } catch (error) {
+        setSetupError(exportDestinationErrorMessage(error, t));
+        return;
+      }
+    }
     const filename = suggestedExportFilename(options) ?? `${options.base}-${options.tab}`;
     let targetPath: string;
     try {
-      targetPath = exportDestinationTargetPath(destinationState.destination, filename);
+      targetPath = exportDestinationTargetPath(capturedDestination, filename);
     } catch (error) {
       setSetupError(exportDestinationErrorMessage(error, t));
       return;
     }
     setSetupError(null);
     let capturedOptions = snapshotWorkflowOptions(options);
-    const mediaPlanSnapshot = capturedOptions.project
-      ? {
-          ...capturedOptions.project,
-          activeTimelineId: capturedOptions.timelineId ?? capturedOptions.project.activeTimelineId,
-        }
-      : capturedOptions.state;
+    const mediaPlanSnapshot = workflowMediaSnapshot(capturedOptions);
     // The shared materialization preflight returns only a fully renderable
     // selected-timeline closure; any failed reachable blob rejects before a job.
     try {
@@ -209,7 +221,6 @@ export function useExportWorkflow(options: UseExportWorkflowOptions, exportJobs:
       setSetupError(exportDestinationErrorMessage(error, t));
       return;
     }
-    const capturedDestination = destinationState.destination;
     const jobId = exportJobs.start({
       label: filename,
       targetPath,

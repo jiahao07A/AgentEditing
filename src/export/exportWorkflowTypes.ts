@@ -27,6 +27,8 @@ export interface ExportProgress {
   processedFrames?: number;
   totalFrames?: number;
   detail?: string;
+  warnings?: string[];
+  resultName?: string;
   outputSize?: number;
 }
 
@@ -80,6 +82,8 @@ export interface UseExportWorkflowOptions {
   subtitleCaptions: CaptionsData | null;
   nleFormat: 'fcp_xml' | 'fcp_xml_resolve';
   includeMg: boolean;
+  includeHiddenTracks?: boolean;
+  resolve?: import('./resolveHandoff').ResolveOptions;
   mgItems: TimelineItem[];
   onClose: () => void;
 }
