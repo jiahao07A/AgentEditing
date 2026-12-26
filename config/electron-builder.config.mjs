@@ -115,6 +115,8 @@ export default {
     // uploadsMiddleware serves /media/uploads directly from the asset directory (userData in packaged builds),
     // so resources/dist never needs those files.
     { from: 'dist', to: 'dist', filter: ['**/*', '!media/uploads/**'] },
+    { from: 'desktop/resolve/assemble.lua', to: 'assemble.lua' },
+    { from: 'desktop-dist/ograf-compiler.cjs', to: 'ograf-compiler.cjs' },
     { from: 'desktop-dist/remotion-bundle', to: 'remotion-bundle' },
     { from: 'desktop-dist/chrome-headless-shell', to: 'chrome-headless-shell' },
   ],

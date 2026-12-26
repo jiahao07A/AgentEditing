@@ -1,4 +1,5 @@
 import './chdir-first.ts';
+import { installResolveHandlers } from './resolve/ipc.ts';
 import { installCodexHandoff } from './codex-handoff.ts';
 import { existsSync, statSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join } from 'node:path';
@@ -151,6 +152,7 @@ function installDesktopPageGuards(win: BrowserWindow, trustedOrigin: string): vo
 
 function registerDesktopHandlers(trustedOrigin: string): void {
   installCodexHandoff(trustedOrigin);
+  installResolveHandlers(handler => trustedDesktopHandler(trustedOrigin, handler));
   ipcMain.handle('openchatcut:select-directory', trustedDesktopHandler(trustedOrigin, async (event, requestedPath: unknown) => {
     const parent = BrowserWindow.fromWebContents(event.sender);
     const requested = typeof requestedPath === 'string' && isAbsolute(requestedPath)
