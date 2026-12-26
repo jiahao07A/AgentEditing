@@ -30,11 +30,18 @@ export function exitSmoke(code: number): void {
 function armWindowsSmokeWatchdog(timeoutMs: number): void {
   try {
     const graceSeconds = Math.ceil(timeoutMs / 1000) + 60;
-    const helper = spawn('powershell.exe', [
-      '-NoProfile',
-      '-Command',
-      `Start-Sleep -Seconds ${graceSeconds}; taskkill /T /F /PID ${process.pid}`,
-    ], { detached: true, stdio: 'ignore' });
+    // Use the bundled Node runtime. Closing the parent pipe disarms the
+    // watchdog immediately, so a later process reusing our PID is safe.
+    const helper = spawn(process.execPath, ['-e', `
+      const timer = setTimeout(() => {
+        require('node:child_process').spawnSync('taskkill.exe', ['/T', '/F', '/PID', '${process.pid}'], { windowsHide: true });
+      }, ${graceSeconds * 1000});
+      process.stdin.on('end', () => clearTimeout(timer)).resume();
+    `], {
+      detached: true, windowsHide: true, stdio: ['pipe', 'ignore', 'ignore'],
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+    });
+    helper.once('error', error => console.error('[smoke] external watchdog unavailable:', error.message));
     helper.unref();
     // The pid line is diagnostic: run 6's helper never fired and this says
     // whether it even spawned.
@@ -58,8 +65,7 @@ export function installSmokeWatchdog(timeoutMs: number): void {
   // Pre-armed EXTERNAL watchdog: the Windows main process has wedged so hard
   // during smoke (crashed-renderer teardown) that timers, microtasks, and
   // both in-process exits all stopped — the setTimeout above never even
-  // logged. A detached helper is immune to that. On a clean exit our PID is
-  // gone before the helper fires and the kill is a no-op; CI reaps the
-  // helper as an orphan.
+  // logged. A detached helper is immune to that. On a clean exit the parent
+  // pipe closes, disarming the external watchdog.
   if (process.platform === 'win32') armWindowsSmokeWatchdog(timeoutMs);
 }

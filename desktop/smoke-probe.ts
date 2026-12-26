@@ -1,3 +1,4 @@
+import { smokeResolveHandoff } from './resolve/smoke.ts';
 import type { BrowserWindow } from 'electron';
 import { externalMcpToken } from '../server/editor-auth.ts';
 import { runDesktopMcpRecoverySmoke } from './smoke-mcp-recovery.ts';
@@ -45,6 +46,7 @@ export async function runDesktopSmokeProbe(
   ) as unknown;
   if (pickerType !== 'function') throw new Error('desktop directory picker preload is unavailable');
   console.log('[smoke] desktop directory picker preload ok');
+  if (process.env.CC_SMOKE_OGRAF === '1') await smokeResolveHandoff(win);
   const updaterType = await win.webContents.executeJavaScript(
     'typeof window.openChatCutDesktop?.updates?.check',
   ) as unknown;
