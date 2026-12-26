@@ -1,3 +1,5 @@
+import { ResolveOptions, type ResolveControls } from './ResolveOptions';
+import { nleExportState } from './nleExportPlan';
 import type { ProjectDoc, TimelineState } from '../editor/types';
 import { trackAlias } from '../editor/types';
 import { Icon } from '../components/icons';
@@ -178,6 +180,9 @@ function SubtitlesTab({ state, subtitles }: { state: TimelineState; subtitles: E
 }
 
 interface XmlTabProps {
+  resolve: ResolveControls;
+  includeHiddenTracks: boolean;
+  setIncludeHiddenTracks: (include: boolean) => void;
   state: TimelineState;
   nleFormat: 'fcp_xml' | 'fcp_xml_resolve';
   includeMg: boolean;
@@ -186,9 +191,9 @@ interface XmlTabProps {
   setIncludeMg: (include: boolean) => void;
 }
 
-function XmlTab({ state, nleFormat, includeMg, mgCount, setNleFormat, setIncludeMg }: XmlTabProps) {
+function XmlTab({ resolve, state, nleFormat, includeMg, mgCount, setNleFormat, setIncludeMg, includeHiddenTracks, setIncludeHiddenTracks }: XmlTabProps) {
   const t = useT();
-  const backgroundFillCount = fcpxmlBackgroundFillCount(state);
+  const backgroundFillCount = fcpxmlBackgroundFillCount(nleExportState(state, includeHiddenTracks));
   return (
     <>
       <InfoCard icon="clipboard" title={t('可继续编辑的工程')} text={t('生成带轨道与素材引用的 FCPXML，交给 Premiere Pro 或达芬奇继续制作。')} />
@@ -205,14 +210,22 @@ function XmlTab({ state, nleFormat, includeMg, mgCount, setNleFormat, setInclude
         <Segmented
           options={[{ value: 'fcp_xml', label: 'Premiere Pro' }, { value: 'fcp_xml_resolve', label: '达芬奇' }] as const}
           value={nleFormat}
-          onChange={setNleFormat}
+          onChange={value => { setNleFormat(value); resolve.setOpen(false); }}
         />
       </Row>
-      <label className="cc-export-toggle">
+      {Object.values(state.tracks ?? {}).some(track => track?.hidden) && (
+        <label className="cc-export-toggle">
+          <span><strong>{t('包含隐藏轨道')}</strong><small>{t('导出后这些轨道将可见，原工程保持不变。')}</small></span>
+          <input type="checkbox" checked={includeHiddenTracks} onChange={event => setIncludeHiddenTracks(event.target.checked)} />
+        </label>
+      )}
+      {nleFormat === 'fcp_xml_resolve' && window.openChatCutDesktop?.platform === 'win32' && window.openChatCutDesktop.resolveHandoff
+        ? <ResolveOptions controls={resolve} state={state} includeHidden={includeHiddenTracks} includeMg={includeMg} onIncludeMg={setIncludeMg} />
+        : <label className="cc-export-toggle">
         <span><strong>{t('同时打包动态图层')}</strong><small>{t('额外生成带透明通道的 ProRes 4444 MOV。')}</small></span>
         <input type="checkbox" checked={includeMg} onChange={(event) => setIncludeMg(event.target.checked)} disabled={mgCount === 0} />
-      </label>
-      <p className="cc-export-footnote">{t('导入后，请在剪辑软件中指向原始素材所在文件夹，以重新链接离线片段。')}</p>
+      </label>}
+      {!resolve.mode && <p className="cc-export-footnote">{t('导入后，请在剪辑软件中指向原始素材所在文件夹，以重新链接离线片段。')}</p>}
     </>
   );
 }

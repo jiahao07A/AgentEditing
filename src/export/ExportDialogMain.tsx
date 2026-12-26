@@ -1,3 +1,4 @@
+import { useMemo } from 'react';
 import { SharedMediaCheck } from './SharedMediaCheck';
 import type { ProjectDoc, TimelineState } from '../editor/types';
 import { useT } from '../i18n/locale';
@@ -53,6 +54,7 @@ function BackgroundExportJobs({ model }: { model: ExportDialogModel }) {
             <button type="button" onClick={() => viewJob(job.id)}
               aria-pressed={selectedJobId === job.id}>
               {job.label} · {job.progress.phase} · {job.progress.percent}%
+              {job.progress.warnings?.length ? ` ⚠ ${job.progress.warnings.length}` : ''}
             </button>
             {!terminal && (
               <button type="button" onClick={() => cancelJob(job.id)}>{t('取消')}</button>
@@ -90,6 +92,9 @@ function StructuredExportFailure({ model }: { model: ExportDialogModel }) {
 
 export function ExportDialogMain({ state, project, model }: { state: TimelineState; project: ProjectDoc; model: ExportDialogModel }) {
   const { workflow } = model;
+  const xmlState = useMemo(() => ({ ...state, assets: project.assets ?? state.assets }), [state, project.assets]);
+  const warnings = workflow.progress?.warnings;
+  const t = useT();
   return (
     <main className="cc-export-main">
       <ExportMainHeader model={model} />
@@ -97,13 +102,20 @@ export function ExportDialogMain({ state, project, model }: { state: TimelineSta
         aria-labelledby={`cc-export-tab-${model.tab}`}>
         <SharedMediaCheck project={project} />
         <ExportTabContent
-          tab={model.tab} state={state} project={project} video={model.video} subtitles={model.subtitles}
+          tab={model.tab} state={model.tab === 'xml' ? xmlState : state} project={project} video={model.video} subtitles={model.subtitles}
           busy={!!workflow.busy} enabled={workflow.autoQaEnabled} qa={workflow.qa}
           qualityMode={model.qualityMode} setQualityMode={model.setQualityMode}
           onToggle={workflow.toggleAutoQa} nleFormat={model.nleFormat}
           setNleFormat={model.setNleFormat} includeMg={model.includeMg}
+          resolve={model.resolve} includeHiddenTracks={model.includeHiddenTracks} setIncludeHiddenTracks={model.setIncludeHiddenTracks}
           setIncludeMg={model.setIncludeMg} mgCount={model.mgItems.length} base={model.base}
         />
+        {warnings?.length ? (
+          <details open className="cc-export-footnote">
+            <summary>{t('请核对以下导出项目')}</summary>
+            <ul>{warnings.map(warning => <li key={warning}>{warning}</li>)}</ul>
+          </details>
+        ) : null}
         <StructuredExportFailure model={model} />
       </div>
       <BackgroundExportJobs model={model} />
@@ -111,7 +123,7 @@ export function ExportDialogMain({ state, project, model }: { state: TimelineSta
         <ExportDestinationBar busy={!!workflow.busy} choosing={workflow.choosingDestination}
           destination={workflow.destination} onChoose={workflow.chooseDestination} />
       )}
-      <ExportFooter tab={model.tab} outputName={model.outputName} videoSummary={model.videoSummary}
+      <ExportFooter resolve={model.resolve} tab={model.tab} outputName={model.outputName} videoSummary={model.videoSummary}
         disabled={model.disabled} workflow={workflow} />
     </main>
   );

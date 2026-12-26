@@ -63,6 +63,7 @@ function ExportProgressView({ progress, clock }: { progress: ExportProgress; clo
 }
 
 interface ExportFooterProps {
+  resolve: import('./ResolveOptions').ResolveControls;
   tab: ExportTab;
   outputName: string;
   videoSummary: string;
@@ -70,20 +71,20 @@ interface ExportFooterProps {
   workflow: ExportWorkflowModel;
 }
 
-export function ExportFooter({ tab, outputName, videoSummary, disabled, workflow }: ExportFooterProps) {
+export function ExportFooter({ resolve, tab, outputName, videoSummary, disabled, workflow }: ExportFooterProps) {
   const t = useT();
   const { busy, cancelExport, clock, progress, renderEngine, run } = workflow;
   const cancellablePhase = progress?.phase === 'queued'
     || progress?.phase === 'preparing'
     || progress?.phase === 'rendering';
   const cancellable = !!busy && cancellablePhase
-    && (renderEngine === 'checking' || renderEngine === 'browser' || renderEngine === 'server');
+    && (tab === 'xml' || tab === 'mg' || renderEngine === 'checking' || renderEngine === 'browser' || renderEngine === 'server');
   return (
     <footer className={`cc-export-footer${progress ? ' has-progress' : ''}`}>
       {progress && <ExportProgressView progress={progress} clock={clock} />}
       <div className="cc-export-output">
         <span>{progress?.phase === 'completed' ? t('已生成') : tab === 'video' ? t('输出规格') : t('即将生成')}</span>
-        <strong>{tab === 'video' ? videoSummary : outputName}</strong>
+        <strong>{progress?.resultName ?? (tab === 'video' ? videoSummary : outputName)}</strong>
         {tab === 'video' && <small title={outputName}>{outputName}</small>}
       </div>
       {cancellable && (
@@ -93,7 +94,8 @@ export function ExportFooter({ tab, outputName, videoSummary, disabled, workflow
         <button type="button" className="cc-export-cta" onClick={() => void run()} disabled={disabled}>
           {!busy && <Icon name={progress?.phase === 'completed' ? 'check' : 'download'} size={17} />}
           {busy ? `${progress?.percent ?? 0}%` : progress?.phase === 'completed' ? t('完成')
-            : progress?.phase === 'failed' ? t('重试') : t(EXPORT_ACTION_LABELS[tab])}
+            : progress?.phase === 'failed' ? t('重试')
+              : resolve.mode ? t(resolve.open ? '导出并打开' : '生成交接包') : t(EXPORT_ACTION_LABELS[tab])}
         </button>
       )}
     </footer>
