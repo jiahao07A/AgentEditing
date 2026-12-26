@@ -149,6 +149,23 @@ try {
   process.env.OPENCHATCUT_RENDER_CONCURRENCY = '4';
   process.env.OPENCHATCUT_DISABLE_HARDWARE_ENCODING = '1';
 
+  // The one-second minimum must turn fractional frame rates into whole frame counts.
+  const fractional = {
+    ...timelineState('fractional-short', [{
+      id: 'solid', name: 'solid', kind: 'solid', track: 'V1', startFrame: 0, durationInFrames: 5,
+      props: { color: '#000000' },
+    }]),
+    fps: 30000 / 1001,
+  };
+  for (const [label, input] of [
+    ['standalone', {}],
+    ['project', { project: { timelines: [fractional], assets: [] }, timelineId: fractional.id }],
+  ]) {
+    const outputLocation = media(`fractional-${label}.mp4`);
+    await renderTimeline({ state: fractional, outputLocation, h264Profile: SOFTWARE_H264, ...input });
+    assert.equal((await rgbFrames(outputLocation)).length, 30, `short fractional-rate ${label} render`);
+  }
+
   // 29.97 fps footage with audio in a 30 fps timeline: the fractional-rate case
   // where a decoder that selects frames differently is off by one source frame.
   await ffmpeg([

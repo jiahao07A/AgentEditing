@@ -25,14 +25,14 @@ export function Root() {
       component={TimelineComposition}
       defaultProps={{ state: EMPTY_STATE, transparent: false }}
       // Metadata comes from the timeline itself — same source of truth as the
-      // Player (see timelineDuration in src/editor/types.ts). Min 1 frame.
+      // Player (see timelineDuration in src/editor/types.ts). Render whole frames.
       calculateMetadata={({ props }) => {
         const { state, project, timelineId } = props;
         const durationInFrames = project && timelineId
           ? resolveTimelineRenderPlan(project, timelineId).durationInFrames
           : timelineDuration(state);
         return {
-          durationInFrames: Math.max(1, durationInFrames),
+          durationInFrames: Math.max(1, Math.ceil(durationInFrames)),
           fps: state.fps,
           width: state.width,
           height: state.height,

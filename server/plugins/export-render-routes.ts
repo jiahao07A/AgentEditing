@@ -121,14 +121,24 @@ export function registerRenderStillRoute(server: ViteDevServer): void {
 }
 
 export function registerRenderClipRoute(server: ViteDevServer): void {
+  const frames = new Map<string, { done: number; total: number }>();
   server.middlewares.use('/render-clip', async (req, res) => {
+    if (req.method === 'GET') {
+      const id = new URL(req.url ?? '/', 'http://localhost').searchParams.get('progress');
+      if (!id || !frames.has(id)) return sendError(res, 404, 'no active render');
+      res.setHeader('Content-Type', 'application/json');
+      res.setHeader('Cache-Control', 'no-store');
+      res.end(JSON.stringify(frames.get(id)));
+      return;
+    }
+    let progressId: string | undefined;
     if (req.method !== 'POST') { sendError(res, 405, 'method not allowed — use POST'); return; }
     let tmpOut: string | null = null;
     let bakeOut: string | null = null;
     let cleanupRenderMedia: (() => Promise<void>) | undefined;
     const requestAbort = bindRequestAbort(req, res);
     try {
-      const body = (await readJsonBody(req)) as { state?: unknown; codec?: string; transparent?: boolean; mode?: string; filename?: string } | null;
+      const body = (await readJsonBody(req)) as { state?: unknown; progressId?: string; codec?: string; transparent?: boolean; mode?: string; filename?: string } | null;
       requestAbort.controller.signal.throwIfAborted();
       const state = body?.state;
       if (!state || typeof state !== 'object' || !('items' in state) || !Array.isArray(state.items)) {
@@ -164,10 +174,17 @@ export function registerRenderClipRoute(server: ViteDevServer): void {
         requestAbort.controller.signal.throwIfAborted();
         bakeOut = null;
       } else {
+        if (typeof body?.progressId === 'string' && /^[a-f0-9-]{36}$/i.test(body.progressId) && !frames.has(body.progressId)) {
+          progressId = body.progressId;
+          frames.set(progressId, { done: 0, total: 0 });
+        }
         tmpOut = join(tmpdir(), `openchatcut-clip-${randomUUID()}.${ext}`);
         await withExportPermit(async () => renderClip({
           state: renderState,
           outputLocation: tmpOut,
+          onFrames: (done: number, total: number) => {
+            if (progressId && frames.has(progressId)) frames.set(progressId, { done, total });
+          },
           codec,
           transparent,
           ...await h264RenderOptions(codec),
@@ -193,6 +210,7 @@ export function registerRenderClipRoute(server: ViteDevServer): void {
         else sendError(res, 500, message);
       } else res.end();
     } finally {
+      if (progressId) frames.delete(progressId);
       if (tmpOut) await unlink(tmpOut).catch(() => {});
       if (bakeOut) await unlink(bakeOut).catch(() => {});
       await cleanupRenderMedia?.();
