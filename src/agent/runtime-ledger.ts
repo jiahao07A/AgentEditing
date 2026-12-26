@@ -120,13 +120,28 @@ export class AgentRunRecorder {
   private tail: Promise<void> = Promise.resolve();
   private leaseTimer: NodeJS.Timeout | null = null;
   private leaseOwned = true;
+  private readonly lifetime = new AbortController();
+  private lifetimeTimer: ReturnType<typeof setTimeout> | undefined;
+  get lifetimeSignal(): AbortSignal { return this.lifetime.signal; }
+  cancelBackgroundWork(): void {
+    clearTimeout(this.lifetimeTimer);
+    this.lifetime.abort();
+  }
+
+  private extendBackgroundLifetime(expiresAt: number): void {
+    if (this.lifetime.signal.aborted) return;
+    clearTimeout(this.lifetimeTimer);
+    this.lifetimeTimer = setTimeout(() => this.cancelBackgroundWork(), Math.max(0, expiresAt - Date.now()));
+    if (typeof this.lifetimeTimer === 'object' && 'unref' in this.lifetimeTimer) this.lifetimeTimer.unref();
+  }
   private readonly leaseToken: string;
   private lastActualContext: AgentRunContext | null | undefined;
 
-  constructor(projectId: string, runId: string, leaseToken: string) {
+  constructor(projectId: string, runId: string, leaseToken: string, leaseExpiresAt: number) {
     this.projectId = projectId;
     this.runId = runId;
     this.leaseToken = leaseToken;
+    this.extendBackgroundLifetime(leaseExpiresAt);
     this.leaseTimer = setInterval(() => this.heartbeat(), AGENT_RUN_HEARTBEAT_MS);
     if (typeof this.leaseTimer === 'object' && 'unref' in this.leaseTimer) this.leaseTimer.unref();
     const active = ACTIVE_RECORDERS.get(projectId) ?? new Set<AgentRunRecorder>();
@@ -147,7 +162,10 @@ export class AgentRunRecorder {
       Date.now() + AGENT_RUN_LEASE_MS,
       false,
     ).then((lease) => {
-      if (lease) return;
+      if (lease) {
+        this.extendBackgroundLifetime(lease.leaseExpiresAt);
+        return;
+      }
       this.leaseOwned = false;
       this.stopLease();
     }, () => {
@@ -157,6 +175,7 @@ export class AgentRunRecorder {
   }
 
   stopLease(): void {
+    this.cancelBackgroundWork();
     clearInterval(this.leaseTimer ?? undefined);
     this.leaseTimer = null;
     const active = ACTIVE_RECORDERS.get(this.projectId);
@@ -208,7 +227,10 @@ export class AgentRunRecorder {
       Date.now() + AGENT_RUN_LEASE_MS,
       false,
     );
-    if (lease) return;
+    if (lease) {
+      this.extendBackgroundLifetime(lease.leaseExpiresAt);
+      return;
+    }
     this.leaseOwned = false;
     this.stopLease();
     throw new AgentRunOwnershipLostError(this.runId);
@@ -441,7 +463,7 @@ export async function startAgentRun(input: StartAgentRunInput): Promise<AgentRun
     now,
   );
   if (!lease) throw new Error(`Agent run ownership could not be claimed: ${runId}`);
-  return new AgentRunRecorder(input.projectId, runId, lease.leaseToken);
+  return new AgentRunRecorder(input.projectId, runId, lease.leaseToken, lease.leaseExpiresAt);
 }
 export async function resumeAgentRun(
   projectId: string,
@@ -464,5 +486,5 @@ export async function resumeAgentRun(
     if (active.recoveryLeaseToken() !== lease.leaseToken) return null;
     return active;
   }
-  return new AgentRunRecorder(projectId, runId, lease.leaseToken);
+  return new AgentRunRecorder(projectId, runId, lease.leaseToken, lease.leaseExpiresAt);
 }

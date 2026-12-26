@@ -1,3 +1,5 @@
+import { agentResolveExport, queryResolveJob } from './resolve-export';
+import { nleExportState } from '../../export/nleExportPlan';
 import type { AgentContext } from '../context';
 import type { MediaAsset, ProjectDoc, Timeline, TimelineState } from '../../editor/types';
 import { submitImage } from '../../generate/image';
@@ -8,7 +10,7 @@ import { submitMediaExport, type SubmitMediaExportArgs } from '../../generate/me
 import { trackGenerationProgress } from '../../generate/progress';
 import { submitVideo, type VideoGenerationSubmission } from '../../generate/video';
 import { submitVoice } from '../../generate/voice';
-import { timelineToFcpxml, type NleFormat } from '../../export/fcpxml';
+import { fcpxmlExportWarnings, timelineToFcpxml, type NleFormat } from '../../export/fcpxml';
 import { fcpxmlMediaLocations } from '../../export/exportMediaSources';
 import { recordExport } from '../../persist/exportHistoryStore';
 import {
@@ -285,7 +287,10 @@ function exportTarget(args: GenerateArgs, ctx: AgentContext): ExportTarget {
   const query = typeof args.timelineId === 'string' && args.timelineId.trim()
     ? args.timelineId.trim()
     : project.activeTimelineId;
-  const state = project.timelines.find((timeline) => timeline.id === query || timeline.id.startsWith(query));
+  const exact = project.timelines.find(timeline => timeline.id === query);
+  const matches = project.timelines.filter(timeline => timeline.id.startsWith(query));
+  if (!exact && matches.length > 1) throw new Error('时间线前缀不唯一，请指定完整 ID');
+  const state = exact ?? matches[0];
   if (!state) throw new Error(`timeline not found: ${args.timelineId ?? query}`);
   return { project, state, timelineId: state.id };
 }
@@ -328,7 +333,14 @@ async function exportXml(args: GenerateArgs, state: TimelineState): Promise<unkn
   const keys = Array.isArray(args.motionGraphicRenderKeys)
     ? args.motionGraphicRenderKeys.filter((value): value is string => typeof value === 'string').map((value) => value.trim()).filter(Boolean)
     : [];
-  const xml = timelineToFcpxml(state, { title: typeof args.name === 'string' ? args.name : undefined, nleFormat, motionGraphicRenderKeys: keys, ...await fcpxmlMediaLocations(state) });
+  const includeHiddenTracks = args.includeHiddenTracks === true;
+  const visible = nleExportState(state, includeHiddenTracks);
+  const locations = await fcpxmlMediaLocations(visible);
+  const warnings = fcpxmlExportWarnings(visible, locations.mediaSources);
+  const xml = timelineToFcpxml(state, {
+    title: typeof args.name === 'string' ? args.name : undefined, nleFormat, motionGraphicRenderKeys: keys,
+    includeHiddenTracks, ...locations,
+  });
   const base = (typeof args.name === 'string' && args.name ? args.name : 'timeline').replace(/\.(?:fcpxml|xml)$/i, '');
   const filename = `${base}.fcpxml`;
   const blob = new Blob([xml], { type: 'application/xml' });
@@ -343,20 +355,26 @@ async function exportXml(args: GenerateArgs, state: TimelineState): Promise<unkn
   // off before the browser starts reading the blob (same pattern as exportFiles.ts).
   setTimeout(() => URL.revokeObjectURL(url), 1000);
   void recordExport({ name: filename, format: 'xml', sizeBytes: blob.size, createdAt: Date.now() });
-  return { ok: true, format: 'xml', nleFormat, name: filename, sizeBytes: blob.size, motionGraphicRenderKeys: keys };
+  return { ok: true, format: 'xml', warnings, nleFormat, name: filename, sizeBytes: blob.size, motionGraphicRenderKeys: keys };
 }
 
 async function submitExportHandler(args: GenerateArgs, ctx: AgentContext): Promise<unknown> {
   const format = args.format ?? 'video';
+  const handoff = args.motionGraphicsMode === 'ograf' || args.motionGraphicsMode === 'direct';
+  if (handoff && (format !== 'xml' || args.nleFormat !== 'fcp_xml_resolve')) return { error: '交接包仅支持达芬奇 XML' };
+  if (!handoff && (args.resolveAction || args.resolveJobId || args.openInResolve || args.fallbackMode)) return { error: '请先选择达芬奇直出或 OGraf 模式' };
+  if (handoff && (args.resolveAction === 'status' || args.resolveAction === 'cancel')) return queryResolveJob(args, ctx);
   const target = exportTarget(args, ctx);
   if (format === 'video' || format === 'xml') {
     await refreshSystemFonts();
-    const gate = fontFallbackGate(target.state, args.confirmFontFallback);
+    const fontState = format === 'xml' ? nleExportState(target.state, args.includeHiddenTracks === true) : target.state;
+    const gate = fontFallbackGate(fontState, args.confirmFontFallback);
     if (gate) return gate;
   }
   if (format === 'subtitles') return exportSubtitles(args, target.state);
   if (format === 'audio' || format === 'video') return exportMedia(args, target, format);
-  if (format === 'xml') return exportXml(args, target.state);
+  if (handoff) return agentResolveExport(args, { ...target.state, assets: target.project.assets }, ctx);
+  if (format === 'xml') return exportXml(args, { ...target.state, assets: target.project.assets });
   return { error: 'format must be video, audio, subtitles, or xml' };
 }
 

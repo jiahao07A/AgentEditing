@@ -122,6 +122,10 @@ export function formatToolApprovalDetails(
       : genericDetails(args);
   if (tool === 'download_media') add(details, 'output', '输出目录', '/media/uploads/');
   if (tool === 'submit_render_job' || tool === 'submit_export' || tool === 'export_video') {
+    if (args.motionGraphicsMode === 'ograf' || args.motionGraphicsMode === 'direct') {
+      add(details, 'parameter', args.motionGraphicsMode === 'direct' ? '达芬奇直出（预渲染透明动画）' : '达芬奇原生交接', args.resolveAction ?? '生成交接包');
+      add(details, 'output', '新建达芬奇工程', args.openInResolve === true ? '是' : '否');
+    }
     add(details, 'parameter', '起始帧', args.startFrame);
     add(details, 'parameter', '结束帧（不含）', args.endFrameExclusive);
     add(details, 'parameter', '开始秒数', args.startSeconds);

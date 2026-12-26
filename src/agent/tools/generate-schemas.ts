@@ -258,6 +258,21 @@ export const GENERATE_TOOL_SCHEMAS: AgentToolSchema[] = [
           type: 'boolean',
           description: 'Required true when export would burn unsupported fonts. First call without it returns the unsupported list.',
         },
+        includeHiddenTracks: {
+          type: 'boolean',
+          description: 'Include hidden tracks as visible for this export only. Default false. Use the same setting for ProRes and XML.',
+        },
+        motionGraphicsMode: {
+          type: 'string', enum: ['ograf', 'direct'],
+          description: 'Windows desktop Resolve handoff for format=xml and nleFormat=fcp_xml_resolve. direct prepares transparent animation media for independent editing and final delivery in Resolve. ograf uses experimental live graphics. Omit for legacy XML.',
+        },
+        fallbackMode: { type: 'string', enum: ['none', 'prores'], description: 'Only render incompatible clips when explicitly set to prores.' },
+        openInResolve: { type: 'boolean', description: 'Only on explicit user request. Requires desktop confirmation. Defaults to package only.' },
+        resolveAction: {
+          type: 'string', enum: ['check', 'start', 'status', 'cancel'],
+          description: 'Check without writing, start asynchronously, or query/cancel a job in this session. Omit to wait for a handoff.',
+        },
+        resolveJobId: { type: 'string', description: 'Opaque jobId for Resolve status/cancel in the same session.' },
         motionGraphicRenderKeys: {
           type: 'array',
           items: { type: 'string' },

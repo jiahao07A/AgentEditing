@@ -399,7 +399,9 @@ export class ExternalSessionRunLedger {
       throwIfExternalCallCancelled(signal);
       await this.started(invocation);
       started = true;
-      result = await this.requiredToolExecutor()(invocation.toolName, args, context);
+      result = await this.requiredToolExecutor()(invocation.toolName, args, {
+        ...context, externalRun: { id: this.runId, signal, lifetimeSignal: this.recorder.lifetimeSignal },
+      });
     } catch (error) {
       await this.captureToolOutcome(
         invocation,
@@ -425,6 +427,10 @@ export class ExternalSessionRunLedger {
       throw new ExternalEditSessionOutcomeError('stale',
         'This editor no longer owns the draft. Keep one editor open, reload it, then list and recover the original session.');
     }
+  }
+
+  cancelBackgroundWork(): void {
+    this.recorder.cancelBackgroundWork();
   }
 
   cancelPendingApprovalsOnHydration(): Promise<void> {

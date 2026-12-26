@@ -71,6 +71,10 @@ For NLE XML, use `submit_export` with `format:"xml"`:
 
 For media-pool source download, use `request_asset_download` on a file-backed source asset. It returns a guarded backend download URL/path for the original source media. Do not use `pull_asset` for user downloads; `pull_asset` is sandbox-only.
 
+For a Windows desktop Resolve handoff use `submit_export` with `format="xml"` and `nleFormat="fcp_xml_resolve"`. Choose `motionGraphicsMode="direct"` when the user will edit and finish in Resolve. This takes extra time and disk space to prepare transparent ProRes 4444 sources before editing. Keep the handoff directory and original media. Each clip stays independently editable in Resolve. Use `motionGraphicsMode="ograf"` for experimental live graphics when the user wants to avoid pre-rendering. Long OGraf projects can show GPU error 208 or incomplete graphics.
+
+Run `resolveAction="check"` before writing. With the user's agreement choose `fallbackMode="prores"` for incompatible clips. Use `openInResolve=true` only on explicit request to launch Resolve and create a project. A local native picker chooses the destination. Never send a directory path. For long tasks use `resolveAction="start"`, then query `status` or `cancel` with `resolveJobId` in the same session. Distinguish `packageReady` from `assembled`. Never claim a failed or partial handoff completed.
+
 For subtitle files, use `submit_export` with `format:"subtitles"`:
 
 ```json

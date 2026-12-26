@@ -453,6 +453,7 @@ export class ExternalBridgeRuntime {
     session: ExternalEditSession,
     status: ExternalEditSessionTerminalStatus,
   ): Promise<void> {
+    this.runs.get(session.id)?.cancelBackgroundWork();
     await finalizeExternalSessionRun(
       session,
       status,
