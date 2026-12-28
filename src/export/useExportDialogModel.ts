@@ -35,7 +35,6 @@ import {
   type QualityMode,
 } from '../media/qualityPolicy';
 import type { ExportDestination } from './exportDestination';
-import { exportMediaExtension } from './exportMediaExtension';
 import type { ExportEngineInfo, ExportEngineReason } from './exportWorkflowTypes';
 import {
   effectiveIncludeMg,
@@ -184,17 +183,6 @@ function useSubtitleSettings(state: TimelineState): ExportSubtitleSettings {
   };
 }
 
-function outputName(base: string, tab: ExportTab, video: ExportVideoSettings, subtitles: ExportSubtitleSettings, nleFormat: 'fcp_xml' | 'fcp_xml_resolve', mgOutput: string): string {
-  if (tab === 'video') {
-    return `${base}.${exportMediaExtension('video', video.codec)}`;
-  }
-  if (tab === 'audio') return `${base}.mp3`;
-  if (tab === 'subtitles') return `${base}.${subtitles.format}`;
-  if (tab === 'xml') return `${base}-${nleFormat === 'fcp_xml_resolve' ? 'resolve' : 'premiere'}.fcpxml`;
-  if (tab === 'jianying') return `${base}-jianying`;
-  return mgOutput;
-}
-
 export function useExportDialogModel({ state, project, projectId, projectName, exportJobs, onClose }: {
   state: TimelineState;
   project: ProjectDoc;
@@ -227,7 +215,8 @@ export function useExportDialogModel({ state, project, projectId, projectName, e
     resolve: handoff ? { fallback, direct: handoff === 'direct', openInResolve: open } : undefined,
     nleFormat, includeHiddenTracks: includeHidden, includeMg: includeAvailableMg, mgItems, onClose,
   }, exportJobs);
-  const name = handoff ? t('{base}-Resolve（交接目录）', { base }) : outputName(base, tab, video, subtitles, nleFormat, t('{n} 个透明 MOV 文件', { n: mgItems.length }));
+  const name = handoff ? t('{base}-Resolve（交接目录）', { base })
+    : workflow.outputName ?? (tab === 'jianying' ? `${base}-jianying` : t('{n} 个透明 MOV 文件', { n: mgItems.length }));
   const qualityTag = qualityMode === 'master' ? ` · ${t('画质优先')}` : '';
   const codecLabel = video.codec === 'prores'
     ? 'MOV · ProRes 422 HQ'

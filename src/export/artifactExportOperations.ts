@@ -3,6 +3,8 @@ import { captionsToSrt, captionsToTxt } from '../captions/exportCaptions';
 import { nleExportState } from './nleExportPlan';
 import type { TimelineItem, TimelineState } from '../editor/types';
 import { renderClipMovBlob } from '../media/clipExport';
+import { fitExportFilename, sanitizeFileName } from '../media/fileName';
+import { createFileNameAllocator } from '../media/importQueue';
 import { recordExport } from '../persist/exportHistoryStore';
 import {
   exportDestinationFilename,
@@ -10,6 +12,7 @@ import {
   writeBlobToDestination,
   type ExportDestination,
 } from './exportDestination';
+import { exportFailureFrom } from './exportFailure';
 import { fcpxmlExportWarnings, timelineToFcpxml } from './fcpxml';
 import { fcpxmlMediaLocations } from './exportMediaSources';
 import { motionGraphicRenderFilename, motionGraphicRenderKey } from './motionGraphicRefs';
@@ -64,6 +67,7 @@ function frameProgress(context: ArtifactExportContext, index: number, count: num
 
 async function exportMgBatch(context: ArtifactExportContext, signal?: AbortSignal): Promise<void> {
   const { mgItems, state } = context.options;
+  const allocate = createFileNameAllocator([], fitExportFilename);
   signal?.throwIfAborted();
   for (let index = 0; index < mgItems.length; index++) {
     signal?.throwIfAborted();
@@ -76,7 +80,10 @@ async function exportMgBatch(context: ArtifactExportContext, signal?: AbortSigna
       detail: context.t('正在渲染第 {i}/{n} 个动态图层', { i: index + 1, n: mgItems.length }),
     } : current);
     signal?.throwIfAborted();
-    const rendered = await renderClipMovBlob(state, item, { signal, onFrames: frameProgress(context, index, mgItems.length, 95) });
+    const filename = allocate(`${sanitizeFileName(item.name, 'clip')}.mov`);
+    const rendered = await renderClipMovBlob(state, item, {
+      filename, signal, onFrames: frameProgress(context, index, mgItems.length, 95),
+    });
     signal?.throwIfAborted();
     await writeArtifactBlob(
       context,
@@ -159,8 +166,9 @@ async function renderXmlMgItems(
       signal?.throwIfAborted();
       await writeArtifactBlob(context, destination, rendered.filename, rendered.blob, false, signal);
       successfulRenderKeys.push(renderKey);
-    } catch {
+    } catch (error) {
       signal?.throwIfAborted();
+      if (exportFailureFrom(error)?.stage === 'destination') throw error;
       failedRenderNames.push(item.name);
     }
   }

@@ -219,6 +219,35 @@ function directoryDestination(
   };
 }
 
+async function verifyBatchFilenames(): Promise<void> {
+  const originalFetch = globalThis.fetch;
+  const done = deferred();
+  const filenames: string[] = [];
+  globalThis.fetch = async () => new Response(new Blob(['mov']));
+  try {
+    const destination = directoryDestination(async () => 'granted', async () => undefined, filenames);
+    const options = workflowOptions('mg');
+    const chinese = '动'.repeat(78);
+    const emoji = '🎞'.repeat(59);
+    options.mgItems = [
+      'ABC', 'ABC', 'abc', 'ABC (4)', 'ABC',
+      chinese, chinese.slice(1) + ' (2)', chinese, emoji, emoji,
+    ].map((name, index) => ({
+      ...mgItem, id: String(index), name,
+    }));
+    const id = startArtifactExport('mg', destination, done, options);
+    await done.promise;
+    assert.deepEqual(filenames, [
+      'ABC.mov', 'ABC (2).mov', 'abc (3).mov', 'ABC (4).mov', 'ABC (5).mov',
+      chinese + '.mov', chinese.slice(1) + ' (2).mov', chinese.slice(1) + ' (3).mov',
+      emoji + '.mov', emoji.slice(2) + ' (2).mov',
+    ]);
+    assert.equal(store.getSnapshot().jobs.find(job => job.id === id)?.progress.phase, 'completed');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+}
+
 async function verifyCancelledRenderedArtifact(
   tab: Extract<ExportTab, 'mg' | 'xml'>,
 ): Promise<void> {
@@ -485,6 +514,7 @@ async function verifyAgentExportTracking(): Promise<void> {
   }
 }
 
+await verifyBatchFilenames();
 await verifyCancelledRenderedArtifact('mg');
 await verifyCancelledRenderedArtifact('xml');
 await verifyCancelledSubtitleArtifact();
