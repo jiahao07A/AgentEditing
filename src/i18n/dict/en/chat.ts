@@ -330,6 +330,7 @@ export default {
   '在预览窗查看提案结果（不改正式时间线）': 'Preview the result in the player (does not change the real timeline)',
   '预览中': 'Previewing',
   '预览结果': 'Preview result',
+  '所选操作无法单独应用，请勾选所需的前置步骤。': 'These edits depend on earlier steps. Select those steps to continue.',
   '拒绝': 'Reject',
   '应用': 'Apply',
 

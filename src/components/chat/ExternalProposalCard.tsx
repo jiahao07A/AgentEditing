@@ -1,6 +1,5 @@
-import { useEffect } from 'react';
 import type { ExternalProposalController } from '../../agent/useExternalAgentBridge';
-import type { TimelineState } from '../../editor/types';
+import type { ProjectDoc, TimelineState } from '../../editor/types';
 import { useT } from '../../i18n/locale';
 import { theme } from '../../theme';
 import { ProposalCard } from './ProposalCard';
@@ -98,33 +97,34 @@ function PendingGuardDialog({ guard, confirmGuard }: {
   );
 }
 
-function ExternalProposal({ external, onPreviewState }: {
+interface ExternalProposalProps {
   external: ExternalProposalController;
+  currentDoc: ProjectDoc;
   onPreviewState: (state: TimelineState | null) => void;
-}) {
+}
+
+function ExternalProposal({ external, currentDoc, onPreviewState }: ExternalProposalProps) {
   const t = useT();
   const proposal = external.proposal;
   if (!proposal) return null;
   return (
     <ProposalCard
-      proposal={{ ...proposal, title: `${t('提案审核')} · ${proposal.title}` }}
+      key={proposal.id}
+      busy={external.busy}
+      proposal={proposal}
+      currentDoc={currentDoc}
+      title={`${t('提案审核')} · ${proposal.title}`}
       onApply={external.applyProposal}
       onReject={external.rejectProposal}
       stale={external.proposalStale}
       onForceApply={external.forceApplyProposal}
-      onPreview={(on,subset) => onPreviewState(on ? subset ?? proposal.resultState : null)}
+      onPreview={onPreviewState}
     />
   );
 }
 
-export function ExternalProposalCard({ external, onPreviewState }: {
-  external: ExternalProposalController;
-  onPreviewState: (state: TimelineState | null) => void;
-}) {
-  useEffect(() => {
-    if (!external.proposal) onPreviewState(null);
-  }, [external.proposal, onPreviewState]);
-
+export function ExternalProposalCard(props: ExternalProposalProps) {
+  const { external } = props;
   return (
     <>
       {external.error && <ExternalErrorAlert message={external.error} />}
@@ -134,7 +134,7 @@ export function ExternalProposalCard({ external, onPreviewState }: {
           confirmGuard={external.confirmGuard}
         />
       )}
-      <ExternalProposal external={external} onPreviewState={onPreviewState} />
+      <ExternalProposal {...props} />
     </>
   );
 }

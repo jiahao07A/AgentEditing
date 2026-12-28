@@ -5,9 +5,14 @@
 // Option{id,label,recommended,summary,totalImpact,operations[]} →
 // Operation{tool,args,action,target,impact,risk,rationale}); we additionally
 // carry the store actions per operation so approve can replay them atomically.
-import type { AnyAction } from '../editor/store';
-import type { ProjectDoc, TimelineState } from '../editor/types';
+import { projectReduce, type AnyAction, type AtomicAction } from '../editor/reduce';
+import { hasLockedAssetReferences } from '../editor/mediaAssetUsage';
+import { activeTimeline, captionsOnTrack, defaultTrackId, hasLockedClips, timelineTrackIds, trackKind, type ProjectDoc, type TimelineItem, type TimelineState } from '../editor/types';
+import { resolveCaptionProjection } from '../captions/resolve';
+import type { CaptionsData } from '../captions/types';
 import { migrateProjectDoc } from '../persist/projectStore';
+import { sameTranscriptTarget } from './proposal-transcript-target';
+import { automaticWriteTarget } from './proposal-write-target';
 
 export interface Operation {
   tool: string;
@@ -226,6 +231,231 @@ export function projectDocsDiffer(baseDoc: ProjectDoc, currentDoc: ProjectDoc): 
 
 export function isProposalStale(proposal: Proposal, currentDoc: ProjectDoc): boolean {
   return projectDocsDiffer(proposal.baseDoc, currentDoc);
+}
+
+/** Some reducers allocate a fresh array even when the requested ID is absent.
+ * Check each operation against the actual selected prefix of the proposal. */
+export function hasEditTarget(doc: ProjectDoc, edit: AtomicAction): boolean {
+  const timeline = activeTimeline(doc);
+  const hasTrack = (id: string) => timelineTrackIds(timeline).includes(id);
+  switch (edit.type) {
+    case 'addMarker':
+      return edit.marker.scope !== 'item' || timeline.items.some(item => item.id === edit.marker.itemId);
+    case 'clear':
+      return !hasLockedClips(timeline);
+    case 'pool.relinkAsset': {
+      const asset = doc.assets.find(entry => entry.id === edit.id);
+      return !!asset && (edit.importProgress === true || !hasLockedAssetReferences(doc, asset));
+    }
+    case 'tl.create':
+      return !doc.timelines.some(tab => tab.id === edit.timeline.id);
+    case 'add':
+      return hasTrack(edit.item.track) && trackKind(timeline, edit.item.track) === (edit.item.kind === 'audio' ? 'audio' : 'video');
+    case 'move': {
+      const item = timeline.items.find(item => item.id === edit.id);
+      return !!item && (edit.track === undefined ||
+        (hasTrack(edit.track) && trackKind(timeline, edit.track) === (item.kind === 'audio' ? 'audio' : 'video')));
+    }
+    case 'track.create':
+      return !hasTrack(edit.track.id);
+    case 'track.delete':
+      return edit.tracks.length > 0 && edit.tracks.every(hasTrack);
+    case 'track.update':
+    case 'track.tighten':
+    case 'toggleTrack':
+      return hasTrack(edit.track);
+    case 'reorderTrackItems':
+      return hasTrack(edit.track) && edit.orderedIds.every(id =>
+        timeline.items.some(item => item.id === id && item.track === edit.track));
+    case 'setCaptions':
+    case 'updateCaptions': {
+      const id = edit.track ?? defaultTrackId(timeline, 'caption');
+      if (id != null && (!hasTrack(id) || trackKind(timeline, id) !== 'caption' || timeline.tracks?.[id]?.locked)) return false;
+      return edit.type === 'setCaptions' || !!(id ? captionsOnTrack(timeline, id) : timeline.captions);
+    }
+  }
+  if (edit.type === 'pool.createFolder') {
+    return !edit.folder.parentId || doc.mediaFolders.some(folder => folder.id === edit.folder.parentId);
+  }
+  if (edit.type === 'pool.moveAssets') {
+    if (edit.folderId && !doc.mediaFolders.some(folder => folder.id === edit.folderId)) return false;
+    const ids = new Set(doc.assets.map(asset => asset.id));
+    return edit.ids.length > 0 && edit.ids.every(id => ids.has(id));
+  }
+  if (edit.type === 'addAsset' && edit.asset.folderId) {
+    return doc.mediaFolders.some(folder => folder.id === edit.asset.folderId);
+  }
+  if (!('id' in edit) || edit.id === null) return true;
+  if (edit.type.startsWith('tl.')) return doc.timelines.some(t => t.id === edit.id);
+  if (edit.type === 'pool.deleteFolder' || edit.type === 'pool.renameFolder') {
+    return doc.mediaFolders.some(folder => folder.id === edit.id);
+  }
+  if (edit.type.startsWith('pool.')) return doc.assets.some(asset => asset.id === edit.id);
+  switch (edit.type) {
+    case 'updateMarker':
+    case 'removeMarker':
+      return !!timeline.markers?.some(marker => marker.id === edit.id);
+    case 'setTransition':
+    case 'removeTransition':
+      return !!timeline.transitions?.some(transition => transition.id === edit.id);
+    case 'addTransition':
+      return timeline.items.some(item => item.id === edit.incomingItemId);
+    default:
+      return timeline.items.some(item => item.id === edit.id);
+  }
+}
+
+function clipTarget(item: TimelineItem) {
+  return [item.kind, item.track, item.startFrame, item.durationInFrames, item.srcInFrame ?? 0,
+    item.playbackRate ?? 1, item.src, item.sourceAssetId, item.sourceAssetDetached,
+    item.sourceRevision, item.sourceContentHash, item.templateId, item.timelineId];
+}
+
+// Caption tools build whole override maps even when changing one word or
+// style property. Replaying a later map against another base would restore
+// unchecked edits. An independent field such as pacing may still change.
+function captionTarget(edit: Extract<AtomicAction, { type: 'setCaptions' | 'updateCaptions' }>, doc: ProjectDoc) {
+  const timeline = activeTimeline(doc);
+  const track = edit.track ?? defaultTrackId(timeline, 'caption');
+  const captions = track ? captionsOnTrack(timeline, track) : timeline.captions;
+  if (edit.type === 'setCaptions' || !captions) return [track, captions ?? null];
+  const keys = Object.keys(edit.patch) as Array<keyof CaptionsData>;
+  const values = keys.map(key => captions[key]);
+  if (!keys.includes('wordOverrides')) return [track, values];
+  const { words, indices, wordRefs } = resolveCaptionProjection(captions, timeline.items, timeline.fps);
+  return [track, values, captions.sourceItemId, words, indices, wordRefs];
+}
+
+/** Compare just the affected rows. Independent changes (e.g. another clip's
+ * transcript) must not invalidate a draft. A removed row is checked in full. */
+function changes<T extends { id: string }>(
+  before: readonly T[], after: readonly T[], target: (value: T) => unknown,
+) {
+  if (before === after) return {};
+  const originals = new Map(before.map(row => [row.id, row]));
+  const changed = new Map<string, unknown>();
+  for (const row of after) {
+    const original = originals.get(row.id);
+    if (!original) changed.set(row.id, ['add', target(row)]);
+    else if (original !== row) changed.set(row.id, ['edit', target(original), target(row)]);
+    originals.delete(row.id);
+  }
+  for (const [id, row] of originals) changed.set(id, ['delete', row]);
+  return Object.fromEntries(changed);
+}
+
+/** IDs alone do not identify media after a relink. A successful reducer can
+ * also snap to another time, or ripple into clips outside the reviewed set. */
+export function sameReplayTargets(
+  edit: AtomicAction, before: ProjectDoc, expected: ProjectDoc, current: ProjectDoc, actual: ProjectDoc,
+  automatic = false,
+): boolean {
+  if (before === current) return true;
+  if (automatic && stableArgs(automaticWriteTarget(edit, before)) !== stableArgs(automaticWriteTarget(edit, current))) {
+    return false;
+  }
+  if (!sameTranscriptTarget(edit, before, current)) return false;
+  if (edit.type === 'setCaptions' || edit.type === 'updateCaptions') {
+    return stableArgs(captionTarget(edit, before)) === stableArgs(captionTarget(edit, current));
+  }
+  if (edit.type === 'addMarker' && edit.marker.scope === 'item') {
+    const anchor = (doc: ProjectDoc) => {
+      const timeline = activeTimeline(doc);
+      const item = timeline.items.find(candidate => candidate.id === edit.marker.itemId);
+      return item && !timeline.tracks?.[item.track]?.locked ? [timeline.fps, clipTarget(item)] : null;
+    };
+    const original = anchor(before);
+    return !!original && stableArgs(original) === stableArgs(anchor(current));
+  }
+  // setEffects writes a complete stack, so an omitted earlier operation
+  // must not be smuggled back in by a later add, update, or removal.
+  if (edit.type === 'setEffects') {
+    const stack = (doc: ProjectDoc) => activeTimeline(doc).items.find(item => item.id === edit.id)?.effects ?? [];
+    if (stableArgs(stack(before)) !== stableArgs(stack(current))) return false;
+  }
+  if (edit.type === 'tl.delete' || edit.type === 'tl.duplicate') {
+    const target = (doc: ProjectDoc) => doc.timelines.find(timeline => timeline.id === edit.id);
+    return stableArgs(target(before)) === stableArgs(target(current));
+  }
+  const pool = edit.type.startsWith('pool.');
+  if (pool) {
+    const affected = (doc: ProjectDoc, next: ProjectDoc) => [
+      changes(doc.assets, next.assets, asset => [asset.kind, asset.src, asset.sourceRevision, asset.sourceContentHash]),
+      changes(doc.mediaFolders, next.mediaFolders, folder => folder),
+    ];
+    if (stableArgs(affected(before, expected)) !== stableArgs(affected(current, actual))) return false;
+  }
+  if (edit.type === 'add' && edit.item.sourceAssetId) {
+    const master = (doc: ProjectDoc) => doc.assets.find(asset => asset.id === edit.item.sourceAssetId);
+    const original = master(before);
+    const live = master(current);
+    if (original && (!live || original.src !== live.src || original.sourceRevision !== live.sourceRevision
+      || original.sourceContentHash !== live.sourceContentHash)) return false;
+  }
+  const impact = (doc: ProjectDoc, next: ProjectDoc) => {
+    const timelines = pool ? doc.timelines : [activeTimeline(doc)];
+    const byId = new Map(next.timelines.map(timeline => [timeline.id, timeline]));
+    return Object.fromEntries(timelines.flatMap(timeline => {
+      const updated = byId.get(timeline.id);
+      if (!updated || updated === timeline || (updated.items === timeline.items &&
+          updated.transitions === timeline.transitions)) return [];
+      const clips = changes(timeline.items, updated.items, clipTarget);
+      const transitions = changes(timeline.transitions ?? [], updated.transitions ?? [], value => value);
+      if (!Object.keys(clips).length && !Object.keys(transitions).length) return [];
+      return [[timeline.id, [timeline.fps, clips, transitions]]];
+    }));
+  };
+  return stableArgs(impact(before, expected)) === stableArgs(impact(current, actual));
+}
+
+/** Keep the implicit target of each operation even when a prerequisite tab
+ * switch or creation was unchecked, or a stale proposal was force-applied. */
+export function replayProposalSelection(proposal: Proposal, selected: ReadonlySet<number>, current: ProjectDoc) {
+  return replayReviewedOperations(proposal.options[0]!.operations, proposal.baseDoc, current, selected);
+}
+
+/** Live application and manual approval must resolve exactly the same targets. */
+export function replayReviewedOperations(
+  operations: readonly Operation[], base: ProjectDoc, current: ProjectDoc, selected?: ReadonlySet<number>,
+) {
+  let intended = base;
+  let result = current;
+  const chosen = operations.filter((_, index) => !selected || selected.has(index));
+  if (!chosen.length) throw Error('请至少选择一项操作');
+  for (const [index, operation] of operations.entries()) {
+    const approved = !selected || selected.has(index);
+    for (const action of operation.actions) {
+      if (!approved) {
+        intended = projectReduce(intended, action);
+        continue;
+      }
+      for (const edit of action.type === 'batch' ? action.actions : [action]) {
+        if (!hasEditTarget(result, edit)) throw Error('前置步骤未应用或编辑目标已不存在。');
+        // Snapshots include previous operations. Replacing a different input
+        // would silently restore unchecked edits or erase newer manual work.
+        if ((edit.type === 'tl.setDoc' || edit.type === 'setFullState') && projectDocsDiffer(intended, result)) {
+          throw Error('快照依赖的前置步骤或工程内容已变化，请重新生成提案。');
+        }
+        const relative = !edit.type.startsWith('tl.') && !edit.type.startsWith('pool.')
+          && !edit.type.startsWith('design.') && edit.type !== 'addAsset';
+        if (relative && intended.activeTimelineId !== result.activeTimelineId) {
+          throw Error('前置步骤未应用或当前时间线已变化，请核对目标时间线。');
+        }
+        const next = projectReduce(result, edit);
+        const expected = intended === result ? next : projectReduce(intended, edit);
+        if (!sameReplayTargets(edit, intended, expected, result, next, !selected)) {
+          throw Error('前置步骤未应用或编辑目标、时间位置已变化，请重新生成提案。');
+        }
+        if (next === result && ((action.type === 'batch' && action.requireAll)
+            || (expected !== intended && edit.type !== 'tl.switch'))) {
+          throw Error('前置步骤未应用或目标已变化，无法完成所选修改。');
+        }
+        intended = expected;
+        result = next;
+      }
+    }
+  }
+  return { chosen, result };
 }
 
 /** Generated files are durable side effects: save assets now, propose only timeline edits. */

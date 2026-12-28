@@ -9,7 +9,7 @@ import {
 import type { AgentContext } from '../../agent/context';
 import { isBrollProposal } from '../../agent/proposal';
 import { revoke, taskFor } from '../../agent/broll/task';
-import type { TimelineState } from '../../editor/types';
+import type { ProjectDoc, TimelineState } from '../../editor/types';
 import { trackAlias } from '../../editor/types';
 import type { EditorDragPayload } from '../../editor/editorDrag';
 import { preloadAgentRuntime, type DisplayMessage } from '../../agent/agent-session';
@@ -59,6 +59,7 @@ type StateSetter<T> = Dispatch<SetStateAction<T>>;
 interface MutableValue<T> { current: T }
 
 export interface ChatPanelProps {
+  currentDoc: ProjectDoc;
   onSeek?: (frame:number)=>void;
   ctx: AgentContext;
   projectId: string;
@@ -383,14 +384,11 @@ function useRunPresentation(messages: DisplayMessage[], running: boolean) {
 }
 
 function usePanelEffects(props: ChatPanelProps, agent: AgentController, composer: ChatComposerController): void {
-  const { collapsed, onPreviewState } = props;
+  const { collapsed } = props;
   const { proposal, applyProposal } = agent;
   useEffect(() => {
     if (!collapsed) void preloadAgentRuntime().catch(() => undefined);
   }, [collapsed]);
-  useEffect(() => {
-    if (!proposal) onPreviewState(null);
-  }, [onPreviewState, proposal]);
   useEffect(() => {
     if (!proposal || !composer.autoApply || isBrollProposal(proposal)) return;
     const all = new Set(proposal.options[0].operations.map((_, index) => index));

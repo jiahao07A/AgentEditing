@@ -1,15 +1,17 @@
-import { useState } from 'react';
-import { isBrollProposal, type Proposal } from '../../agent/proposal';
-import { activeEditorState, type TimelineState } from '../../editor/types';
-import { replayActions } from '../../editor/store';
+import { useLayoutEffect, useMemo, useState } from 'react';
+import { isBrollProposal, replayProposalSelection, type Proposal } from '../../agent/proposal';
+import { activeEditorState, type ProjectDoc, type TimelineState } from '../../editor/types';
 import { useT } from '../../i18n/locale';
 import { Icon } from '../icons';
 
-export function ProposalCard({ proposal, onApply, onReject, onPreview, stale, onForceApply, onRePropose }: {
+export function ProposalCard({ proposal, currentDoc, title, onApply, onReject, onPreview, stale, onForceApply, onRePropose, busy }: {
   proposal: Proposal;
+  currentDoc: ProjectDoc;
+  title?: string;
+  busy?: boolean;
   onApply: (selected: Set<number>) => void;
   onReject: () => void;
-  onPreview: (on: boolean, subset?: TimelineState) => void;
+  onPreview: (state: TimelineState | null) => void;
   /** Proposal expiration (staleness): Real time footer change, still apply/re-propose/cancel three choices */
   stale?: boolean;
   onForceApply?: (selected: Set<number>) => void;
@@ -17,17 +19,26 @@ export function ProposalCard({ proposal, onApply, onReject, onPreview, stale, on
 }) {
   const t = useT();
   const ops = proposal.options[0].operations;
-  const [selected, setSelected] = useState<Set<number>>(() => new Set(ops.map((_, i) => i)));
+  const [selected, setSelected] = useState(() => new Set(ops.map((_, i) => i)));
   const [preview, setPreview] = useState(false);
-
   const broll = isBrollProposal(proposal);
-  const previewSelected = (next: Set<number>) => broll ? activeEditorState(replayActions(
-    proposal.baseDoc, ops.flatMap((op,i)=>next.has(i)?op.actions:[]),
-  )) : undefined;
-  const change = (next: Set<number>) => {
-    setSelected(next);
-    if (broll && preview) onPreview(true,previewSelected(next));
-  };
+  const allOn = selected.size === ops.length;
+  const noneOn = selected.size === 0;
+  const result = useMemo(() => {
+    if (noneOn || (stale && broll)) return null;
+    if (allOn && currentDoc === proposal.baseDoc) return proposal.resultState;
+    try {
+      return activeEditorState(replayProposalSelection(proposal, selected, currentDoc).result);
+    } catch {
+      return null;
+    }
+  }, [allOn, broll, currentDoc, noneOn, proposal, selected, stale]);
+  useLayoutEffect(() => {
+    if (!preview || !result) return;
+    onPreview(result);
+    return () => onPreview(null);
+  }, [onPreview, preview, result]);
+  const stopPreview = () => setPreview(false);
   const toggle = (i: number) => {
     const n = new Set(selected);
     const action=ops[i]?.actions[0];
@@ -38,20 +49,15 @@ export function ProposalCard({ proposal, onApply, onReject, onPreview, stale, on
       if (selected.has(i)) n.delete(index);
       else n.add(index);
     });
-    change(n);
+    setSelected(n);
   };
-  const selectAll = () => change(new Set(ops.map((_, i) => i)));
-  const selectNone = () => change(new Set());
-  const togglePreview = () => {
-    const on = !preview;
-    setPreview(on);
-    onPreview(on,on?previewSelected(selected):undefined);
-  };
-  const apply = () => { onPreview(false); onApply(selected); };
-  const reject = () => { onPreview(false); onReject(); };
+  const selectAll = () => setSelected(new Set(ops.map((_, i) => i)));
+  const selectNone = () => { stopPreview(); setSelected(new Set()); };
+  const togglePreview = () => setPreview(on => !on);
+  const apply = () => { stopPreview(); onApply(selected); };
+  const reject = () => { stopPreview(); onReject(); };
 
-  const allOn = selected.size === ops.length;
-  const noneOn = selected.size === 0;
+  const unavailable = busy || noneOn || !result;
 
   return (
     <div className="cc-proposal">
@@ -62,8 +68,8 @@ export function ProposalCard({ proposal, onApply, onReject, onPreview, stale, on
           </span>
           <div className="cc-proposal-titles">
             <div className="cc-proposal-title-row">
-              <h3 className="cc-proposal-title">{proposal.title || t('编辑提案')}</h3>
-              <span className="cc-proposal-badge">{t('待确认')}</span>
+              <h3 className="cc-proposal-title">{title || proposal.title || t('编辑提案')}</h3>
+              <span className="cc-proposal-badge" role="status">{t(busy ? '处理中…' : '待确认')}</span>
             </div>
             {proposal.summary ? (
               <p className="cc-proposal-summary">{proposal.summary}</p>
@@ -80,8 +86,8 @@ export function ProposalCard({ proposal, onApply, onReject, onPreview, stale, on
           {t('将执行')} <strong>{selected.size}</strong> {t('/ {total} 项', { total: ops.length })}
         </span>
         <div className="cc-proposal-ops-actions">
-          <button type="button" className="cc-proposal-link" onClick={selectAll} disabled={allOn}>{t('全选')}</button>
-          <button type="button" className="cc-proposal-link" onClick={selectNone} disabled={noneOn}>{t('清空')}</button>
+          <button type="button" className="cc-proposal-link" onClick={selectAll} disabled={busy || allOn}>{t('全选')}</button>
+          <button type="button" className="cc-proposal-link" onClick={selectNone} disabled={busy || noneOn}>{t('清空')}</button>
         </div>
       </div>
 
@@ -95,6 +101,7 @@ export function ProposalCard({ proposal, onApply, onReject, onPreview, stale, on
                   type="checkbox"
                   className="cc-proposal-check"
                   checked={on}
+                  disabled={busy}
                   onChange={() => toggle(i)}
                 />
                 <span className="cc-proposal-check-ui" aria-hidden />
@@ -116,30 +123,36 @@ export function ProposalCard({ proposal, onApply, onReject, onPreview, stale, on
         })}
       </ul>
 
+      {!noneOn && !result && !stale && (
+        <div className="cc-proposal-warning" role="alert">
+          {t('所选操作无法单独应用，请勾选所需的前置步骤。')}
+        </div>
+      )}
       {stale && (
         <div className="cc-proposal-warning" role="alert">
-          {t('工程已在提案生成后发生变化：直接应用可能落错位置。')}
+          {broll ? t('工程或配片授权已变化，请取消旧提案并重新发起配片。') : t('工程已在提案生成后发生变化：直接应用可能落错位置。')}
         </div>
       )}
       <footer className="cc-proposal-foot">
         <button
           type="button"
-          className={`cc-proposal-preview${preview ? ' on' : ''}`}
+          className={`cc-proposal-preview${preview && result ? ' on' : ''}`}
           onClick={togglePreview}
+          disabled={unavailable}
           title={t('在预览窗查看提案结果（不改正式时间线）')}
         >
           <span className="cc-proposal-preview-dot" />
-          {preview ? t('预览中') : t('预览结果')}
+          {preview && result ? t('预览中') : t('预览结果')}
         </button>
         <div className="cc-proposal-foot-right">
-          <button type="button" className="cc-proposal-reject" onClick={reject}>{stale ? t('取消') : t('拒绝')}</button>
+          <button type="button" className="cc-proposal-reject" disabled={busy} onClick={reject}>{stale ? t('取消') : t('拒绝')}</button>
           {stale ? (
             <>
               {onRePropose && (
-                <button type="button" className="cc-proposal-reject" onClick={() => { onPreview(false); onRePropose(); }}>{t('重新提案')}</button>
+                <button type="button" className="cc-proposal-reject" disabled={busy} onClick={() => { stopPreview(); onRePropose(); }}>{t('重新提案')}</button>
               )}
-              {!broll && <button type="button" className="cc-proposal-apply" disabled={noneOn}
-                onClick={() => { onPreview(false); onForceApply?.(selected); }}>
+              {!broll && <button type="button" className="cc-proposal-apply" disabled={unavailable}
+                onClick={() => { stopPreview(); onForceApply?.(selected); }}>
                 {t('仍然应用')}
               </button>}
             </>
@@ -147,7 +160,7 @@ export function ProposalCard({ proposal, onApply, onReject, onPreview, stale, on
             <button
               type="button"
               className="cc-proposal-apply"
-              disabled={noneOn}
+              disabled={unavailable}
               onClick={apply}
             >
               {t('应用')}{noneOn ? '' : ` ${selected.size}`}
