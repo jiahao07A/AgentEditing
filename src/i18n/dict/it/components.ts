@@ -1,5 +1,6 @@
 // IT dictionary (field fragmentation, key = Chinese original text).
 export default {
+  '动画内嵌的声音不会写入剪辑工程。请将需要保留的声音放到独立音轨。': 'Il progetto di montaggio esclude il suono incorporato nelle animazioni. Sposta i suoni da conservare su una traccia audio separata.',
   '背景颜色': 'Colore dello sfondo',
   '单轮时限（分钟）': 'Limite per turno (minuti)',
   '适用于 Codex 和 Claude Code。留空不限时，新任务生效。': 'Vale per le nuove attività di Codex e Claude Code. Lascia vuoto per non impostare limiti di tempo.',

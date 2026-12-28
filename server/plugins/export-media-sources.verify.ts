@@ -3,7 +3,7 @@
 // manifests in temp upload directories, and real ffmpeg-tagged media end to end.
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -16,6 +16,9 @@ import { timelineToFcpxml } from '../../src/export/fcpxml.ts';
 import { fcpxmlDtdViolations } from '../../src/export/fcpxml.verify-support.ts';
 import { resolveExportMediaSources } from '../export-media-sources.ts';
 import { ffmpegBin } from '../media-binaries.ts';
+import { transparentMovProxyArgs } from '../local-media-import.ts';
+import { linkedMedia } from '../resolve/linked-media.ts';
+import { sha256File } from '../../shared/node-content-hash.ts';
 import { normalizeMediaFile } from '../media-normalization-runner.ts';
 import { registerMediaReference } from '../media-references.ts';
 import { probeExportMedia } from '../media-timecode.ts';
@@ -213,6 +216,14 @@ try {
       inputPath: pal, publicSrc: '/media/uploads/p1.mov', outputPath: join(uploads, 'p1.normalized.mp4'),
       preserveInput: true, force: true, publishR2: false, uploadsDirectory: uploads,
     });
+    const alpha = join(card, 'transparent.mov');
+    await run(ffmpegBin(), ['-y', '-v', 'error', '-f', 'lavfi', '-i', 'color=c=red@0.5:s=64x36:d=0.2,format=argb', '-threads', '1', '-c:v', 'qtrle', alpha]);
+    const alphaProxy = join(uploads, 'alpha.alpha.webm');
+    await run(ffmpegBin(), ['-v', 'error', ...transparentMovProxyArgs(alpha, alphaProxy)]);
+    await registerMediaReference(uploads, 'alpha.mov', alpha);
+    const alphaSources = await resolveExportMediaSources(['/media/uploads/alpha.alpha.webm'], probeExportMedia, [uploads]);
+    assert.equal(alphaSources['/media/uploads/alpha.alpha.webm']?.originalPath, await realpath(alpha));
+    assert.equal(alphaSources['/media/uploads/alpha.alpha.webm']?.path, alphaProxy);
     const clip = (id: string, track: string, src: string, srcInFrame: number): TimelineItem => ({
       id, track, src, srcInFrame, kind: 'video', startFrame: 10, durationInFrames: 5, name: id,
     });
@@ -225,6 +236,33 @@ try {
         clip('plain', 'V3', '/media/uploads/u1.mp4', 4),
       ],
     };
+    const copiedFixtures = [
+      [alpha, '.alpha.webm', alphaProxy],
+      [pal, '.normalized.mp4', join(uploads, 'p1.normalized.mp4')],
+    ] as const;
+    for (const [original, suffix, derivative] of copiedFixtures) {
+      const id = crypto.randomUUID();
+      const copiedMaster = join(uploads, id + '.mov');
+      const src = '/media/uploads/' + id + suffix;
+      await copyFile(original, copiedMaster);
+      await copyFile(derivative, join(uploads, id + suffix));
+      const shot = { ...clip(id, 'V1', src, 0), sourceContentHash: await sha256File(copiedMaster) };
+      const check = () => linkedMedia({ ...state, items: [shot] }, [uploads], new AbortController().signal);
+      const linked = await check();
+      assert.deepEqual(linked.unresolved, [], `copied ${suffix} must hand off with its verified original`);
+      assert.equal(linked.mediaSources[src]?.originalPath, copiedMaster);
+      if (suffix === '.normalized.mp4') {
+        const rival = join(uploads, id + '.mp4');
+        await copyFile(plain, rival);
+        assert.equal((await check()).unresolved.length, 1, 'two possible original extensions are ambiguous');
+        await rename(rival, join(card, id + '.rival.mp4'));
+      }
+      const offline = join(card, id + '.mov');
+      await rename(copiedMaster, offline);
+      assert.equal((await check()).unresolved.length, 1, 'a derived copy alone cannot prove the original hash');
+      await copyFile(plain, copiedMaster);
+      assert.equal((await check()).unresolved.length, 1, 'the same name with different content cannot replace the original');
+    }
     const mediaSources = await resolveExportMediaSources(state.items.map((item) => item.src!), probeExportMedia, [uploads]);
     for (const nleFormat of ['fcp_xml', 'fcp_xml_resolve'] as const) {
       const xml = timelineToFcpxml(state, { mediaDir: uploads, mediaSources, nleFormat });

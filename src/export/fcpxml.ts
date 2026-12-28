@@ -16,7 +16,9 @@ import { motionGraphicRenderFilename, motionGraphicRenderKey } from './motionGra
 import { safeSourceFilename, stripInvalidXml10Characters } from '../media/sourceFilename';
 import { backgroundFillStrengthOf, isBackgroundFillActive } from '../editor/backgroundFill';
 import type { ExportMediaSourceMap, ExportMediaStart, ExportMediaStreams } from '../../shared/export-media-sources';
-import { planAssetMedia, type AssetMedia } from './fcpxmlMedia';
+import {
+  conflictingOriginalPath, planAssetMedia, resourceSource, toFileUrl, type AssetMedia,
+} from './fcpxmlMedia';
 import { mediaStartTime, mediaTime, rationalTime, retimedClipTimes, timecodeFormatAttr, type FcpxmlRate } from './fcpxmlTime';
 
 export { resolveAssetAbsPath, resolveAssetSrc } from './fcpxmlMedia';
@@ -86,6 +88,7 @@ interface AssetInfo {
   name: string;
   sourceFilename?: string;
   originalFilePath?: string;
+  explicitSource: boolean;
 }
 
 interface RenderedMotionGraphicInfo {
@@ -108,8 +111,9 @@ function streamUse(item: TimelineItem, muted: boolean): AssetInfo['use'] {
   return item.kind === 'video' && !exportSilent(item, muted) ? 'all' : 'video';
 }
 
-function collectAssets(state: TimelineState): Map<string, AssetInfo> {
+function collectAssets(state: TimelineState) {
   const byUse = new Map<string, AssetInfo>();
+  const itemKeys = new Map<string, string>();
   const ids = new Set<string>();
   for (const item of state.items) {
     if (!item.src) continue;
@@ -119,17 +123,18 @@ function collectAssets(state: TimelineState): Map<string, AssetInfo> {
     const usedTo = segs?.length
       ? Math.max(...segs.map((seg) => seg.srcEndFrame))
       : sourceWindowForTimelineRange(item, 0, item.durationInFrames).endFrame;
-    const libraryAsset = state.assets?.find((asset) => asset.src === item.src);
+    const use = streamUse(item, state.tracks?.[item.track]?.muted === true);
+    const { asset: libraryAsset, key: sourceKey, originalFilePath, explicitSource } = resourceSource(item, state.assets ?? []);
+    const key = use + ':' + sourceKey;
+    itemKeys.set(item.id, key);
     const full = Math.max(usedTo, libraryAsset?.durationInFrames ?? 0);
-    const use = streamUse(item, !!state.tracks?.[item.track]?.muted);
-    const key = use + ':' + item.src;
     const existing = byUse.get(key);
     if (existing) {
       existing.durationFrames = Math.max(existing.durationFrames, full);
     } else {
       const sourceFilename = safeSourceFilename(libraryAsset?.sourceFilename)
         ?? safeSourceFilename(item.sourceFilename);
-      const base = sanitizeId(libraryAsset?.id ?? item.id);
+      const base = sanitizeId(libraryAsset?.id ?? item.sourceAssetId ?? item.id);
       let id = base;
       for (let suffix = 1; ids.has(id); suffix++) id = `${base}-${suffix}`;
       ids.add(id);
@@ -138,11 +143,11 @@ function collectAssets(state: TimelineState): Map<string, AssetInfo> {
         durationFrames: full,
         name: sourceFilename ?? libraryAsset?.name ?? decodedBasename(item.src),
         sourceFilename,
-        originalFilePath: libraryAsset?.originalFilePath ?? item.originalFilePath,
+        originalFilePath, explicitSource,
       });
     }
   }
-  return byUse;
+  return { byUse, itemKeys };
 }
 
 function decodedBasename(src: string): string {
@@ -182,6 +187,12 @@ function planAssets(
   return new Map(Array.from(assets, ([key, info]) => {
     const { src } = info;
     const located = mediaSources && Object.hasOwn(mediaSources, src) ? mediaSources[src] : undefined;
+    const conflict = conflictingOriginalPath(info, located);
+    if (conflict) {
+      // This lookup describes another master. Its streams, clock and proxy
+      // pairing cannot be applied to the clip's explicit original.
+      return [key, { ...info, media: { originalHref: toFileUrl(conflict) } }];
+    }
     return [key, { ...info, streams: located?.streams, media: planAssetMedia(src, info.originalFilePath, mediaDir, located) }];
   }));
 }
@@ -311,7 +322,7 @@ function itemToSpineElement(
   const duration = rationalTime(item.durationInFrames, rate);
   const name = escapeXml(item.name);
   if (item.src) {
-    const asset = assets.get(streamUse(item, muted) + ':' + item.src);
+    const asset = assets.get(item.id);
     const silent = exportSilent(item, muted);
     const streamAttr = item.kind === 'audio'
       ? ` srcEnable="audio"${silent ? ' enabled="0"' : ''}`
@@ -366,7 +377,7 @@ function itemToSpineElement(
  * Serialize the current timeline into an FCPXML 1.10 document (Final Cut Pro / DaVinci Resolve /
  * Can be read by any Premiere converted by Resolve).
  *
- * Structure: <fcpxml> → <resources>(one <format> + one <asset> for each deduplicated src)
+ * Structure: <fcpxml> → <resources>(one <format> + one <asset> for each deduplicated source and stream use)
  * → <library><event><project><sequence><spine>. Use a spine that covers the entire length
  * Background <gap> When the main line (lane 0), each item is used as its lane child node, and offset is used
  * Timeline absolute frame conversion - because the background gap itself starts from 0 and covers the entire length, the lane child node
@@ -413,7 +424,9 @@ export function timelineToFcpxml(
   const title = escapeXml((opts.title ?? '').trim() || 'AgentEditing Timeline');
   const nle: NleFormat = opts.nleFormat === 'fcp_xml_resolve' ? 'fcp_xml_resolve' : 'fcp_xml';
   const laneOf = buildLaneOf(state);
-  const assets = planAssets(collectAssets(state), opts.mediaDir, opts.mediaSources);
+  const { byUse, itemKeys } = collectAssets(state);
+  const assets = planAssets(byUse, opts.mediaDir, opts.mediaSources);
+  const assetsByItem = new Map(Array.from(itemKeys, ([itemId, key]) => [itemId, assets.get(key)!]));
   const renderedMotionGraphics = collectRenderedMotionGraphics(state, opts.motionGraphicRenderKeys ?? []);
 
   const formatId = 'fmt1';
@@ -445,7 +458,7 @@ export function timelineToFcpxml(
     : '';
   const itemXml = sortedItems
     .map((item) => itemToSpineElement(
-      item, { state, rate }, laneOf(item.track), assets, renderedMotionGraphics.byItem, isBackgroundFillActive(state, item),
+      item, { state, rate }, laneOf(item.track), assetsByItem, renderedMotionGraphics.byItem, isBackgroundFillActive(state, item),
       state.tracks?.[item.track]?.muted === true,
     ));
   const spineChildren = [backgroundFillWarning, ...itemXml].filter(Boolean).join('\n        ');

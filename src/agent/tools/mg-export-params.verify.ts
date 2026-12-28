@@ -1,10 +1,10 @@
-import { nleExportState, nleMotionGraphics } from '../../export/nleExportPlan';
+import { nleExportState, nleMotionGraphics, standaloneMotionGraphicState } from '../../export/nleExportPlan';
 import assert from 'node:assert/strict';
 import type { CaptionsData } from '../../captions/types';
 import { captionOverlayVisible, captionTrackEntries, type MediaAsset, type Timeline, type TimelineItem, type TimelineState } from '../../editor/types';
 import { bakeClipToVideo, renderClipMovBlob } from '../../media/clipExport';
 import type { Tpl } from '../../types';
-import { timelineToFcpxml } from '../../export/fcpxml';
+import { fcpxmlExportWarnings, timelineToFcpxml } from '../../export/fcpxml';
 import {
   motionGraphicDesignKey,
   motionGraphicRenderFilename,
@@ -164,6 +164,36 @@ const windows = buildMotionGraphicExportPlan(withHidden, resolveMotionGraphicExp
   withHidden, { itemIds: [a.id, b.id] }, [], [],
 ), { filenameMode: 'xml' });
 assert.equal(windows.length, 2);
+const splitTargets = resolveMotionGraphicExportTargets(withHidden, { itemIds: [a.id, b.id] }, [asset], []);
+assert.deepEqual(buildMotionGraphicExportPlan(withHidden, splitTargets, {}).map(entry => entry.filename),
+  [asset.name + '.mov', asset.name + ' (2).mov']);
+const collisions = ['ABC/', 'abc?', 'ABC_ (3)', 'ABC_'].map(assetName => ({ ...preferred[0], assetName }));
+assert.deepEqual(buildMotionGraphicExportPlan(state, collisions, {}).map(entry => entry.filename),
+  ['ABC_.mov', 'abc_ (2).mov', 'ABC_ (3).mov', 'ABC_ (4).mov']);
+assert.equal(buildMotionGraphicExportPlan(state, collisions, { filenameMode: 'xml' }).length, 1);
+const fullLength = '🚀'.repeat(59);
+const longNames = [fullLength + 'A', fullLength + 'B', fullLength].map(assetName => ({ ...preferred[0], assetName }));
+assert.deepEqual(buildMotionGraphicExportPlan(state, longNames, {}).map(entry => entry.filename),
+  [fullLength + '.mov', fullLength.slice(2) + ' (2).mov', fullLength.slice(2) + ' (3).mov']);
+const mixedSymbols = '动'.repeat(77) + '👩‍🚀';
+assert.equal(buildMotionGraphicExportPlan(state, [{ ...preferred[0], assetName: mixedSymbols }], {})[0].filename,
+  '动'.repeat(77) + '.mov', 'truncate a joined emoji as a unit');
+
+const hiddenTitle = { ...a, track: 'V2', id: 'title', templateId: 'title' };
+const visibleAlt = { ...b, id: 'title-alt', templateId: 'title-alt' };
+const similar = { ...withHidden, items: [visibleAlt, hiddenTitle] };
+for (const field of ['itemId', 'assetId']) {
+  assert.deepEqual(resolveMotionGraphicExportTargets(similar, { [field]: 'title' }, [], []), []);
+  assert.equal(resolveMotionGraphicExportTargets(similar, { [field]: 'title', includeHiddenTracks: true }, [], [])[0].item.id, 'title');
+  assert.equal(resolveMotionGraphicExportTargets(similar, { [field]: 'title-a' }, [], [])[0].item.id, visibleAlt.id);
+  assert.throws(() => resolveMotionGraphicExportTargets(similar, { [field]: 'tit' }, [], []), /ambiguous/);
+}
+const altAsset = { ...asset, id: visibleAlt.templateId };
+const titleTemplate = { ...template, id: 'title' };
+assert.deepEqual(resolveMotionGraphicExportTargets(similar, { assetId: 'title' }, [altAsset], [titleTemplate]), []);
+assert.equal(resolveMotionGraphicExportTargets(state, { assetId: 'title' }, [altAsset], [titleTemplate])[0].assetName, titleTemplate.name);
+assert.throws(() => resolveMotionGraphicExportTargets(state, { assetId: 'tit' }, [altAsset], [titleTemplate]), /ambiguous/);
+assert.equal(resolveMotionGraphicExportTargets(withHidden, { assetId: 'asset_t' }, [asset], [])[0].item.id, a.id);
 const windowXml = timelineToFcpxml(withHidden, { motionGraphicRenderKeys: windows.map(entry => entry.renderKey) });
 for (const entry of windows) assert.ok(windowXml.includes(entry.filename));
 const onlyHidden = { ...state, tracks: { V1: { hidden: true } } };
@@ -175,11 +205,11 @@ assert.equal(withHidden.tracks.V2.hidden, true);
 
 const captions: CaptionsData = { enabled: true, template: 'plain', pacing: 'word', sourceItemId: 'missing-audio' };
 const animated: TimelineItem = {
-  ...b, track: 'V2', fadeInFrames: 6, props: { title: 'Visible title', image: '/uploads/overlay.png' },
+  ...b, track: 'V2', name: 'CC title', fadeInFrames: 6, props: { title: 'Visible title', image: '/uploads/overlay.png' },
 };
 const withOverlays: TimelineState = {
   ...state,
-  items: [a, animated],
+  items: [{ ...a, props: {} }, animated],
   trackOrder: ['V2', 'V1', 'C1'],
   tracks: { V2: { kind: 'video', hidden: true }, V1: { kind: 'video' }, C1: { kind: 'caption', captions } },
   captions,
@@ -222,7 +252,11 @@ for (const plan of [nleExportState(visibleOverlays), nleExportState(withOverlays
   assert.equal(plan.tracks?.C1?.captions, null, 'interchange preflight excludes per-track caption references');
 }
 assert.deepEqual(nleMotionGraphics(withOverlays).map(item => item.id), [a.id]);
-assert.deepEqual(nleMotionGraphics(withOverlays, true).map(item => item.id), [a.id, animated.id]);
+assert.deepEqual(nleMotionGraphics(withOverlays, true).map(item => item.id), [a.id],
+  'includeHiddenTracks does not change the separate CC setting');
+assert.deepEqual(nleMotionGraphics({ ...withOverlays, captionsHidden: false }, true).map(item => item.id),
+  [a.id, animated.id], 'turning CC on restores title animations');
+assert.doesNotMatch(timelineToFcpxml(withOverlays, { includeHiddenTracks: true }), /CC title/);
 assert.equal(withOverlays.tracks?.V2?.hidden, true);
 assert.equal(withOverlays.tracks?.C1?.captions, captions);
 
@@ -241,6 +275,79 @@ assert.doesNotMatch(xmlWithRender, /motion graphic placeholder/);
 const xmlWithoutRender = timelineToFcpxml(state);
 assert.match(xmlWithoutRender, /motion graphic placeholder/);
 assert.doesNotMatch(xmlWithoutRender, new RegExp(`name="mg-${key}\\.mov"`));
+
+const soundTitle = { ...instance, name: 'Sound title', code: 'const Demo=()=> <Audio src="/voice.wav"/>;' };
+const soundState = { ...state, items: [soundTitle] };
+const mutedTitle = { ...soundTitle, id: 'muted-title', track: 'V2' };
+const soundPair = {
+  ...soundState, items: [soundTitle, mutedTitle], trackOrder: ['V2', 'V1'],
+  tracks: { ...state.tracks, V2: { kind: 'video' as const, muted: true } },
+};
+const audibleKey = motionGraphicRenderKey(soundTitle, soundPair);
+const mutedKey = motionGraphicRenderKey(mutedTitle, soundPair);
+assert.notEqual(audibleKey, mutedKey, 'a muted template must not reuse an audible MOV');
+assert.equal(motionGraphicDesignKey(soundTitle, soundPair), motionGraphicDesignKey(mutedTitle, soundPair));
+assert.equal(motionGraphicRenderKey(instance, soundPair),
+  motionGraphicRenderKey({ ...instance, track: 'V2' }, soundPair), 'silent animation stays reusable');
+for (const code of ['const G=()=> <div>Video</div>', 'const G=()=> <div>Audio</div>',
+  'const G=()=> <div>{/* <Audio /> */}{"<Video />"}</div>']) {
+  assert.equal(motionGraphicRenderKey({ ...soundTitle, code }, soundPair),
+    motionGraphicRenderKey({ ...mutedTitle, code }, soundPair), 'visible text is not a media component');
+  assert.deepEqual(fcpxmlExportWarnings({ ...soundState, items: [{ ...soundTitle, code }] }, {}, { handoff: true }), []);
+}
+for (const code of ['const G=()=> <Video />', 'const G=()=> <audio />',
+  'const G=()=> React.createElement("video")', 'const G=()=> { const Sound = Audio; return <Sound />; }',
+  'const Demo=({item})=> React.createElement(/* 音效 */ Audio, {src:item.props.sound})',
+  'const Demo=({item})=> { const [Sound] = [// 音效\n Audio]; return <Sound src={item.props.src} /> }',
+  'const G=()=> React.createElement(/* 原生标签 */ "audio", {})']) {
+  assert.notEqual(motionGraphicRenderKey({ ...soundTitle, code }, soundPair),
+    motionGraphicRenderKey({ ...mutedTitle, code }, soundPair));
+  assert.ok(fcpxmlExportWarnings({ ...soundState, items: [{ ...soundTitle, code }] }, {}, { handoff: true })
+    .some(warning => warning.includes('独立音轨')));
+}
+assert.throws(() => timelineToFcpxml({ ...soundPair, items: [mutedTitle] },
+  { motionGraphicRenderKeys: [audibleKey] }), /已变化/);
+for (const order of [soundPair.items, [...soundPair.items].reverse()]) {
+  const targets = resolveMotionGraphicExportTargets(soundPair, { itemIds: order.map(item => item.id) }, [], []);
+  const plan = buildMotionGraphicExportPlan(soundPair, targets, { filenameMode: 'xml' });
+  assert.deepEqual(plan.map(entry => entry.renderKey).sort(), [audibleKey, mutedKey].sort());
+  const xml = timelineToFcpxml(soundPair, { motionGraphicRenderKeys: plan.map(entry => entry.renderKey) });
+  for (const entry of plan) assert.ok(xml.includes('file:./' + entry.filename));
+}
+for (const [first, second, muteBoth] of [['V1', 'V2', false], ['V2', 'V1', false], ['V1', 'V2', true]] as const) {
+  const timeline = { ...soundPair, trackOrder: [first, second],
+    tracks: { ...soundPair.tracks, V1: { kind: 'video' as const, muted: muteBoth } } };
+  const targets = resolveMotionGraphicExportTargets(timeline, {
+    assetIds: [asset.id, template.id], preferTimelineInstance: false, itemId: mutedTitle.id,
+  }, [{ ...asset, code: soundTitle.code }], [{ ...template, code: soundTitle.code }]);
+  const plan = buildMotionGraphicExportPlan(timeline, targets, {});
+  const rendered: boolean[] = [];
+  const result = await runMotionGraphicExportPlan(timeline, plan, async (scene, clip) => {
+    const single = standaloneMotionGraphicState(scene, clip);
+    rendered.push(!!single.tracks?.[clip.track]?.muted);
+    assert.equal(plan.find(entry => entry.item.id === clip.id)?.renderKey, motionGraphicRenderKey(clip, single));
+  });
+  assert.deepEqual(result.failed, []);
+  assert.deepEqual(rendered, [true, false, false], 'standalone assets and templates ignore unrelated track flags');
+}
+assert.ok(fcpxmlExportWarnings(soundState, {}, { handoff: true })
+  .some(warning => warning.includes(soundTitle.name) && warning.includes('独立音轨')));
+assert.ok(fcpxmlExportWarnings(soundState, {}, { motionGraphicRenderKeys: [motionGraphicRenderKey(soundTitle, state)] })
+  .some(warning => warning.includes(soundTitle.name) && warning.includes('独立音轨')));
+for (const captionsHidden of [false, true]) {
+  const current = { ...soundState, captionsHidden };
+  const warnings = fcpxmlExportWarnings(current, {}, { handoff: true });
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /Sound title.*独立音轨/);
+  assert.equal(nleMotionGraphics(current).length, captionsHidden ? 0 : 1);
+  for (const flag of ['hidden', 'muted']) {
+    const suppressed = { ...current, tracks: { V1: { kind: 'video' as const, [flag]: true } } };
+    assert.deepEqual(fcpxmlExportWarnings(suppressed, {}, { handoff: true }), []);
+  }
+}
+const ccOff = { ...soundState, captionsHidden: true };
+assert.match(fcpxmlExportWarnings(ccOff, {})[0], /独立音轨/);
+assert.doesNotMatch(timelineToFcpxml(ccOff), /Sound title/);
 
 const twoTargets = [
   ...preferred,

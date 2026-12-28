@@ -204,7 +204,9 @@ async function writeXml(
   const filename = `${base}-${suffix}.fcpxml`;
   const blob = new Blob([xml], { type: 'application/xml;charset=utf-8' });
   await writeArtifactBlob(context, destination, filename, blob, true, signal);
-  return { filename, warnings: fcpxmlExportWarnings(visible, mediaSources) };
+  return { filename, warnings: fcpxmlExportWarnings(state, mediaSources, {
+    includeHiddenTracks: context.options.includeHiddenTracks, motionGraphicRenderKeys: keys,
+  }) };
 }
 
 async function exportXml(context: ArtifactExportContext, signal?: AbortSignal): Promise<void> {
@@ -215,6 +217,7 @@ async function exportXml(context: ArtifactExportContext, signal?: AbortSignal): 
     const { projectName, includeHiddenTracks, resolve } = context.options;
     const state = exportTimeline(context.options);
     const request = handoffRequest(state, projectName, destination.grantId, !!includeHiddenTracks, resolve);
+    request.projectId = context.options.projectId;
     // Desktop can return a saved package even if the ensuing Resolve assembly is cancelled.
     context.beginTargetCommit();
     let result;

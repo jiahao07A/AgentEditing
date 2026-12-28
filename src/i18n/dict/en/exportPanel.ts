@@ -1,5 +1,6 @@
 // EN dictionary (field fragmentation, key = Chinese original text). Data files are exempt from the upper limit of row count.
 export default {
+  '动画内嵌的声音不会写入剪辑工程。请将需要保留的声音放到独立音轨。': 'Embedded animation audio is omitted from the editing project. Put any sound you want to keep on a separate audio track.',
   // Resolve handoff
   '此帧率不支持自动装配，仅保存交接包。': 'This frame rate only supports saving a package. Automatic assembly is unavailable.',
   '核对素材': 'Checking media',

@@ -5,7 +5,8 @@ import { clipPeakVolume } from '../editor/keyframes';
 import { timelineItemAssetId } from '../editor/mediaAssetUsage';
 import { audibleTranscriptSegments } from '../editor/audioTranscriptGuard';
 import type { UseExportWorkflowOptions } from './exportWorkflowTypes';
-import { timelineTrackIds, type TimelineItem, type TimelineState } from '../editor/types';
+import { captionOverlayVisible, timelineTrackIds, type TimelineItem, type TimelineState } from '../editor/types';
+import { canPreviewTextEdit } from '../components/preview/previewTextEdit';
 
 /** Reuse playback's kept ranges so cuts and word deletions survive interchange. */
 export function transcriptSegments(
@@ -54,9 +55,10 @@ export function nleExportState<T extends TimelineState>(state: T, includeHiddenT
       tracks[id] = { ...track, ...(track.hidden ? { hidden: false } : {}), captions: null };
     }
   }
-  if (!hidden.size) return { ...state, tracks, captions: null };
-
-  const items = state.items.filter(item => !hidden.has(item.track));
+  // The separate CC switch hides editable titles even when hidden tracks are included.
+  const captionsOff = !captionOverlayVisible(state);
+  const items = state.items.filter(item => !hidden.has(item.track) && !(captionsOff && canPreviewTextEdit(item)));
+  if (items.length === state.items.length && !hidden.size) return { ...state, tracks, captions: null };
   const visibleIds = new Set(items.map(item => item.id));
   return {
     ...state, tracks, items, captions: null,

@@ -3,6 +3,7 @@
 // Chinese original in t(). Coverage grows incrementally; topbar/components/
 // captions/transcript/audio/editor/review are translated first.
 export const RU: Record<string, string> = {
+  '动画内嵌的声音不会写入剪辑工程。请将需要保留的声音放到独立音轨。': 'Встроенный звук анимации не попадёт в монтажный проект. Перенесите нужный звук на отдельную аудиодорожку.',
   '背景颜色': 'Цвет фона',
   '透明度': 'Непрозрачность',
   "字体样式": "Стиль шрифта",

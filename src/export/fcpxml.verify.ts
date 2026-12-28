@@ -17,6 +17,10 @@ import { exportMediaSources, fcpxmlMediaLocations } from './exportMediaSources';
 import { motionGraphicRenderKey } from './motionGraphicRefs';
 import { buildOGrafDesign } from './ograf/design';
 import { keptSegments } from '../transcript/edit';
+import { makeDraft } from '../editor/store';
+import { docFromTimeline } from '../persist/projectStore';
+import { runProjectMigrations } from '../persist/migrations';
+import { execMediaPoolTool } from '../agent/tools/media-pool-tools';
 import type { TimelineItem, TimelineState } from '../editor/types';
 import { EXPORT_MEDIA_SOURCES_ROUTE, type ExportMediaStart } from '../../shared/export-media-sources';
 import { resolveExportMediaSources } from '../../server/export-media-sources';
@@ -111,6 +115,20 @@ function sourceFrameAt(xml: string, name: string, frame: number, fps: number): Q
   assert.deepEqual(fcpxmlDtdViolations(xml), [], 'MG placeholders validate against the FCPXML 1.10 DTD');
 
   const rendered = state.items[0]!;
+  const visuals: TimelineState = { ...state, items: [
+    rendered, state.items[1]!, { ...rendered, id: 'card', name: '纯色背景', kind: 'solid' },
+    { ...rendered, id: 'disabled', name: '隐藏标题', track: 'V2' },
+  ], tracks: { V2: { hidden: true }, C1: { kind: 'caption', captions: {
+    enabled: true, pacing: 'word', template: 'plain', sourceItemId: 'vo-1',
+  } } } };
+  const keys = [motionGraphicRenderKey(rendered, state)];
+  const partialWarnings = fcpxmlExportWarnings(visuals, {}, { motionGraphicRenderKeys: keys });
+  assert.ok(partialWarnings.some(w => w.includes('Outro Card') && w.includes('占位')));
+  assert.ok(partialWarnings.some(w => w.includes('纯色背景') && w.includes('占位')));
+  assert.ok(partialWarnings.some(w => w.includes('字幕')));
+  assert.ok(partialWarnings.every(w => !w.includes('隐藏标题') && !w.includes('Intro')));
+  assert.ok(fcpxmlExportWarnings(visuals, {}, { includeHiddenTracks: true }).some(w => w.includes('隐藏标题')));
+  assert.deepEqual(fcpxmlExportWarnings({ ...state, items: [rendered] }, {}, { handoff: true }), []);
   const renderedXml = timelineToFcpxml({ ...state, items: [rendered, state.items[2]!] }, {
     motionGraphicRenderKeys: [motionGraphicRenderKey(rendered, state)],
   });
@@ -323,6 +341,68 @@ function sourceFrameAt(xml: string, name: string, frame: number, fps: number): Q
   }, { mediaDir: '\\\\server\\AgentEditing\\media' });
   assert.ok(uncXml.includes('kind="original-media" src="file://server/%E5%85%B1%E4%BA%AB%20%E7%A9%BA%E9%97%B4/%E6%97%85%E8%A1%8C.%E6%9C%80%E7%BB%88%E7%89%88.001.MOV"'), 'UNC 原片路径合法编码');
   assert.ok(uncXml.includes('kind="proxy-media" src="file://server/AgentEditing/media/8e45fd6f-8da8-4d6a-8a4f-339d6a8fd747.mp4"'), 'UNC 代理路径合法编码');
+}
+
+// Clips sharing a working URL can still refer to different original masters.
+{
+  const src = '/media/uploads/shared-proxy.mov';
+  const first = { id: 'a', name: 'Camera A', src, kind: 'video' as const, durationInFrames: 90,
+    originalFilePath: '/camera/original-a.mov' };
+  const second = { ...first, id: 'b', name: 'Camera B', originalFilePath: '/camera/original-b.mov' };
+  const clip: TimelineItem = { id: 'first', name: 'First cut', src, kind: 'video', track: 'V1',
+    durationInFrames: 30, startFrame: 0, sourceAssetId: first.id, originalFilePath: first.originalFilePath };
+  const clip2 = { ...clip, id: 'second', name: 'Second cut', startFrame: 30,
+    sourceAssetId: second.id, originalFilePath: undefined };
+  const state: TimelineState = {
+    fps: 30, width: 1920, height: 1080, selectedId: null, assets: [second, first],
+    items: [clip, clip2], tracks: { V1: { kind: 'video' } }, trackOrder: ['V1'],
+  };
+  const opts = { mediaDir: '/working' };
+  const xml = timelineToFcpxml(state, opts);
+  assert.deepEqual(clipsOf(xml).map(el => attr(el, 'ref')), ['id-a', 'id-b']);
+  assert.deepEqual(fcpxmlDtdViolations(xml), []);
+  const mediaSources = {
+    [src]: { path: '/working/shared-proxy.mov', originalPath: first.originalFilePath,
+      originalStart: { value: 108_000, timescale: 30, timecode: '01:00:00:00', dropFrame: false } },
+  };
+  const withLookup = timelineToFcpxml(state, { ...opts, mediaSources });
+  const originals = [...withLookup.matchAll(/kind="original-media" src="([^"]+)"/g)].map(match => match[1]);
+  assert.deepEqual(originals, ['file:///camera/original-a.mov', 'file:///camera/original-b.mov'],
+    'one server reference must not overwrite both explicit source identities');
+  assert.deepEqual(clipsOf(withLookup).map(el => attr(el, 'start')), ['108000/30s', '0/30s'],
+    'the unmatched original must not inherit the other source clock');
+  const warnings = fcpxmlExportWarnings(state, mediaSources);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0]!, /^Second cut：.*起始时码.*核对/);
+  assert.deepEqual(fcpxmlExportWarnings({ ...state, items: [clip] }, mediaSources), []);
+  const audioOnly = { ...clip2, kind: 'audio' as const, track: 'A1', volume: 0.5 };
+  const audioWarnings = fcpxmlExportWarnings({ ...state, items: [audioOnly] }, {
+    [src]: { ...mediaSources[src]!, streams: { video: { width: 1920, height: 1080 } } },
+  });
+  assert.ok(audioWarnings.some(warning => warning.includes('音量调整')));
+  assert.ok(!audioWarnings.some(warning => warning.includes('找不到片段对应的媒体流')));
+  const afterDelete = timelineToFcpxml({ ...state, assets: [second], items: [clip] }, opts);
+  assert.equal(mediaRepSrc(afterDelete, 'original-media'), 'file:///camera/original-a.mov');
+  const legacy = makeDraft(docFromTimeline({
+    ...state, items: [{ ...clip, originalFilePath: undefined }],
+    assets: [{ ...first, sourceContentHash: 'a'.repeat(64) }, { ...second, sourceContentHash: 'b'.repeat(64) }],
+  }));
+  const lookup = { ...opts, mediaSources: { [src]: { ...mediaSources[src], originalPath: second.originalFilePath } } };
+  const before = timelineToFcpxml(legacy.getState(), lookup);
+  assert.equal(mediaRepSrc(before, 'original-media'), 'file:///camera/original-a.mov');
+  const removed = await execMediaPoolTool('manage_media_pool',
+    { action: 'delete_assets', assetIds: first.id, confirm: true },
+    { ...legacy, templates: [], audio: [], getCreativeMode: () => null }) as { ok: boolean };
+  assert.equal(removed.ok, true);
+  const reopened = runProjectMigrations(JSON.parse(JSON.stringify(legacy.getDoc())))?.doc;
+  assert.ok(reopened);
+  const after = timelineToFcpxml(makeDraft(reopened).getState(), lookup);
+  assert.equal(mediaRepSrc(after, 'original-media'), 'file:///camera/original-a.mov',
+    'pool-only deletion must not redirect an older ID-only clip to a sibling master');
+  assert.deepEqual(fcpxmlDtdViolations(after), []);
+  const replaced = { ...clip, sourceAssetId: undefined, sourceAssetDetached: true as const, originalFilePath: undefined };
+  const afterRelink = timelineToFcpxml({ ...state, assets: [second], items: [replaced] }, opts);
+  assert.equal(mediaRepSrc(afterRelink, 'original-media'), 'file:///working/shared-proxy.mov');
 }
 
 // ── Issue #27: src is an RFC 3986 file URL (what Final Cut Pro writes) that decodes to the exact disk path ──
@@ -665,6 +745,17 @@ function sourceFrameAt(xml: string, name: string, frame: number, fps: number): Q
     '/media/uploads/silent.mov': { path: '/silent.mov', streams: { video } },
   };
   assert.deepEqual(fcpxmlExportWarnings(state, mediaSources), []);
+  const watermark = { enabled: true, text: 'Demo', opacity: 0.5, position: 'br' as const };
+  for (const handoff of [false, true]) {
+    assert.ok(fcpxmlExportWarnings({ ...state, watermark }, mediaSources, { handoff }).some(w => w.includes('水印')));
+    assert.deepEqual(fcpxmlExportWarnings({ ...state, watermark: { ...watermark, enabled: false } }, mediaSources, { handoff }), []);
+    assert.deepEqual(fcpxmlExportWarnings({ ...state, watermark: { ...watermark, text: '' } }, mediaSources, { handoff }), []);
+  }
+  for (const attribute of [{ transform: { scale: 0.5 } }, { filters: { brightness: 0.7 } },
+    { zoom: { magnification: 2 } }, { effects: [{ id: 'vfx', assetId: 'glow' }] }]) {
+    assert.ok(fcpxmlExportWarnings({ ...state, items: [{ ...base, ...attribute }] }, mediaSources)
+      .some(w => w.includes('Camera') && w.includes('画面')));
+  }
   const curve = (volume: number, values: number[]) => ({ ...state, items: [{
     ...base, track: 'V2', volume, keyframes: { volume: values.map((value, frame) => ({ value, frame })) },
   }] });
@@ -673,6 +764,45 @@ function sourceFrameAt(xml: string, name: string, frame: number, fps: number): Q
   assert.match(muted, /srcEnable="video"/);
   assert.match(timelineToFcpxml(curve(0, [1, 0, 1]), { mediaSources }), /srcEnable="all"/);
   assert.ok(fcpxmlExportWarnings(curve(1, [1, 0, 1]), mediaSources).some(w => w.includes('音量')));
+  const voice: TimelineItem = { ...base, id: 'voice', kind: 'audio', track: 'A1', name: '口播',
+    src: '/media/uploads/voice.wav', denoisedSrc: '/media/uploads/wet.wav', denoiseStrength: 100 };
+  const bed: TimelineItem = { ...voice, id: 'bed', track: 'A2', name: '背景音', src: '/media/uploads/bed.wav',
+    denoisedSrc: undefined, startFrame: 29 };
+  const mixed: TimelineState = {
+    ...state, items: [voice, bed],
+    tracks: { A1: { kind: 'audio', role: 'anchor' }, A2: { kind: 'audio', role: 'follower', audioRouting: { duckDepthDb: -18 } } },
+  };
+  const sources = { ...mediaSources, [voice.src!]: { path: '/voice.wav' }, [bed.src!]: { path: '/bed.wav' } };
+  const xml = timelineToFcpxml(mixed, { mediaSources: sources });
+  assert.match(xml, /voice\.wav/);
+  assert.match(xml, /bed\.wav/);
+  assert.doesNotMatch(xml, /wet\.wav/);
+  for (const handoff of [false, true]) {
+    const mixWarnings = fcpxmlExportWarnings(mixed, sources, { handoff });
+    assert.ok(mixWarnings.some(w => w.includes('口播') && w.includes('人声分离')));
+    assert.ok(mixWarnings.some(w => w.includes('背景音') && w.includes('自动闪避')));
+  }
+  const hasMixWarning = (items: TimelineItem[], tracks = mixed.tracks) =>
+    fcpxmlExportWarnings({ ...mixed, items, tracks }, sources).some(w => /人声分离|自动闪避/.test(w));
+  const dry = { ...voice, denoiseStrength: 0 };
+  assert.equal(hasMixWarning([dry, { ...bed, startFrame: 30 }]), false);
+  assert.equal(hasMixWarning([dry, bed], { ...mixed.tracks, A2: { role: 'follower', audioRouting: { duckDepthDb: 0 } } }), false);
+  assert.equal(hasMixWarning([dry, bed], { ...mixed.tracks, A1: { role: 'anchor', hidden: true } }), false);
+  assert.equal(hasMixWarning([voice, bed], { ...mixed.tracks, A1: { role: 'anchor', muted: true } }), false);
+  assert.equal(hasMixWarning([dry, { ...bed, volume: 0 }]), false);
+  assert.equal(hasMixWarning([dry, { ...bed, fadeInFrames: 5 }]), false);
+  assert.equal(hasMixWarning([dry, { ...bed, startFrame: 28, fadeInFrames: 5 }]), true);
+  assert.equal(hasMixWarning([dry, { ...bed, startFrame: 0, keyframes: { volume: [
+    { frame: 0, value: 0 }, { frame: 15, value: 1 }, { frame: 29, value: 0 },
+  ] } }]), true);
+  assert.equal(hasMixWarning([dry, { ...bed, keyframes: { volume: [{ frame: 0, value: 0 }, { frame: 1, value: 1 }] } }]), false);
+  assert.equal(hasMixWarning([dry, { ...bed, volume: 0, keyframes: { volume: [{ frame: 0, value: 1 }] } }]), true);
+  assert.equal(hasMixWarning([{ ...voice, keyframes: { volume: [{ frame: 0, value: 0 }] } }]), false);
+  const videoClip = { ...base, track: 'V2', denoisedSrc: voice.denoisedSrc, denoiseStrength: 50 };
+  assert.equal(hasMixWarning([videoClip]), true);
+  assert.equal(hasMixWarning([{ ...videoClip, src: '/media/uploads/silent.mov' }]), false);
+  assert.equal(hasMixWarning([dry, { ...videoClip, denoisedSrc: undefined, startFrame: 10 }],
+    { ...mixed.tracks, V2: { role: 'follower' } }), true);
   const warnings = fcpxmlExportWarnings({
     ...state, items: [{ ...base, track: 'V2', volume: 0.4, fadeInFrames: 3, playbackRate: 2 }],
   }, { [src]: { path: '/camera.mp4', unverified: true } });

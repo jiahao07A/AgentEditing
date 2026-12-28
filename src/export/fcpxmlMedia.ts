@@ -1,7 +1,26 @@
 // Where an FCPXML asset's media lives and which clock it runs on: the
 // `media-rep` URLs an NLE links, and the start timecode it conforms against.
 import type { ExportMediaSource, ExportMediaStart } from '../../shared/export-media-sources';
+import { timelineItemAssetId } from '../editor/mediaAssetUsage';
+import type { MediaAsset, TimelineItem } from '../editor/types';
 import { sameMediaStart } from './fcpxmlTime';
+
+/** Two masters can share the same preview URL but refer to different originals. */
+export function resourceSource(item: TimelineItem, pool: readonly MediaAsset[]) {
+  const assetId = timelineItemAssetId(item, pool);
+  const asset = assetId ? pool.find(candidate => candidate.id === assetId && candidate.src === item.src) : undefined;
+  const explicitSource = Boolean(item.sourceAssetId || item.sourceAssetDetached);
+  const originalFilePath = explicitSource
+    ? item.originalFilePath ?? asset?.originalFilePath
+    : asset?.originalFilePath ?? item.originalFilePath;
+  const sourceIdentity = item.sourceContentHash ?? asset?.sourceContentHash
+    ?? item.sourceRevision ?? asset?.sourceRevision;
+  const key = JSON.stringify([
+    item.src, item.sourceAssetId ?? asset?.id, originalFilePath,
+    sourceIdentity, Boolean(explicitSource && originalFilePath),
+  ]);
+  return { asset, key, originalFilePath, explicitSource };
+}
 
 /** Asset URL prefix: it is in mediaDir on the disk and has the same name. */
 const UPLOAD_PREFIX = '/media/uploads/';
@@ -15,7 +34,7 @@ const UPLOAD_PREFIX = '/media/uploads/';
  * export percent-encodes `src` too, and Resolve imports Final Cut's files.
  * Raw non-ASCII is not a URL; a raw `#` or `%` truncates or corrupts the path.
  */
-function toFileUrl(absPath: string): string {
+export function toFileUrl(absPath: string): string {
   const slashed = absPath.replace(/\\/g, '/');
   if (slashed.startsWith('//')) {
     const encoded = slashed.slice(2).split('/').map(encodeURIComponent).join('/');
@@ -27,6 +46,26 @@ function toFileUrl(absPath: string): string {
     .map((seg) => (/^[A-Za-z]:$/.test(seg) ? seg : encodeURIComponent(seg)))
     .join('/');
   return `file://${encoded}`;
+}
+
+export function sameOriginalMediaPath(left: string, right: string): boolean {
+  const path = (value: string) => {
+    const slashed = value.replace(/\\/g, '/');
+    return /^(?:[a-z]:\/|\/\/)/i.test(slashed) ? slashed.toLowerCase() : slashed;
+  };
+  return path(left) === path(right);
+}
+
+/** A lookup by preview URL may describe another original. */
+export function conflictingOriginalPath(
+  { explicitSource, originalFilePath }: { explicitSource: boolean; originalFilePath?: string },
+  located?: ExportMediaSource,
+): string | undefined {
+  if (explicitSource && typeof originalFilePath === 'string' && originalFilePath
+      && located?.originalPath && !sameOriginalMediaPath(originalFilePath, located.originalPath)) {
+    return originalFilePath;
+  }
+  return undefined;
 }
 
 /**
