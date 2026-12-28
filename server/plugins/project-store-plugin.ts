@@ -38,6 +38,7 @@ import { scrubInternalPaths } from '../error-scrub.ts';
 import {
   writeAgentRuntime,
   writeProjectDocument,
+  writeVersionList,
   deleteStoredEntry,
   getStoredEntry,
   mergeStoredEntries,
@@ -51,6 +52,7 @@ import {
 const HTTP_OPERATIONS = {
   writeAgentRuntime,
   writeProjectDocument,
+  writeVersionList,
   deleteEntry: deleteStoredEntry,
   getEntry: getStoredEntry,
   purgeProject: (projectId: string) => {

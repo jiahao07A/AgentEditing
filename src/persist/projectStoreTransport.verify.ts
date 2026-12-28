@@ -137,6 +137,12 @@ try {
   calls.length = 0;
   await requestProjectStore({ operation: 'purge-project', projectId: 'project-to-purge' });
   assert.equal(calls[0].url, '/api/project-store/project/purge');
+  calls.length = 0;
+  const historyWrite = { operation: 'version-list-write' as const, key: 'versions:sample', expectedRevision: null, value: [] };
+  await requestProjectStore(historyWrite);
+  assert.equal(calls[0].url, '/api/project-store/version-list/write');
+  assert.equal(calls[0].init?.method, 'POST');
+  assert.deepEqual(JSON.parse(String(calls[0].init?.body)), historyWrite);
 
   // fetchWithEditorSession is a plain fetch without any session machinery.
   const recovered = await fetchWithEditorSession('/api/external-agent/bootstrap', { method: 'POST' });

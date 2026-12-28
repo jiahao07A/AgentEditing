@@ -106,6 +106,18 @@ async function main(): Promise<void> {
       method: 'PUT', body: { key: 'chat:http-1', value: sqliteValue },
     });
     assert.equal(saved.status, 200);
+    const versionKey = 'versions:http-1';
+    const empty = await request(`/entry?key=${encodeURIComponent(versionKey)}`, { method: 'GET' });
+    assert.deepEqual(await empty.json(), { found: false, versionRevision: null });
+    const saveVersionList = (value: unknown[]) => request('/version-list/write', {
+      method: 'POST', body: { operation: 'version-list-write', key: versionKey, expectedRevision: null, value },
+    });
+    assert.deepEqual(await (await saveVersionList([{ id: 'first' }])).json(), {
+      accepted: true, found: true, value: [{ id: 'first' }],
+    });
+    assert.deepEqual(await (await saveVersionList([{ id: 'stale' }])).json(), {
+      accepted: false, found: true, value: [{ id: 'first' }],
+    });
     assert.equal(readFileSync(legacyPath, 'utf8'), legacyBytes,
       'consumer writes cannot modify original JSON backups');
 

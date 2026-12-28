@@ -10,7 +10,10 @@ export interface SharedKvBackend {
   keys(): Promise<string[]>;
   writeAgentRuntime(input: AgentRuntimeWriteRequest): Promise<ProjectStoreMutationResponse>;
   updateAgentRunLease(input: AgentRunLeaseRequest): Promise<ProjectStoreMutationResponse>;
+  mutateVersionList?<T>(key: string, update: VersionListUpdate<T>): Promise<T>;
 }
+
+export type VersionListUpdate<T> = (current: unknown) => { result: T; next?: unknown[] };
 
 const DB_NAME = 'openchatcut';
 const STORE = 'kv';
@@ -72,6 +75,41 @@ export async function localSet(key: string, value: unknown): Promise<void> {
     const transaction = db.transaction(STORE, 'readwrite');
     transaction.objectStore(STORE).put(value, key);
     transaction.oncomplete = () => resolve();
+    transaction.onerror = () => reject(transaction.error);
+  });
+}
+
+export async function localMutateVersionList<T>(key: string, update: VersionListUpdate<T>): Promise<T> {
+  freshCache.delete(key);
+  if (injectedBackend) {
+    if (injectedBackend.mutateVersionList) return injectedBackend.mutateVersionList(key, update);
+    const { result, next } = update(await injectedBackend.get(key));
+    if (next !== undefined) await injectedBackend.set(key, next);
+    return result;
+  }
+  if (!hasIdb()) {
+    const { result, next } = update(memoryStore.get(key));
+    if (next !== undefined) memoryStore.set(key, next);
+    return result;
+  }
+  const db = await openDb();
+  return new Promise<T>((resolve, reject) => {
+    const transaction = db.transaction(STORE, 'readwrite');
+    const store = transaction.objectStore(STORE);
+    const request = store.get(key);
+    let result: T;
+    request.onsuccess = () => {
+      try {
+        const change = update(request.result);
+        result = change.result;
+        if (change.next !== undefined) store.put(change.next, key);
+      } catch (error) {
+        transaction.abort();
+        reject(error);
+      }
+    };
+    transaction.oncomplete = () => resolve(result);
+    transaction.onabort = () => reject(transaction.error ?? new Error('version history transaction aborted'));
     transaction.onerror = () => reject(transaction.error);
   });
 }

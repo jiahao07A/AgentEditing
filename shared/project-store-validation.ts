@@ -369,6 +369,13 @@ export function isProjectStoreRequest(value: unknown): value is ProjectStoreRequ
       && Object.hasOwn(value, 'value');
   }
   if (value.operation === 'agent-runtime-write') return isAgentRuntimeWriteRequest(value);
+  if (value.operation === 'version-list-write') {
+    return Object.keys(value).length === 4 && isProjectStoreKey(value.key)
+      && value.key.startsWith('versions:') && !!projectIdFromProjectStoreKey(value.key)
+      && (value.expectedRevision === null
+        || (typeof value.expectedRevision === 'string' && /^[a-f0-9]{64}$/.test(value.expectedRevision)))
+      && Array.isArray(value.value);
+  }
   if (value.operation === 'project-document-write') return isProjectDocumentWriteRequest(value);
   if (value.operation === 'agent-run-lease') return isAgentRunLeaseRequest(value);
   if (value.operation === 'export-recovery-lease') return isExportRecoveryLeaseRequest(value);

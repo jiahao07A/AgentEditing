@@ -9,6 +9,7 @@ import {
   readStore,
   setStoredEntry,
   updateStoredAgentRunLease,
+  withSerializedProjectStore,
 } from '../plugins/project-store.ts';
 
 const PROJECT_STORE_AGENT_RUNTIME_BACKEND: SharedKvBackend = {
@@ -25,6 +26,11 @@ const PROJECT_STORE_AGENT_RUNTIME_BACKEND: SharedKvBackend = {
   updateAgentRunLease: (input) => updateStoredAgentRunLease({
     ...input,
     allowOfflineServerTakeover: true,
+  }),
+  mutateVersionList: (key, update) => withSerializedProjectStore(async (store) => {
+    const { result, next } = update((await store.readEntry(key)).value);
+    if (next !== undefined) await store.writeEntry(key, next);
+    return result;
   }),
 };
 

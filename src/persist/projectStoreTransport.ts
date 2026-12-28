@@ -145,6 +145,10 @@ async function requestHttp(request: ProjectStoreRequest): Promise<ProjectStoreRe
       path = '/project-document/write';
       init = postJson(init, headers, request);
       break;
+    case 'version-list-write':
+      path = '/version-list/write';
+      init = postJson(init, headers, request);
+      break;
     case 'agent-run-lease':
       path = '/agent-runtime/lease';
       init = postJson(init, headers, request);

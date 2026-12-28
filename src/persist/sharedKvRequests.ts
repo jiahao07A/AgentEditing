@@ -7,6 +7,7 @@ import type { StoreSnapshot } from './sharedKvRecovery';
 export interface EntryResponse {
   found: boolean;
   value?: unknown;
+  versionRevision?: string | null;
 }
 type DocumentWrite = Extract<ProjectStoreRequest, { operation: 'project-document-write' }>;
 type RuntimeWrite = Extract<ProjectStoreRequest, { operation: 'agent-runtime-write' | 'agent-run-lease' }>;

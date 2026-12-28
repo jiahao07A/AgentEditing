@@ -22,6 +22,7 @@ export interface ProjectStoreHttpOperations {
   writeProjectDocument(
     input: Extract<ProjectStoreRequest, { operation: 'project-document-write' }>,
   ): Promise<ProjectDocumentMutationResponse>;
+  writeVersionList(input: Extract<ProjectStoreRequest, { operation: 'version-list-write' }>): Promise<ProjectStoreMutationResponse>;
   deleteEntry(key: string): Promise<void>;
   getEntry(key: string): Promise<ProjectStoreResponse>;
   mergeEntries(entries: Record<string, unknown>): Promise<{ entries: Record<string, unknown> }>;
@@ -186,6 +187,13 @@ async function handlePost(
   if (req.method !== 'POST') return false;
   if (req.url === '/agent-runtime/write') await handleAgentRuntimeWrite(req, res, operations);
   else if (req.url === '/project-document/write') await handleProjectDocumentWrite(req, res, operations);
+  else if (req.url === '/version-list/write') {
+    const body = await readBody(req);
+    if (!isProjectStoreRequest(body) || body.operation !== 'version-list-write') {
+      throw new Error('invalid version history write request');
+    }
+    sendProjectStoreJson(res, 200, await operations.writeVersionList(body));
+  }
   else if (req.url === '/agent-runtime/lease') await handleAgentRunLease(req, res, operations);
   else if (req.url === '/export-recovery/lease') await handleExportRecoveryLease(req, res, operations);
   else if (req.url === '/agent-session/rotate') await handleAgentSessionRotate(req, res, operations);

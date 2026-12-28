@@ -12,6 +12,7 @@ import {
 import {
   writeAgentRuntime,
   writeProjectDocument,
+  writeVersionList,
   deleteStoredEntry,
   getStoredEntry,
   mergeStoredEntries,
@@ -44,6 +45,8 @@ export async function executeProjectStoreRequest(
       return writeAgentRuntime(request);
     case 'project-document-write':
       return writeProjectDocument(request);
+    case 'version-list-write':
+      return writeVersionList(request);
     case 'agent-run-lease':
       return updateStoredAgentRunLease(request);
     case 'export-recovery-lease':

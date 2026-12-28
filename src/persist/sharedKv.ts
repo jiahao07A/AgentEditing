@@ -18,6 +18,7 @@ import {
   localDel, localGet, localKeys, localSet, resetLocalKvMemory,
   type SharedKvBackend,
 } from './sharedKvLocal';
+import { createVersionListOperations } from './sharedKvVersions';
 import {
   acknowledgePendingKeys, clearPendingKey, isProjectDocumentKey,
   loadPendingKeys, localEntries, locallyPendingKeys, markPendingKey,
@@ -64,7 +65,7 @@ async function fetchRemoteEntry(key: string): Promise<void> {
     return;
   }
   cacheEntry(key, entry);
-  if (entry.found) {
+  if (entry.found && !key.startsWith('versions:')) {
     await localSet(key, entry.value);
   } else {
     await localDel(key);
@@ -72,7 +73,7 @@ async function fetchRemoteEntry(key: string): Promise<void> {
 }
 async function cacheMutation(key: string, result: ProjectStoreMutationResponse): Promise<void> {
   cacheEntry(key, result);
-  if (result.found) await localSet(key, result.value);
+  if (result.found && !key.startsWith('versions:')) await localSet(key, result.value);
   else await localDel(key);
 }
 export async function kvWriteAgentRuntime(
@@ -130,6 +131,13 @@ async function bootstrap(): Promise<void> {
     if ((!migrated || !projects.found || locallyPendingKeys.size > 0) && canWrite) {
       try {
         const local = await localEntries();
+        const versionKeys = Object.keys(local).filter((key) => key.startsWith('versions:'));
+        if (migrated) {
+          // A migrated mirror alone is insufficient evidence of an offline version edit.
+          for (const key of versionKeys) {
+            if (!locallyPendingKeys.has(key)) delete local[key];
+          }
+        }
         const result = await recoverUnmergedProjects(
           local, await requestMerge(local, [...locallyPendingKeys].filter(isProjectDocumentKey)),
           locallyPendingKeys,
@@ -141,6 +149,10 @@ async function bootstrap(): Promise<void> {
           ? { found: true, value: snapshot.entries.projects }
           : { found: false };
         await acknowledgePendingKeys(local, snapshot.entries, result.recovered);
+        // Discard merged mirrors so a later bootstrap cannot resurrect deleted versions.
+        for (const key of versionKeys) {
+          if (!locallyPendingKeys.has(key)) await localDel(key);
+        }
       } catch {
         // Merge failure (lease contention, transient 5xx, timeout): keep the
         // remote cache usable for reads and retry the merge on a later load.
@@ -149,6 +161,12 @@ async function bootstrap(): Promise<void> {
         // branch below, which would overwrite it (or, with an empty remote
         // library, delete the only copy of the local project index).
         mergeFailed = (await localGet<unknown>('projects')) !== undefined;
+        // Retain unsynchronized legacy versions for migration after failure.
+        if (!migrated) {
+          for (const key of await localKeys()) {
+            if (key.startsWith('versions:')) await markPendingKey(key);
+          }
+        }
       }
     }
     projectMigrationPending = locallyPendingKeys.has('projects') || mergeFailed || (!canWrite
@@ -277,6 +295,8 @@ export async function kvGet<T>(key: string): Promise<T | undefined> {
   if (remoteCache) return remoteCache[key] as T | undefined;
   return localGet<T>(key);
 }
+
+export const { kvReadVersionList, kvMutateVersionList } = createVersionListOperations(ready, cacheMutation);
 
 async function setProjectDocument(key: string, value: unknown): Promise<void> {
   if (injectedBackend || !canSync()) {

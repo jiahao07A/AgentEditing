@@ -28,6 +28,12 @@ export interface ProjectStoreMutationResponse {
   };
 }
 
+export interface VersionListEntry {
+  found: boolean;
+  value?: unknown;
+  versionRevision: string | null;
+}
+
 export interface ProjectDocumentMutationResponse extends ProjectStoreMutationResponse {
   currentRevision?: string;
   ownershipEpoch?: number;
@@ -42,6 +48,7 @@ export type ProjectStoreRequest =
   | { operation: 'snapshot' }
   | { operation: 'entry'; key: string }
   | { operation: 'merge'; entries: Record<string, unknown> }
+  | { operation: 'version-list-write'; key: string; expectedRevision: string | null; value: unknown[] }
   | { operation: 'set'; key: string; value: unknown; browserOwner?: BrowserOwner }
   | { operation: 'delete'; key: string }
   | { operation: 'purge-project'; projectId: string }
@@ -125,6 +132,7 @@ export type ProjectStoreRequest =
 export type ProjectStoreResponse =
   | { version: 1; entries: Record<string, unknown> }
   | { found: boolean; value?: unknown }
+  | VersionListEntry
   | { ok: true }
   | ProjectStoreMutationResponse
   | { semanticVectors: unknown };
