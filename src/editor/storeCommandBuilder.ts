@@ -44,6 +44,10 @@ export function buildCommands(dispatch: ProjectDispatch, getDoc: () => ProjectDo
   // ONE undo step instead of two — previously the first undo removed the clip
   // and left an empty track behind.
   let pendingTrackCreates: AtomicAction[] = [];
+  // Several watch events may dispatch against the same uncommitted folder list.
+  // Their children must reference the ID the reducer keeps for the first create.
+  let folderSnapshot: ProjectDoc['mediaFolders'] | undefined;
+  const folderIds = new Map<string, string>();
   // Pool durations say which rate they were counted at: the caller's when it probed
   // before a rate change, else the rate this doc has now. The reducer recounts them
   // on a project at another rate, e.g. when an agent's draft lands on the live one.
@@ -134,9 +138,16 @@ export function buildCommands(dispatch: ProjectDispatch, getDoc: () => ProjectDo
         if (actions.length) dispatch({ type: 'batch', actions, label, ...(requireAll ? { requireAll } : {}) });
       },
       createMediaFolder: (name, parentId) => {
-        const existing = getDoc().mediaFolders.find((folder) => folder.parentId === parentId && folder.name === name);
+        const folders = getDoc().mediaFolders;
+        if (folderSnapshot !== folders) {
+          folderSnapshot = folders;
+          folderIds.clear();
+        }
+        const existing = folders.find((folder) => folder.parentId === parentId && folder.name === name);
         if (existing) return existing.id;
-        const id = uid('bin');
+        const key = JSON.stringify([parentId, name]);
+        const id = folderIds.get(key) ?? uid('bin');
+        folderIds.set(key, id);
         dispatch({ type: 'pool.createFolder', folder: { id, name, parentId } });
         return id;
       },

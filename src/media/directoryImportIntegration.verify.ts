@@ -1,6 +1,40 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { createDirectoryScanner, hasImportableDrop } from './importScan';
+import { createDirectoryScanner, createFolderResolver, hasImportableDrop } from './importScan';
+import { buildCommands } from '../editor/storeCommandBuilder';
+import { replayActions, type AnyAction } from '../editor/store';
+import { isHistoryControlAction } from '../editor/reduce';
+import type { ProjectDoc } from '../editor/types';
+import { CURRENT_PROJECT_VERSION } from '../../shared/project-version';
+
+// Watch events can arrive before React publishes the previous createFolder.
+// Exercise the real command builder and replay both files in one render.
+{
+  let doc: ProjectDoc = { version: CURRENT_PROJECT_VERSION, assets: [], mediaFolders: [], timelines: [], activeTimelineId: '' };
+  const queued: AnyAction[] = [];
+  const commands = buildCommands(action => {
+    if (!isHistoryControlAction(action)) queued.push(action);
+  }, () => doc);
+  const resolve = createFolderResolver(commands.createMediaFolder);
+  const folder = () => resolve(['root', 'sub'], id => doc.mediaFolders.some(f => f.id === id));
+  const first = folder();
+  const second = folder();
+  assert.ok(first);
+  assert.equal(second, first, 'same pending path must resolve to a single folder');
+  doc = replayActions(doc, queued.splice(0));
+  assert.equal(doc.mediaFolders.length, 2);
+  assert.equal(doc.mediaFolders[1].parentId, doc.mediaFolders[0].id);
+  assert.equal(doc.mediaFolders[1].id, first);
+  assert.equal(folder(), first);
+  assert.equal(queued.length, 0);
+  doc = replayActions(doc, [{ type: 'pool.deleteFolder', id: first }]);
+  const restored = folder();
+  doc = replayActions(doc, queued);
+  assert.notEqual(restored, first, 'a deleted folder gets a fresh identity');
+  assert.equal(doc.mediaFolders.length, 2);
+  assert.equal(doc.mediaFolders[1].id, restored);
+  assert.equal(doc.mediaFolders[1].parentId, doc.mediaFolders[0].id);
+}
 
 const [controller, library, panel, converter, fileImport, dictionary] = await Promise.all([
   readFile(new URL('../editor/useEditorController.tsx', import.meta.url), 'utf8'),

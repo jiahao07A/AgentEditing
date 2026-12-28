@@ -108,7 +108,9 @@ export function projectReduce(p: ProjectDoc, a: AnyAction): ProjectDoc {
       case 'tl.setDoc':
         return sequenceGraphError(a.doc) ? p : a.doc; // invalid sequence graphs never enter history
       case 'pool.createFolder':
-        return p.mediaFolders.some((folder) => folder.parentId === a.folder.parentId && folder.name === a.folder.name)
+        if (a.folder.parentId && !p.mediaFolders.some(folder => folder.id === a.folder.parentId)) return p;
+        return p.mediaFolders.some((folder) => folder.id === a.folder.id
+          || (folder.parentId === a.folder.parentId && folder.name === a.folder.name))
           ? p
           : { ...p, mediaFolders: [...p.mediaFolders, a.folder] };
       case 'pool.renameFolder': {
