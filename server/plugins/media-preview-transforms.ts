@@ -182,9 +182,10 @@ export async function buildFrame(file: string, time: number, out: string, signal
   // Keep the seek offset integral so the source time base represents it exactly.
   const seek = Math.floor(time);
   const target = time - seek + 1e-10;
-  // Collapse frames through the requested PTS onto tick zero. The fps filter
-  // keeps only the last of these when it sees the next timestamp (or EOF).
-  const sample = `setpts='gt(T,${target})/TB',fps=1:start_time=0:round=up:eof_action=pass`;
+  // Collapse frames through the requested PTS onto tick zero. At EOF some
+  // decoders report zero duration, so the first clone can also land on zero.
+  // The next clone gives fps a later timestamp to flush the last real picture.
+  const sample = `setpts='gt(T,${target})/TB',tpad=stop_mode=clone:stop=2,fps=1:start_time=0:round=up:eof_action=pass`;
   await run(ffmpegBin(), [
     '-nostdin', '-hide_banner', '-loglevel', 'error', '-y',
     ...(await resolveHwDecodeArgs(ffmpegBin(), undefined)),

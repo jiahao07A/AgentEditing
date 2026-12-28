@@ -42,6 +42,12 @@ try {
     assert.ok(bytes.length, `missing JPEG at ${seconds}s`);
     return createHash('sha256').update(bytes).digest('hex');
   }
+  const single = join(temp, 'single.mp4');
+  await runPreviewProcess(ffmpegBin(), [
+    '-nostdin', '-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc=size=160x90:rate=24',
+    '-frames:v', '1', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', single,
+  ], signal, 30_000);
+  assert.equal(await picture(single, 1 / 30), await picture(single, 0), 'hold the only frame through EOF');
   for (const variable of [false, true]) {
     const video = join(temp, variable ? 'variable.mp4' : 'two.mp4');
     await runPreviewProcess(ffmpegBin(), [
