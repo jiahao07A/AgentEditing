@@ -6,6 +6,8 @@ import type { ProjectDoc, Timeline } from '../../editor/types';
 import { execFramesTool, FRAMES_TOOL_SCHEMAS } from './frames-tool';
 import { execMarkersTool, MARKERS_TOOL_SCHEMAS } from './markers-tools';
 import { execMgVideoTool, MG_VIDEO_TOOL_SCHEMAS } from './mg-video-tools';
+import { resolveTimeline } from './timeline-target';
+import { execTimelineTool } from './timeline-tools';
 
 const current: Timeline = {
   id: 'timeline_current',
@@ -56,6 +58,56 @@ const ctx: AgentContext = {
 };
 
 const currentBefore = structuredClone(draft.getDoc().timelines[0]);
+const prefixed = { ...ctx, getDoc: () => ({ ...doc, timelines: [current, target, { ...target, id: 'timeline' }] }) };
+assert.equal(resolveTimeline(prefixed, 'timeline').id, 'timeline');
+assert.equal(resolveTimeline(prefixed).id, current.id);
+assert.throws(() => resolveTimeline(prefixed, 'timeline_'), /ambiguous timeline/);
+assert.throws(() => resolveTimeline(prefixed, '  '), /timeline not found/);
+
+{
+  const longId = { ...current, id: 'sequence-long', name: 'Shared name' };
+  const exactId = { ...target, id: 'sequence', name: 'Shared name' };
+  const nameCollision = { ...target, id: 'other', name: 'sequence-l' };
+  const revisions = makeDraft({ ...doc, timelines: [longId, exactId, nameCollision], activeTimelineId: longId.id });
+  const tools = { ...ctx, commands: revisions.commands, getDoc: revisions.getDoc, getState: revisions.getState };
+  const run = (args: Record<string, unknown>) => execTimelineTool('manage_timelines', args, tools);
+  await run({ action: 'update', timelineId: exactId.id, width: 1080, height: 1080 });
+  assert.equal(revisions.getDoc().timelines.find(t => t.id === exactId.id)?.width, 1080);
+  assert.equal(revisions.getDoc().timelines.find(t => t.id === longId.id)?.width, 1920);
+
+  const afterUpdate = revisions.getDoc();
+  for (const invalid of [
+    { action: 'create', timelines: [{ name: 'Valid' }, { ratio: 'invalid' }] },
+    { action: 'create', timelines: [{ name: 'Valid' }, { width: 1080 }] },
+    { action: 'update', name: 'Unexpected', ratio: 'invalid' },
+    { action: 'update', timelineId: '', name: 'Wrong target' },
+  ]) {
+    assert.ok((await run(invalid) as { error: string }).error);
+    assert.equal(revisions.getDoc(), afterUpdate, 'a failed timeline tool must not leave partial edits');
+  }
+  for (const query of ['Shared name', 'seq', 'sequence-l']) {
+    assert.match((await run({ action: 'switch', timelineId: query }) as { error: string }).error, /ambiguous timeline/);
+    assert.equal(revisions.getDoc(), afterUpdate);
+  }
+  assert.match((await run({ action: 'delete', timelineIds: [exactId.id, 'seq'] }) as { error: string }).error, /ambiguous timeline/);
+  assert.equal(revisions.getDoc(), afterUpdate, 'resolve the whole batch before deleting any timeline');
+  assert.deepEqual(await run({ action: 'delete', timelineIds: [exactId.id, exactId.id] }), {
+    ok: true, deleted: [exactId.name],
+  });
+  assert.deepEqual(revisions.getDoc().timelines.map(t => t.id), [longId.id, nameCollision.id]);
+  assert.equal((await run({ action: 'switch', timelineId: 'oth' }) as { ok: boolean }).ok, true);
+  assert.equal((await run({ action: 'switch', timelineId: longId.name }) as { ok: boolean }).ok, true);
+  assert.equal(revisions.getDoc().activeTimelineId, longId.id);
+
+  assert.equal((await run({ action: 'insert', timelineId: nameCollision.id }) as { ok: boolean }).ok, true);
+  const guardedDelete = await run({ action: 'delete', timelineIds: ['missing', nameCollision.id] }) as {
+    ok: boolean; kept: string[]; blocked: { timeline: string }[];
+  };
+  assert.equal(guardedDelete.ok, false);
+  assert.deepEqual(guardedDelete.kept, ['missing', nameCollision.name]);
+  assert.equal(guardedDelete.blocked[0]?.timeline, nameCollision.id);
+  assert.equal(revisions.getDoc().timelines.length, 2);
+}
 const targetList = execMarkersTool('manage_markers', { action: 'list', timelineId: 'timeline_tar' }, ctx) as {
   timeline: { id: string };
   markers: { id: string }[];
