@@ -2466,11 +2466,11 @@
           },
           "effectId": {
             "type": "string",
-            "description": "update/remove: target effect instance id. Omit to target the first effect."
+            "description": "update/remove: target effect instance id. For update, omit to target the first effect. For remove, omit both effectId and assetId to target the first effect."
           },
           "assetId": {
             "type": "string",
-            "description": "add: which effect, e.g. \"builtin:fx-luma-key\". Get ids from action=\"list\" or browse_library."
+            "description": "add: which effect, e.g. \"builtin:fx-luma-key\". Get ids from action=\"list\" or browse_library. remove without effectId: remove every instance with this exact asset ID."
           },
           "propertyOverrides": {
             "type": "object",

@@ -10,8 +10,8 @@ export const EFFECT_TOOL_SCHEMAS: AgentToolSchema[] = [
       properties: {
         action: { type: 'string', enum: ['list', 'add', 'update', 'remove'], description: 'What to do.' },
         targetItemId: { type: 'string', description: 'Clip id to affect (prefix ok). Required for add/update/remove. Must be a video or image clip.' },
-        effectId: { type: 'string', description: 'update/remove: target effect instance id. Omit to target the first effect.' },
-        assetId: { type: 'string', description: 'add: which effect, e.g. "builtin:fx-luma-key". Get ids from action="list" or browse_library.' },
+        effectId: { type: 'string', description: 'update/remove: target effect instance id. For update, omit to target the first effect. For remove, omit both effectId and assetId to target the first effect.' },
+        assetId: { type: 'string', description: 'add: which effect, e.g. "builtin:fx-luma-key". Get ids from action="list" or browse_library. remove without effectId: remove every instance with this exact asset ID.' },
         propertyOverrides: { type: 'object', description: 'add/update: sparse patch. Numeric properties use numbers; colors use RGB arrays in 0..1, e.g. {"color":[1,0,0]}. Omit for defaults.' },
       },
       required: ['action'],
