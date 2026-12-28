@@ -38,6 +38,7 @@ interface DesktopExportDirectoryGrant {
 }
 interface DesktopExportFileGrant extends DesktopExportDirectoryGrant {
   readonly filename: string;
+  readonly directoryId: string;
 }
 
 interface DesktopUpdateApi {

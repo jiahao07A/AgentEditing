@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute } from 'node:path';
+import { MAX_EXPORT_FILENAME_BYTES } from '../shared/file-name';
+import { createExportDirectoryGrant, createExportFileGrant, type ExportDirectoryGrantDescriptor } from '../server/export-destinations.ts';
 
 interface StoredExportDirectory {
   version: 2;
@@ -30,7 +32,7 @@ export async function validatedDirectory(value: unknown): Promise<string | null>
 export function validDesktopExportFilename(value: unknown): value is string {
   if (typeof value !== 'string' || !value || value !== value.trim()
     || value === '.' || value === '..' || basename(value) !== value) return false;
-  if (new TextEncoder().encode(value).byteLength > 240
+  if (new TextEncoder().encode(value).byteLength > MAX_EXPORT_FILENAME_BYTES
     || INVALID_DESKTOP_EXPORT_FILENAME.test(value)
     || /[. ]$/.test(value)
     || RESERVED_DESKTOP_EXPORT_FILENAME.test(value)) return false;
@@ -121,4 +123,29 @@ export async function resolvePersistedExportDestination(
   const state = await readExportDirectoryState(statePath);
   const storedPath = state?.destinations.find((entry) => entry.destinationId === destinationId)?.path;
   return storedPath ? validatedDirectory(storedPath) : null;
+}
+
+/** Restore directory access for export history, never a previous save dialog's
+ * permission to replace one selected file. Inputs are validated by the picker. */
+export function exportDirectoryHistory(statePath: string) {
+  let active: { directory: string; grant: ExportDirectoryGrantDescriptor } | undefined;
+  async function select(directory: string, state?: ExportDirectoryState) {
+    if (active?.directory === directory) return active.grant;
+    const grant = createExportDirectoryGrant(directory);
+    await persistExportDirectory(statePath, directory, grant.grantId, state);
+    active = { directory, grant };
+    return grant;
+  }
+  return {
+    select,
+    async selectFile(directory: string, filename: string) {
+      const file = await createExportFileGrant(directory, filename);
+      const grant = await select(directory);
+      return { ...file, directoryId: grant.grantId };
+    },
+    async restore() {
+      const previous = await restorePersistedExportDirectory(statePath);
+      return previous ? select(previous.directory, previous.state) : null;
+    },
+  };
 }

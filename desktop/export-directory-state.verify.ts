@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { resolveExportDirectoryGrant } from '../server/export-destinations.ts';
 import {
+  exportDirectoryHistory,
   persistExportDirectory,
   resolvePersistedExportDestination,
   restorePersistedExportDirectory,
@@ -22,6 +24,20 @@ try {
   assert.equal(validDesktopExportFilename('video.mp4'), true);
   assert.equal(validDesktopExportFilename('../video.mp4'), false);
   await assert.rejects(persistExportDirectory(statePath, root, 'short'), /identity/);
+  const history = exportDirectoryHistory(statePath);
+  const picked = await history.select(resolvedRoot);
+  assert.equal((await history.restore())?.grantId, picked.grantId);
+  const file = await history.selectFile(resolvedRoot, 'chosen.mp4');
+  assert.equal(file.filename, 'chosen.mp4');
+  assert.notEqual(file.grantId, picked.grantId);
+  assert.equal(file.directoryId, picked.grantId);
+  assert.equal(resolveExportDirectoryGrant(file.grantId), null);
+  assert.equal(await resolvePersistedExportDestination(statePath, file.grantId), null);
+  assert.equal((await history.restore())?.grantId, picked.grantId);
+  const reopened = await exportDirectoryHistory(statePath).restore();
+  assert.ok(reopened && reopened.grantId !== picked.grantId);
+  assert.equal(resolveExportDirectoryGrant(reopened.grantId)?.directory, resolvedRoot);
+  assert.equal(await resolvePersistedExportDestination(statePath, picked.grantId), resolvedRoot);
 } finally {
   await rm(root, { recursive: true, force: true });
 }

@@ -1,20 +1,24 @@
 import { randomUUID } from 'node:crypto';
-import { copyFile, open, rename, stat, unlink } from 'node:fs/promises';
+import { constants, type BigIntStats } from 'node:fs';
+import { copyFile, link, lstat, open, rename, stat, unlink } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { dirname, resolve } from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type { Plugin } from 'vite';
-import { resolveExportDirectoryGrant } from '../export-destinations.ts';
+import { resolveExportDestinationGrant } from '../export-destinations.ts';
 import { sanitizeFileName } from '../file-name.ts';
-import { resolveUploadFile } from '../media-dir.ts';
+import { resolveUploadFile, uploadReadDirs } from '../media-dir.ts';
+import { isReferencedMediaSource } from '../media-references.ts';
 import { createExportFailure, type ExportCleanupStatus } from '../../src/export/exportFailure.ts';
+import { MAX_EXPORT_FILENAME_BYTES } from '../../shared/file-name.ts';
 
 const MAX_EXPORT_BYTES = 100 * 1024 * 1024 * 1024;
 const GRANT_ID = /^[A-Za-z0-9_-]{32,128}$/;
 const RESERVED_WINDOWS_NAME = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
 const SOURCE_HEADER = 'x-openchatcut-export-source';
 const leasedTargets = new Set<string>();
+const LINK_UNAVAILABLE = new Set(['EPERM', 'ENOSYS', 'ENOTSUP', 'EOPNOTSUPP']);
 
 class ExportDestinationError extends Error {
   readonly status: number;
@@ -71,7 +75,7 @@ function decodeSegment(value: string): string {
 }
 
 function validFilename(name: string): boolean {
-  if (!name || name === '.' || name === '..' || Buffer.byteLength(name, 'utf8') > 240) return false;
+  if (!name || name === '.' || name === '..' || Buffer.byteLength(name, 'utf8') > MAX_EXPORT_FILENAME_BYTES) return false;
   if (name !== sanitizeFileName(name, '') || /[\x7f]/.test(name)) return false;
   if (/[. ]$/.test(name) || RESERVED_WINDOWS_NAME.test(name)) return false;
   return true;
@@ -135,18 +139,72 @@ function exportSource(
   });
 }
 
+function targetExists(): ExportDestinationError {
+  return new ExportDestinationError(409, '导出文件名已被占用，请更换文件名或导出目录', {
+    code: 'export_target_exists', retryable: false,
+  });
+}
+
+async function publishNewFile(temporary: string, target: string): Promise<void> {
+  try {
+    await link(temporary, target);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'EEXIST') throw targetExists();
+    if (!code || !LINK_UNAVAILABLE.has(code)) throw error;
+    // FAT/exFAT may require a second copy. Exclusive creation still protects the existing name.
+    try {
+      await copyFile(temporary, target, constants.COPYFILE_EXCL);
+    } catch (copyError) {
+      if (['EEXIST', 'EISDIR'].includes((copyError as NodeJS.ErrnoException).code ?? '')) throw targetExists();
+      throw copyError;
+    }
+  }
+  await unlink(temporary).catch(() => undefined);
+}
+
+async function replaceSelectedFile(
+  temporary: string,
+  target: string,
+  selected: BigIntStats,
+  original: string | null,
+  referenceDirectories: readonly string[],
+): Promise<void> {
+  if (selected.nlink !== 1n || await isReferencedMediaSource(referenceDirectories, target, selected)) {
+    throw targetExists();
+  }
+  const originalInfo = original ? await stat(original, { bigint: true }).catch(() => null) : null;
+  const current = await lstat(target, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  });
+  const isOriginal = current && original && originalInfo && (resolve(original) === target
+    || (current.ino !== 0n && current.ino === originalInfo.ino && current.dev === originalInfo.dev));
+  if (!current?.isFile() || current.nlink !== 1n || isOriginal
+    || current.ino !== selected.ino || current.dev !== selected.dev || current.size !== selected.size
+    || current.birthtimeNs !== selected.birthtimeNs || current.mtimeNs !== selected.mtimeNs
+    || current.ctimeNs !== selected.ctimeNs) {
+    throw targetExists();
+  }
+  await rename(temporary, target);
+}
+
 export async function handleExportDestinationPut(
   req: IncomingMessage,
   res: ServerResponse,
   resolveSource: (name: string) => string | null = resolveUploadFile,
+  referenceDirectories: () => readonly string[] = uploadReadDirs,
 ): Promise<void> {
   if (req.method !== 'PUT') throw new ExportDestinationError(405, 'method not allowed — use PUT');
   const { grantId, filename } = parseRoute(req.url ?? '/');
-  const grant = resolveExportDirectoryGrant(grantId);
+  const grant = resolveExportDestinationGrant(grantId);
   if (!grant) throw new ExportDestinationError(404, 'export destination not found');
   const directory = resolve(grant.directory);
   const target = resolve(directory, filename);
   if (dirname(target) !== directory) throw new ExportDestinationError(400, 'invalid export filename');
+  if (grant.type === 'file' && grant.filename !== filename) {
+    throw new ExportDestinationError(403, 'export grant does not match the selected filename');
+  }
   const source = exportSource(req, target, resolveSource);
   const releaseLease = acquireTargetLease(target);
   try {
@@ -173,7 +231,11 @@ export async function handleExportDestinationPut(
           code: 'export_output_empty', retryable: true,
         });
       }
-      await rename(temporary, target);
+      if (grant.type === 'file' && grant.selectedFile) {
+        await replaceSelectedFile(temporary, target, grant.selectedFile, resolveSource(filename), referenceDirectories());
+      } else {
+        await publishNewFile(temporary, target);
+      }
     } catch (error) {
       let cleanupStatus: ExportCleanupStatus = 'succeeded';
       try {
