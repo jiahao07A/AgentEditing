@@ -5,6 +5,10 @@ import { INITIAL } from '../editor/initial';
 import type { Proposal } from './proposal';
 import type { DisplayMessage } from './agent-session';
 import { clearAgentHistory } from './useAgentHistoryActions';
+import { emptyBins } from '../../shared/shared-bins';
+import { authorize, revoke, taskFor } from './broll/task';
+import { sessionTask } from './broll/session';
+import { makeDraft } from '../editor/store';
 import type { AgentHookState } from './useAgentState';
 import {
   createAgentRun,
@@ -67,6 +71,7 @@ function fakeAgentState(text: string): FakeAgentState {
   const llm: LLMMessage[] = [{ role: 'user', content: text }];
   fake.state = {
     runningRef: { current: false },
+    applyingProposalRef: { current: false },
     proposalRef: { current: null },
     hydratedRef: { current: true },
     hydrationEpochRef: { current: 0 },
@@ -122,6 +127,21 @@ resetProjectStoreMemory();
 resetAgentRuntimeStoreMemory();
 
 const projectId = `clear-history-${crypto.randomUUID()}`;
+const approval = fakeAgentState('approval in progress');
+approval.state.applyingProposalRef.current = true;
+await seedChat(projectId, 'approval in progress');
+await clearAgentHistory(approval.state, projectId);
+assert.equal(approval.state.hydrationEpochRef.current, 0);
+assert.equal(approval.state.hydratedRef.current, true);
+assert.deepEqual((await loadChat(projectId))?.messages, [{ role: 'user', text: 'approval in progress' }]);
+const late = fakeAgentState('old project');
+const clearing = clearAgentHistory(late.state, projectId);
+late.state.hydrationEpochRef.current++;
+late.state.hydratedRef.current = true;
+late.messages = [{ role: 'user', text: 'new project' }];
+await clearing;
+assert.equal(late.messages[0]?.text, 'new project', 'late cleanup must not clear a new mount');
+assert.equal(late.contextCleared, false);
 await seedChat(projectId, 'sensitive context');
 const staleChat = await loadChat(projectId);
 const runId = await seedRun(projectId, 'completed', 'sensitive context');
@@ -171,6 +191,61 @@ const proposal: Proposal = {
   baseDoc: docFromTimeline(INITIAL),
   resultState: INITIAL,
 };
+async function verifyDraftCleanup() {
+  const project = crypto.randomUUID();
+  const base = proposal.baseDoc;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => Response.json({});
+  const owner = (id: string, external = false) => ({
+    id, external, live: () => base, request: '只用本工程配片，第0–1秒，先看草案',
+  });
+  const draft = async (id: string, external = false) => {
+    const task = await authorize({
+      project, from: 0, to: 30, external, use: 'project', ids: [], auto: false,
+      excluded: [], excludedSources: [], propose: true, whole: false, images: false,
+    }, base, emptyBins(), owner(id, external));
+    task.sealed = true;
+    task.shots.push({ plan: {} } as typeof task.shots[number]);
+    return task;
+  };
+  try {
+    const run = await seedRun(project, 'waiting_approval', '配片');
+    const previous = await draft(run);
+    const saved = { ...proposal, agentRunId: run };
+    await saveProposal(project, saved);
+    const state = fakeAgentState('配片').state;
+    await clearAgentHistory(state, project);
+    assert.equal(await loadProposal(project), null);
+    await sessionTask({
+      ...makeDraft(base), getProjectId: () => project, brollOwner: owner(crypto.randomUUID()),
+      getCreativeMode: () => null, templates: [], audio: [],
+    }, 'search_media', {});
+    assert.equal(previous.aborted, true);
+    const local = await draft(crypto.randomUUID());
+    state.proposalRef.current = { ...saved, agentRunId: local.owner };
+    await clearAgentHistory(state, project);
+    assert.equal(taskFor(project), undefined);
+    const external = await draft(crypto.randomUUID(), true);
+    state.proposalRef.current = { ...saved, agentRunId: external.owner };
+    await clearAgentHistory(state, project);
+    assert.equal(taskFor(project), external);
+    const blocked = await draft(crypto.randomUUID());
+    state.proposalRef.current = { ...saved, agentRunId: blocked.owner };
+    await seedRun(project, 'running', 'active');
+    await clearAgentHistory(state, project);
+    assert.equal(taskFor(project), blocked);
+    await purgeAgentRuntime(project);
+    const clearing = clearAgentHistory(state, project);
+    const replacement = await draft(blocked.owner);
+    await clearing;
+    assert.equal(taskFor(project), replacement);
+  } finally {
+    globalThis.fetch = originalFetch;
+    revoke(project);
+    await purgeAgentRuntime(project);
+  }
+}
+await verifyDraftCleanup();
 await saveProposal(projectId, proposal);
 let runtimeNotifications = 0;
 const unsubscribe = subscribeAgentRuntime(projectId, () => { runtimeNotifications += 1; });

@@ -91,8 +91,8 @@ export function applyToolActions(
  * the revision it recorded still matches the live project. Anything else keeps
  * its evidence and pauses the run instead of guessing.
  *
- * `durable` is the server-side recovery view when the run has one; without it
- * (runs without durable tool records) this falls back to the previous behaviour.
+ * Older runs have no durable tool records, but a pending write still needs
+ * the same baseline check before rebasing onto a previously landed call.
  */
 export function restoreToolActions(
   turn: AgentTurn,
@@ -107,19 +107,19 @@ export function restoreToolActions(
   const liveRevision = revisionOf(liveDoc);
   const baseRevision = revisionOf(baseDoc);
   const draftTools = tools.map(draftEvidence);
-  const decisions = durableByCall ? tools.map((tool) => reconcileServerTool({
+  const decisions = tools.map((tool) => reconcileServerTool({
     toolCallId: tool.toolCallId,
     argsDigest: tool.argsDigest,
     name: tool.name,
     policy: policyForTool(tool.name, tool.args).recovery,
-    durable: durableByCall.get(tool.toolCallId) ?? null,
+    durable: durableByCall?.get(tool.toolCallId) ?? null,
     draft: draftEvidence(tool),
     draftTools,
     stored: tool.error !== undefined ? { error: tool.error }
       : Object.hasOwn(tool, 'result') ? { result: tool.result } : null,
     liveRevision,
     baseRevision,
-  })) : [];
+  }));
   const blocked = decisions.find((decision) => isFrozenVerdict(decision.verdict));
   if (blocked) {
     // Validate the complete draft before replaying any of its actions.

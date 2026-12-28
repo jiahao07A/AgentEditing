@@ -150,6 +150,10 @@ try {
     { current: { seenToolCalls: new Set() } } as never, projectId,
     new Map([['call-1', { toolCallId: 'call-1', argsDigest: 'digest-1', state: 'outcome', result: { applied: true } }]])), false);
   assert(freezeMessages.some((message) => message.reconcile), 'draft restoration shares the same landing safety gate');
+  assert.equal(restoreToolActions(turn as never, { runId } as never,
+    [{ ...landed, landedRevision: 'prior-project' }, localTool], doc,
+    { current: { seenToolCalls: new Set() } } as never, projectId), false,
+  'missing durable metadata cannot make an unlanded write safe against a changed project');
 
   const legacyTurn = { state: { ctxRef: { current: { getDoc: () => changedDoc } } } };
   assert.equal(restoreToolActions(legacyTurn as never, { runId } as never,

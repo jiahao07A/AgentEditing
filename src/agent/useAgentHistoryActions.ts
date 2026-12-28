@@ -9,6 +9,7 @@ import { PROVIDER } from './providerConfig';
 import { canRollbackAgentChange, rollbackAgentChange } from './changeLog';
 import type { AgentHookState } from './useAgentState';
 import { clearStoredServerRun } from './serverRunSessionStorage';
+import { cancelOwner, taskFor } from './broll/task';
 
 type ClearBlockedError = Error & {
   code?: string;
@@ -16,6 +17,13 @@ type ClearBlockedError = Error & {
 };
 
 export async function clearAgentHistory(state: AgentHookState, projectId: string): Promise<void> {
+  if (state.applyingProposalRef.current) {
+    state.setMessages((current) => [...current, {
+      role: 'error', text: t('正在处理提案，请等待完成后再清空对话。'),
+    }]);
+    return;
+  }
+  if (!state.hydratedRef.current) return;
   if (state.runningRef.current) {
     // Do not fail silently: the user clicked clear and nothing happened.
     state.setMessages((current) => [...current, {
@@ -25,6 +33,8 @@ export async function clearAgentHistory(state: AgentHookState, projectId: string
     return;
   }
   const hydrationEpoch = ++state.hydrationEpochRef.current;
+  const draft = taskFor(projectId);
+  const visibleRunId = state.proposalRef.current?.agentRunId;
   state.hydratedRef.current = false;
   state.setHydrated(false);
   try {
@@ -37,6 +47,10 @@ export async function clearAgentHistory(state: AgentHookState, projectId: string
       projectId,
       durableRunId ? new Set([durableRunId]) : new Set(),
     );
+    if (draft?.sealed && !draft.scope.external && taskFor(projectId) === draft &&
+        draft.owner === (durable?.proposal.agentRunId ?? visibleRunId)) {
+      cancelOwner(projectId, draft.owner);
+    }
     clearStoredServerRun(projectId);
   } catch (error) {
     if (state.hydrationEpochRef.current !== hydrationEpoch) return;
@@ -57,9 +71,12 @@ export async function clearAgentHistory(state: AgentHookState, projectId: string
     }]);
     return;
   }
+  if (state.hydrationEpochRef.current !== hydrationEpoch) return;
   state.llmRef.current = initialAgentMessages();
   state.llmProviderRef.current = PROVIDER;
   state.setProposalStale(false);
+  state.proposalRef.current = null;
+  state.setProposal(null);
   state.setChangeLog([]);
   state.setMessages([]);
   state.replaceContextUsage(null);

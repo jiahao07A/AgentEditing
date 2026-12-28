@@ -1,10 +1,6 @@
 import { useEffect, useRef } from 'react';
 import type { ToolResultPart } from 'ai';
-import {
-  loadChatResult,
-  saveChat,
-  type PersistedChat,
-} from '../persist/projectStore';
+import { loadChatResult, saveChat, type PersistedChat } from '../persist/projectStore';
 import {
   clearProposal,
   loadProposalRecord,
@@ -13,10 +9,7 @@ import {
   type ProposalSettlementOutcome,
   type StoredProposalRecord,
 } from '../persist/proposalStore';
-import {
-  loadExternalProposal,
-  type StoredExternalProposal,
-} from '../persist/externalProposalStore';
+import { loadExternalProposal, type StoredExternalProposal } from '../persist/externalProposalStore';
 import {
   adoptAgentSessionWriteGeneration,
   currentAgentSessionGeneration,
@@ -25,6 +18,7 @@ import { normalizeLlmMessages, prepareMessagesForProvider } from './messages';
 import { normalizeLlmProvider, PROVIDER } from './providerConfig';
 import { ensureAgentRetryMetadata, initialAgentMessages, type DisplayMessage } from './agent-session';
 import { isProposalStale, type Proposal } from './proposal';
+import { brollRestartRequired } from './broll/task';
 import { parseAgentChangeLog } from './changeLog';
 import type { AgentContextUsage } from './context-compaction';
 import { projectToolResultForPersistence } from './runtime-artifact';
@@ -34,10 +28,7 @@ import {
   type ProposalRuntimeStatus,
 } from './runtime-ledger';
 import { settleServerRun } from './serverRunSettleClient';
-import {
-  clearStoredServerRun,
-  readStoredServerRun,
-} from './serverRunSessionStorage';
+import { clearStoredServerRun, readStoredServerRun } from './serverRunSessionStorage';
 import { storedServerRunPreservesHydration } from './serverRunRecovery';
 import {
   loadAgentRuntimeSidecar,
@@ -288,7 +279,10 @@ export async function hydrateAgentSession(
   if (contextUsage) state.replaceContextUsage(contextUsage);
   else state.refreshEstimatedContextUsage();
   state.llmProviderRef.current = PROVIDER;
-  if (pending) state.setProposal(pending);
+  if (pending) {
+    state.setProposal(pending);
+    if (brollRestartRequired(projectId, pending)) state.setProposalStale(true);
+  }
   state.hydratedRef.current = true;
   state.setHydrated(true);
 }
@@ -296,8 +290,14 @@ export async function hydrateAgentSession(
 export function cleanupAgentHydration(
   state: AgentHookState,
   projectId: string,
+  scope: symbol,
   stopLeases: typeof stopAgentRunLeases = stopAgentRunLeases,
 ): void {
+  if (state.hydrationScopeRef.current !== scope) return;
+  state.hydrationScopeRef.current = null;
+  // Epochs also advance when history is cleared. Match the mounted scope
+  // first, then invalidate whatever work still belongs to that scope.
+  state.hydrationEpochRef.current++;
   const activeExecution = state.runningRef.current || state.abortRef.current !== null;
   state.abortRef.current?.abort();
   if (!activeExecution) void stopLeases(projectId);
@@ -312,10 +312,11 @@ export function useAgentHydration(
   stateRef.current = state;
   useEffect(() => {
     if (!enabled) return undefined;
-    let mounted = true;
     const current = stateRef.current;
+    const scope = Symbol();
+    current.hydrationScopeRef.current = scope;
     const hydrationEpoch = ++current.hydrationEpochRef.current;
-    const alive = () => mounted && current.hydrationEpochRef.current === hydrationEpoch;
+    const alive = () => current.hydrationEpochRef.current === hydrationEpoch;
     current.hydratedRef.current = false;
     current.toolFailuresRef.current.clear();
     current.setHydrated(false);
@@ -331,10 +332,7 @@ export function useAgentHydration(
       current.hydratedRef.current = true;
       current.setHydrated(true);
     });
-    return () => {
-      mounted = false;
-      cleanupAgentHydration(current, projectId);
-    };
+    return () => cleanupAgentHydration(current, projectId, scope);
   }, [enabled, projectId, state.refreshEstimatedContextUsage]);
 }
 

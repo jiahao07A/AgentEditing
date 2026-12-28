@@ -40,9 +40,8 @@ export function createAgentChangeSession(
 }
 
 /**
- * Grow a session that is still being written: pool imports land one tool call at a time,
- * and each landing extends the run's single session instead of adding a new row. The
- * rollback target stays the document from before the first landing.
+ * Extend a contiguous series of Agent changes. The caller starts a new row
+ * after a manual edit so rollback only removes the changes in this series.
  */
 export function extendAgentChangeSession(
   session: AgentChangeSession,

@@ -33,6 +33,7 @@ export interface AgentHookState {
   runningRef: MutableValue<boolean>;
   changeLogRef: MutableValue<AgentChangeSession[]>;
   hydratedRef: MutableValue<boolean>;
+  hydrationScopeRef: MutableValue<symbol | null>;
   hydrationEpochRef: MutableValue<number>;
   proposalRef: MutableValue<Proposal | null>;
   abortRef: MutableValue<AbortController | null>;
@@ -59,6 +60,7 @@ export function useAgentState(ctx: AgentContext): AgentHookState {
   const runningRef = useRef(false);
   const changeLogRef = useRef<AgentChangeSession[]>([]);
   const hydratedRef = useRef(false);
+  const hydrationScopeRef = useRef<symbol | null>(null);
   const hydrationEpochRef = useRef(0);
   const proposalRef = useRef<Proposal | null>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -71,7 +73,7 @@ export function useAgentState(ctx: AgentContext): AgentHookState {
   return {
     messages, setMessages, changeLog, setChangeLog, running, setRunning, hydrated, setHydrated,
     proposal, setProposal, proposalStale, setProposalStale,
-    liveTool, setLiveTool, llmRef, llmProviderRef, ctxRef, hydratedRef, hydrationEpochRef,
+    liveTool, setLiveTool, llmRef, llmProviderRef, ctxRef, hydratedRef, hydrationScopeRef, hydrationEpochRef,
     proposalRef, runningRef, changeLogRef, abortRef,
     applyingProposalRef, toolFailuresRef,
     contextUsage: context.usage,
