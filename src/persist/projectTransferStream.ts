@@ -8,6 +8,10 @@ import {
 import { AgentRuntimeImportReader, agentRuntimeRecords } from './agentRuntimeTransfer';
 import type { AgentRuntimeSnapshot } from './agentRuntimeStore';
 import type { PersistedChat } from './projectStore';
+import { rollbackDocuments, transferChangeLog } from './projectChatTransfer';
+import { addDetachedMediaPins, rollbackMediaWasCarried } from './portableProject';
+import { mediaAddressKey } from '../editor/mediaRelinkIdentity';
+import { proposalSharedAssets } from './projectProposalTransfer';
 import type { StoredProposalRecord } from './proposalStore';
 
 const MEDIA_PREFIX = '/media/uploads/';
@@ -127,22 +131,28 @@ export async function* projectExportChunks(
   missing: string[],
 ): AsyncGenerator<Uint8Array> {
   const pins = new Map<string, string | undefined>();
-  for (const { src, sharedSource } of manifest.doc.assets) {
+  const snapshots = [manifest.doc, ...rollbackDocuments(manifest.chat)];
+  const proposalAssets = proposalSharedAssets(manifest.proposal);
+  const assets = [...snapshots.flatMap(doc => doc.assets), ...proposalAssets];
+  for (const { src, sharedSource } of assets) {
     if (!sharedSource) continue;
     const hash = sharedSource.transferHash;
-    pins.set(src, pins.has(src) && pins.get(src) !== hash ? undefined : hash);
+    const key = mediaAddressKey(src);
+    pins.set(key, pins.has(key) && pins.get(key) !== hash ? undefined : hash);
   }
+  addDetachedMediaPins(snapshots, manifest.proposal, pins, proposalAssets);
   yield jsonLine(manifest);
   if (runtime) for await (const record of agentRuntimeRecords(runtime)) yield jsonLine(record);
   for (const src of srcs) {
-    const found = pins.has(src)
-      ? await verifiedPortableMedia(src, pins.get(src))
+    const key = mediaAddressKey(src);
+    const found = pins.has(key)
+      ? await verifiedPortableMedia(src, pins.get(key))
       : await mediaBlobFor(src).catch(() => null);
     if (!found || found.blob.size <= 0 || found.blob.size > MAX_MEDIA_ENTRY_BYTES) {
       missing.push(src);
       continue;
     }
-    const asset = manifest.doc.assets.find((candidate) => candidate.src === src);
+    const asset = assets.find((candidate) => candidate.src === src);
     const entry: ProjectMediaManifestEntry = {
       src, name: found.name, mime: found.mime, bytes: found.blob.size,
       ...(asset?.sourceRevision ? { sourceRevision: asset.sourceRevision } : {}),
@@ -287,9 +297,13 @@ class StreamImportState {
       this.manifest.chat,
       this.manifest.agentRuntime === true,
     );
+    const doc = rewriteDoc(this.manifest.doc, this.replacements);
     return {
       ...this.manifest,
-      doc: rewriteDoc(this.manifest.doc, this.replacements),
+      doc,
+      ...(this.manifest.chat ? { chat: transferChangeLog(this.manifest.chat, this.manifest.doc,
+        doc, snapshot => rewriteDoc(snapshot, this.replacements),
+        snapshot => rollbackMediaWasCarried(snapshot, this.replacements)) } : {}),
       ...(this.manifest.proposal
         ? { proposal: rewriteProposal(this.manifest.proposal, this.replacements) }
         : {}),

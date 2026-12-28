@@ -319,7 +319,8 @@ for (const fps of [30, 25]) {
       assert.equal(placed().sharedSelect?.id, bins.selects[0]!.id);
       const copied = structuredClone(manual.getDoc());
       const imported = copied.assets[0]!;
-      const sha256 = 'a'.repeat(64);
+      const fresh = new Blob(['online footage'], { type: 'video/mp4' });
+      const sha256 = await sha256Blob(fresh);
       imported.sharedSource!.transferHash = sha256;
       const entries = [{ src: imported.src, sha256 }];
       await bindCarriedSources(copied, entries, async () => ({ stamp: 'copy', hash: sha256 }));
@@ -339,8 +340,7 @@ for (const fps of [30, 25]) {
       };
       await pinPortableSources(copied, new Map(), async () => { throw Error('offline'); });
       await exportCopy(false);
-      const fresh = new Blob(['online footage'], { type: 'video/mp4' });
-      await pinPortableSources(copied, new Map(), async () => ({ stamp: 'copy', hash: await sha256Blob(fresh) }));
+      await pinPortableSources(copied, new Map(), async () => ({ stamp: 'copy', hash: sha256 }));
       const original = globalThis.fetch;
       try {
         globalThis.fetch = async (src) => {
@@ -348,11 +348,58 @@ for (const fps of [30, 25]) {
           return new Response(fresh);
         };
         await exportCopy(true);
+        // Reusing the same address cannot replace an already verified source.
+        await pinPortableSources(copied, new Map(), async () => ({ stamp: 'copy', hash: await sha256Blob(blob) }));
+        assert.equal(imported.sharedSource!.transferHash, sha256);
+        globalThis.fetch = async () => new Response(blob);
+        await exportCopy(false);
+        await putMediaBlob(imported.src, fresh, { name: imported.name });
+        await exportCopy(true);
       } finally {
         globalThis.fetch = original;
       }
-      await pinPortableSources(copied, new Map(), async () => ({ stamp: 'copy', hash: await sha256Blob(blob) }));
-      await exportCopy(true);
+      const restricted = { ...bins.selects[0]!, portable: false };
+      const restrictedCopy = structuredClone(manual.getDoc());
+      const restrictedAsset = restrictedCopy.assets[0]!;
+      restrictedAsset.sourceContentHash = sha256;
+      restrictedAsset.sharedSource = { ...restrictedAsset.sharedSource!, selection: restricted, transferHash: sha256 };
+      const restrictedClip = activeTimeline(restrictedCopy).items.find(i => i.id === id)!;
+      delete restrictedClip.sharedSelect;
+      delete restrictedClip.sourceContentHash;
+      const movedSrc = '/media/uploads/relinked-restricted.mp4';
+      for (const src of [restrictedAsset.src, restrictedAsset.src + '?copy=1#v']) {
+        const edit = makeDraft(structuredClone(restrictedCopy));
+        const patch = { src, sourceContentHash: undefined, name: 'renamed' };
+        const change = reuse ? edit.commands.relinkTimelineItem(id, patch)
+          : edit.commands.relinkMediaAsset(restrictedAsset.id, patch);
+        assert.equal(change.changed, false, 'unverified relink to the same restricted address must be rejected');
+        assert.equal(restrictedSources(edit.getDoc()).has(restrictedAsset.src), true);
+      }
+      const detached = makeDraft(structuredClone(restrictedCopy));
+      detached.commands.batch([{ type: 'pool.removeAsset', id: restrictedAsset.id, poolOnly: true }]);
+      const beforeReplace = detached.getDoc();
+      detached.commands.replaceItemMedia(id, restrictedAsset.src + '#preview');
+      assert.equal(detached.getDoc(), beforeReplace, 'a clip-only license cannot be removed by replacing the same source');
+      assert.equal(detached.commands.relinkTimelineItem(id, { src: restrictedAsset.src }).changed, false);
+      const relink = (src: string, hash: string) => {
+        const edit = makeDraft(structuredClone(restrictedCopy));
+        const patch = { src, sourceContentHash: hash };
+        if (reuse) edit.commands.relinkTimelineItem(id, patch);
+        else edit.commands.relinkMediaAsset(restrictedAsset.id, patch);
+        return edit.getDoc();
+      };
+      const moved = relink(movedSrc, sha256);
+      assert.equal(activeTimeline(moved).items.find(i => i.id === id)!.sharedSelect?.portable, false);
+      assert.equal(restrictedSources(moved).has(movedSrc), true);
+      if (!reuse) {
+        assert.equal(moved.assets[0]!.sharedSource?.stamp, restrictedAsset.sharedSource!.stamp);
+        assert.equal(moved.assets[0]!.sharedSource?.transferHash, undefined);
+      }
+      for (const src of [movedSrc, restrictedAsset.src]) {
+        const changed = relink(src, 'b'.repeat(64));
+        assert.equal(activeTimeline(changed).items.find(i => i.id === id)!.sharedSelect, undefined);
+        if (!reuse || src !== restrictedAsset.src) assert.equal(restrictedSources(changed).has(src), false);
+      }
       if (reuse) manual.commands.relinkTimelineItem(id, { src: '/media/uploads/new.mp4' });
       else manual.commands.relinkMediaAsset(registered.asset.id, { src: '/media/uploads/new.mp4' });
       assert.equal(placed().sharedSelect, undefined);
@@ -603,6 +650,16 @@ for (const fps of [30, 25]) {
     sourceIn: 2 * fps,
   };
   const revised = placeShared(revision, replacement);
+  const aliasProject = structuredClone(revision);
+  const alias = { ...replacement.source.asset, id: 'other-master', sourceRevision: 'other-source-revision' };
+  aliasProject.assets.push(alias);
+  const legacy = activeTimeline(aliasProject).items[0]!;
+  legacy.src = alias.src;
+  legacy.sourceAssetId = undefined;
+  legacy.name = 'Edited legacy clip';
+  const aliasResult = placeShared(aliasProject, replacement);
+  assert.equal(activeTimeline(aliasResult).items[0]!.sourceAssetId, alias.id);
+  assert.equal(activeTimeline(aliasResult).items.at(-1)!.sourceAssetId, 'shared-' + replacement.source.id);
   const revisedClip = activeTimeline(revised).items.at(-1)!;
   assert.deepEqual(activeTimeline(revised).items.slice(0, -1), items.slice(0, -1));
   assert.equal(revisedClip.volume, 0);
