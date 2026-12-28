@@ -1,5 +1,5 @@
 import type { TimelineItem, TimelineState, TrackFlags, TransitionItem } from './types';
-import { captionTrackEntries, captionsOnTrack, DEFAULT_WATERMARK, defaultTrackId, isAudioTransition, timelineTrackIds, trackEnd, trackKind } from './types';
+import { captionTrackEntries, captionsOnTrack, DEFAULT_WATERMARK, defaultTrackId, hasLockedClips, isAudioTransition, timelineTrackIds, trackEnd, trackKind } from './types';
 import { reconcileTimelineCaptionReferences } from '../captions/reconcileSources.js';
 import type { Action } from './reducerActions';
 import { placeTrack, withTrackCaptions } from './reducerTimelineHelpers';
@@ -84,6 +84,7 @@ export function applyTrackAction(
       return { ...s, items: [...s.items, copy], selectedId: copy.id, selectedIds: [copy.id] };
     }
     case 'clear':
+      if (hasLockedClips(s)) return s;
       return reconcileTimelineCaptionReferences({
         ...s,
         items: [],

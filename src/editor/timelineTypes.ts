@@ -87,6 +87,12 @@ export function trackKind(s: TimelineState, id: TrackId): TrackKind {
   return s.tracks?.[id]?.kind ?? (prefix === 'A' ? 'audio' : prefix === 'C' ? 'caption' : 'video');
 }
 
+/** Clearing a timeline must either preserve every locked clip or do nothing. */
+export function hasLockedClips(state: TimelineState): boolean {
+  return state.items.some(item => state.tracks?.[item.track]?.locked)
+    || !!state.multicamGroups?.some(group => group.angles.some(angle => state.tracks?.[angle.source.track]?.locked));
+}
+
 /** Current human alias. Video aliases count bottom-up; audio/caption aliases top-down. */
 export function trackAlias(s: TimelineState, id: TrackId): string {
   const ids = timelineTrackIds(s);

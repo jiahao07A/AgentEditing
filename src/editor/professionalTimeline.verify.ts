@@ -85,6 +85,17 @@ const state = (items: TimelineItem[]): TimelineState => ({
   assert.equal(removed.linkGroups, undefined);
 }
 
+// A rejected linked trim must never ripple the requested delta on its own.
+{
+  const linked = state([clip('picture', 'v', 0), clip('voice', 'a', 0, 'audio'), clip('next', 'v', 180)]);
+  linked.linkGroups = [{ id: 'av', itemIds: ['picture', 'voice'], anchorItemId: 'picture', mode: 'linked' }];
+  const locked = { ...linked, tracks: { ...linked.tracks, a: { kind: 'audio' as const, locked: true } } };
+  const trim = { type: 'retime' as const, id: 'picture', durationInFrames: 40, ripple: true };
+  assert.equal(reduce(locked, trim), locked, 'locked companion prevents the trim and ripple');
+  assert.deepEqual(reduce(linked, trim).items.map(item => [item.startFrame, item.durationInFrames]),
+    [[0, 40], [0, 40], [120, 100]], 'accepted trim and ripple must both land');
+}
+
 // Link and unlink each enter project history as exactly one state transaction.
 {
   const base = state([clip('history-v', 'v', 0), clip('history-a', 'a', 0, 'audio')]);
