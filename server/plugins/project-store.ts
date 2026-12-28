@@ -134,6 +134,12 @@ export async function setStoredEntry(key: string, value: unknown, browserOwner?:
         throw new Error('The project is no longer owned by this window. Reconnect before saving the draft.');
       }
       const current = (await sqliteReadEntry(key)).value;
+      if (isProjectStoreRecord(current) && isProjectStoreRecord(value)
+        && typeof current.sessionId === 'string' && current.sessionId === value.sessionId
+        && ['applied', 'rejected', 'cancelled', 'discarded', 'stale', 'failed'].includes(String(current.status))
+        && current.status !== value.status) {
+        throw new Error('This edit session has already finished. Reopen the project to verify its final status.');
+      }
       if (isProjectStoreRecord(current)
         && (current.status === 'drafting' || current.status === 'awaiting_review')
         && (!isProjectStoreRecord(value) || typeof value.sessionId !== 'string'

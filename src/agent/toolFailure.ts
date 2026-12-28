@@ -26,6 +26,12 @@ export function isFailedToolResult(result: unknown): boolean {
     && record.success !== true;
 }
 
+/** A cancelled job may already have written files. Only trust an explicit pre-start result. */
+export function isHandoffCancelledBeforeStart(tool: string, result: unknown): boolean {
+  const record = recordResult(result);
+  return tool === 'submit_export' && record?.aborted === true && record.outcome === 'aborted_before_side_effect';
+}
+
 export function toolFailureReason(result: unknown): string {
   if (result instanceof Error) return result.message.trim() || result.name;
   const record = recordResult(result);

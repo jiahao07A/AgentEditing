@@ -1,4 +1,4 @@
-import { saveExternalProposal } from '../persist/externalProposalStore';
+import { readRegisteredProposal, saveExternalProposal } from '../persist/externalProposalStore';
 import { saveProject } from '../persist/projectStore';
 import { saveAutomaticVersion } from '../persist/versionStore';
 import type { ExternalBridgePersistence } from './external-proposal-apply';
@@ -7,6 +7,7 @@ export const DEFAULT_EXTERNAL_BRIDGE_PERSISTENCE: ExternalBridgePersistence = {
   saveProject,
   saveAutomaticVersion,
   saveExternalProposal,
+  readExternalProposal: readRegisteredProposal,
 };
 
 export const EXTERNAL_PROJECT_INDEX_WARNING =

@@ -1,23 +1,31 @@
 import type { AgentContext } from './context';
 import {
+  assertDraftResumable,
   ExternalEditSessionOutcomeError,
   revisionOf,
   type ExternalEditSession,
   type ExternalEditSessionTerminalStatus,
 } from './external-edit-session';
 import { storedExternalSession } from './external-bridge-session';
-import { isBrollProposal, isProposalStale, type Proposal } from './proposal';
-import { replayActions } from '../editor/store';
+import { isBrollProposal, isProposalStale, replayProposalSelection, type Proposal } from './proposal';
 import type { ProjectDoc } from '../editor/types';
 import { saveProject } from '../persist/projectStore';
 import { saveAutomaticVersion } from '../persist/versionStore';
-import { saveExternalProposal } from '../persist/externalProposalStore';
-import { commitProposalDocument } from './proposal-commit';
+import { saveExternalProposal, type StoredExternalProposal } from '../persist/externalProposalStore';
+import { sameStoredValue } from '../persist/sharedKvPending';
+import { commitProposalDocument, publishEditorDoc } from './proposal-commit';
 
 export interface ExternalBridgePersistence {
   saveProject: typeof saveProject;
   saveAutomaticVersion: typeof saveAutomaticVersion;
   saveExternalProposal: typeof saveExternalProposal;
+  readExternalProposal?: (projectId: string) => Promise<StoredExternalProposal | null>;
+}
+
+export class UnconfirmedProposalPublicationError extends ExternalEditSessionOutcomeError {
+  constructor() {
+    super('failed', '提案终态无法核实。请重新打开工程核对，禁止重复执行。');
+  }
 }
 
 interface CommitExternalProposalInput {
@@ -29,6 +37,7 @@ interface CommitExternalProposalInput {
   readonly exposeProposal: boolean;
   readonly signal?: AbortSignal;
   readonly context: AgentContext;
+  readonly isCurrent?: () => boolean;
   readonly persistence: ExternalBridgePersistence;
   readonly publishStale: () => void;
   readonly markTerminal: (
@@ -45,6 +54,10 @@ export type ExternalProposalCommitResult =
     readonly indexUpdated: boolean;
   };
 
+function editorMounted(input: CommitExternalProposalInput): boolean {
+  return input.isCurrent?.() !== false && input.context.commands.isMounted?.() !== false;
+}
+
 interface LiveApplyInterruption {
   readonly status: 'cancelled' | 'stale' | 'failed';
   readonly latestDoc: ProjectDoc;
@@ -54,13 +67,18 @@ function applyLiveResultIfCurrent(
   input: CommitExternalProposalInput,
   expectedRevision: string,
   result: ProjectDoc,
-): LiveApplyInterruption | null {
+): LiveApplyInterruption | { rollback: () => boolean } {
   const latestDoc = input.context.getDoc();
   if (input.signal?.aborted) return { status: 'cancelled', latestDoc };
   if (revisionOf(latestDoc) !== expectedRevision) return { status: 'stale', latestDoc };
   try {
-    input.context.commands.applyDoc(result);
-    return null;
+    const { commands } = input.context;
+    if (commands.publishDocWithRollback) {
+      const rollback = commands.publishDocWithRollback(latestDoc, result);
+      return rollback ? { rollback } : { status: 'failed', latestDoc };
+    }
+    if (!publishEditorDoc(commands, latestDoc, result)) return { status: 'failed', latestDoc };
+    return { rollback: () => input.context.getDoc() === result && publishEditorDoc(commands, result, latestDoc) };
   } catch {
     return { status: 'failed', latestDoc };
   }
@@ -82,31 +100,30 @@ async function restoreInterruptedApplyBeforePublication(
   );
 }
 
-function rollbackLiveResult(
-  input: CommitExternalProposalInput,
-  result: ProjectDoc,
-  previous: ProjectDoc,
-): ProjectDoc {
-  const latestDoc = input.context.getDoc();
-  if (revisionOf(latestDoc) !== revisionOf(result)) return latestDoc;
-  input.context.commands.applyDoc(previous);
-  return previous;
-}
-
 async function publishAppliedProposal(
   input: CommitExternalProposalInput,
   operationCount: number,
-  previous: ProjectDoc,
-  result: ProjectDoc,
+  rollback: () => boolean,
 ): Promise<void> {
+  const applied = storedExternalSession(input.session, 'applied', operationCount);
   try {
-    await input.persistence.saveExternalProposal(
-      input.projectId,
-      storedExternalSession(input.session, 'applied', operationCount),
-    );
+    await input.persistence.saveExternalProposal(input.projectId, applied);
   } catch {
-    const restoredDoc = rollbackLiveResult(input, result, previous);
-    const restored = await input.persistence.saveProject(input.projectId, restoredDoc);
+    const current = await input.persistence.readExternalProposal?.(input.projectId).catch(() => null);
+    if (!current?.proposal || current.sessionId !== applied.sessionId || current.baseRevision !== applied.baseRevision
+      || current.proposal.id !== input.proposal.id || current.operationCount !== applied.operationCount
+      || !sameStoredValue(current.proposal.options, input.proposal.options)) {
+      throw new UnconfirmedProposalPublicationError();
+    }
+    if (current.status === 'applied' && current.appliedOperationCount === operationCount) return;
+    if (current.status !== 'awaiting_review') throw new UnconfirmedProposalPublicationError();
+    let pending: Promise<void> | undefined;
+    while ((pending = input.context.commands.waitForPendingEdits?.())) await pending;
+    if (!editorMounted(input)) {
+      throw new ExternalEditSessionOutcomeError('failed', 'The editor closed before proposal publication. Reopen the project to verify the recovery point.');
+    }
+    const rolledBack = rollback();
+    const restored = await input.persistence.saveProject(input.projectId, input.context.getDoc());
     if (!restored.saved) {
       await input.markTerminal('failed');
       throw new ExternalEditSessionOutcomeError(
@@ -116,7 +133,9 @@ async function publishAppliedProposal(
     }
     throw new ExternalEditSessionOutcomeError(
       'failed',
-      'The proposal commit could not be published; the latest project was restored and the proposal remains pending.',
+      rolledBack
+        ? 'The proposal commit could not be published; the latest project was restored and the proposal remains pending.'
+        : 'The proposal commit could not be published. Newer editor changes were preserved. Verify the project before retrying the pending proposal.',
     );
   }
 }
@@ -125,6 +144,10 @@ async function publishAppliedProposal(
 export async function commitExternalProposal(
   input: CommitExternalProposalInput,
 ): Promise<ExternalProposalCommitResult> {
+  assertDraftResumable(input.session);
+  let pending: Promise<void> | undefined;
+  while ((pending = input.context.commands.waitForPendingEdits?.())) await pending;
+  if (!editorMounted(input)) throw new ExternalEditSessionOutcomeError('cancelled', 'The editor was closed.');
   const currentDoc = input.context.getDoc();
   if ((!input.force || isBrollProposal(input.proposal)) && isProposalStale(input.proposal, currentDoc)) {
     if (input.exposeProposal) {
@@ -137,9 +160,7 @@ export async function commitExternalProposal(
       `Edit session ${input.session.id} is stale; begin a new session.`,
     );
   }
-  const chosen = input.proposal.options[0].operations
-    .filter((_, index) => input.selected.has(index));
-  const result = replayActions(currentDoc, chosen.flatMap((operation) => operation.actions));
+  const { chosen, result } = replayProposalSelection(input.proposal, input.selected, currentDoc);
   const expectedRevision = revisionOf(currentDoc);
   const committed = await commitProposalDocument({
     actions: chosen.flatMap(op => op.actions),
@@ -152,8 +173,9 @@ export async function commitExternalProposal(
     deferConfirmation: true,
     saveVersion: input.persistence.saveAutomaticVersion,
     saveDoc: input.persistence.saveProject,
-    getDoc: () => input.context.getDoc(),
-    isCurrent: () => revisionOf(input.context.getDoc()) === expectedRevision,
+    getDoc: () => editorMounted(input) ? input.context.getDoc() : null,
+    isCurrent: () => editorMounted(input) && revisionOf(input.context.getDoc()) === expectedRevision,
+    waitForEdits: input.context.commands.waitForPendingEdits,
   });
   if (committed.status === 'save-failed') {
     throw new ExternalEditSessionOutcomeError(
@@ -162,13 +184,14 @@ export async function commitExternalProposal(
     );
   }
   if (committed.status === 'restore-failed') {
-    await input.markTerminal('failed');
+    if (editorMounted(input)) await input.markTerminal('failed');
     throw new ExternalEditSessionOutcomeError(
       'failed',
       'The edited project could not be restored after its live commit was interrupted. Reload before continuing.',
     );
   }
   if (committed.status !== 'saved') {
+    if (!editorMounted(input)) throw new ExternalEditSessionOutcomeError('cancelled', 'The editor was closed.');
     if (committed.status === 'stale' && input.exposeProposal) {
       input.publishStale();
       return { status: 'stale-exposed' };
@@ -180,8 +203,11 @@ export async function commitExternalProposal(
         : `Edit session ${input.session.id} became stale while applying; the proposal remains pending.`,
     );
   }
-  const interruption = applyLiveResultIfCurrent(input, expectedRevision, result);
-  if (interruption) {
+  while ((pending = input.context.commands.waitForPendingEdits?.())) await pending;
+  if (!editorMounted(input)) throw new ExternalEditSessionOutcomeError('failed', 'The editor closed before proposal publication. Reopen the project to verify the recovery point.');
+  const publication = applyLiveResultIfCurrent(input, expectedRevision, result);
+  if ('status' in publication) {
+    const interruption = publication;
     try {
       await restoreInterruptedApplyBeforePublication(input, interruption);
     } finally {
@@ -200,9 +226,9 @@ export async function commitExternalProposal(
     );
   }
   try {
-    await publishAppliedProposal(input, chosen.length, currentDoc, result);
+    await publishAppliedProposal(input, chosen.length, publication.rollback);
   } catch (error) {
-    await committed.broll?.reconcileRollback();
+    if (!(error instanceof UnconfirmedProposalPublicationError)) await committed.broll?.reconcileRollback();
     throw error;
   }
   committed.broll?.confirmed();

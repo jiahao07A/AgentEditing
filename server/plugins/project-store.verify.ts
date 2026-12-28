@@ -97,6 +97,10 @@ async function verifyConcurrentProjectIndexUpdates(): Promise<void> {
   await assert.rejects(setStoredEntry(key, { ...other, status: 'cancelled' }), /active draft/);
   assert.deepEqual((await getStoredEntry(key)).value, pending);
   await setStoredEntry(key, { ...pending, status: 'rejected' });
+  for (const status of ['drafting', 'awaiting_review', 'applied', 'cancelled']) {
+    await assert.rejects(setStoredEntry(key, { ...pending, status }), /already finished/);
+  }
+  assert.deepEqual((await getStoredEntry(key)).value, { ...pending, status: 'rejected' });
   await setStoredEntry(key, other);
   assert.deepEqual((await getStoredEntry(key)).value, other);
   const { withSerializedProjectStore } = await import('./project-store.ts');

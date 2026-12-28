@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import { ExternalCallCancellationRegistry } from './external-call-cancellation';
-import type { ExternalBridgeBinding } from './external-bridge-runtime';
+import { ExternalBridgeRuntime, type ExternalBridgeBinding } from './external-bridge-runtime';
+import { ExternalSessionRunLedger } from './external-run-ledger';
+import { loadAgentRuntimeSidecar } from '../persist/agentRuntimeStore';
+import { makeDraft } from '../editor/store';
+import { activeTimeline } from '../editor/types';
+import type { StoredExternalProposal } from '../persist/externalProposalStore';
 import {
   externalBridgeCanStart,
   type ExternalBridgeReadinessToken,
@@ -356,3 +361,125 @@ await cHydration;
 assert.equal(cHydrateCount, 0);
 assert.equal(readyRuntimeToken, tokenB, 'unmounted hydration cannot publish readiness or leak a bridge');
 assert.deepEqual(bridgeStarts, ['editor-a', 'editor-b']);
+
+// These interruptions happen after validation but before the new session
+// becomes visible. No late begin may leak ownership into the next call.
+for (const stage of ['start', 'save', 'disconnect-start', 'disconnect-save', 'switch', 'parallel'] as const) {
+  const projectId = 'cancel-begin-' + stage;
+  const live = makeDraft(base);
+  const reached = Promise.withResolvers<void>();
+  const gate = Promise.withResolvers<void>();
+  const statuses: string[] = [];
+  let currentProject = projectId;
+  const runtime = new ExternalBridgeRuntime(projectId, 'editor', () => ({
+    commands: live.commands, getState: live.getState, getDoc: live.getDoc,
+    getCreativeMode: () => null, templates: [], audio: [], getProjectId: () => currentProject,
+  }), () => undefined, {
+    saveAutomaticVersion: async () => null, saveProject: async () => { throw Error('unexpected save'); },
+    saveExternalProposal: async (_, record) => {
+      statuses.push(record.status);
+      if (stage.endsWith('save') && statuses.length === 1) { reached.resolve(); await gate.promise; }
+    },
+  });
+  const original = ExternalSessionRunLedger.start;
+  const controller = new AbortController();
+  let first = true;
+  ExternalSessionRunLedger.start = async (...args) => {
+    const run = await original.apply(ExternalSessionRunLedger, args);
+    if (first && args[0] === projectId && !stage.endsWith('save')) {
+      first = false;
+      reached.resolve();
+      await gate.promise;
+    }
+    return run;
+  };
+  try {
+    const begin = () => runtime.execute('begin_edit_session', {}, runtime.binding());
+    const pending = runtime.execute('begin_edit_session', {}, runtime.binding(), controller.signal);
+    await reached.promise;
+    if (stage === 'parallel') await assert.rejects(begin(), /already|processing|starting|正在/);
+    else if (stage.startsWith('disconnect')) await runtime.disconnect();
+    else if (stage === 'switch') currentProject = 'other';
+    else controller.abort();
+    gate.resolve();
+    if (stage === 'parallel') {
+      await pending;
+      assert.deepEqual(statuses, ['drafting']);
+    } else {
+      await assert.rejects(pending, (error: unknown) =>
+        error instanceof ExternalEditSessionOutcomeError && error.outcome === 'cancelled', stage);
+      assert.deepEqual(statuses, stage.endsWith('save') ? ['drafting', 'cancelled'] : [], stage);
+      assert.equal((await loadAgentRuntimeSidecar(projectId)).runs[0]?.status, 'aborted', stage);
+      currentProject = projectId;
+      assert.deepEqual(await runtime.execute('list_edit_sessions', {}, runtime.binding()), [], stage);
+      const next = await begin() as { status: string };
+      assert.equal(next.status, 'drafting', stage);
+    }
+  } finally {
+    gate.resolve();
+    ExternalSessionRunLedger.start = original;
+    await runtime.disconnect();
+  }
+}
+
+// A cancelled review must not turn into a fresh automatic approval on reconnect.
+for (const stage of ['checkpoint', 'version', 'write', 'disconnect', 'published'] as const) {
+  const projectId = 'review-cancellation-' + stage;
+  const live = makeDraft(base);
+  const controller = new AbortController();
+  const records: StoredExternalProposal[] = [];
+  const writes: number[] = [];
+  const saving = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let visible = false;
+  const editor = (name: string) => new ExternalBridgeRuntime(projectId, name, () => ({
+    commands: live.commands, getState: live.getState, getDoc: live.getDoc,
+    getCreativeMode: () => null, templates: [], audio: [], getProjectId: () => projectId,
+  }), snapshot => { visible = !!snapshot.proposal; }, {
+    saveAutomaticVersion: async () => {
+      if (stage === 'version') controller.abort();
+      if (stage === 'disconnect') { saving.resolve(); await release.promise; }
+      return null;
+    },
+    saveProject: async (_, doc) => {
+      writes.push(activeTimeline(doc).width);
+      if (stage === 'write') controller.abort();
+      return { projectId, revision: writes.length, epoch: 1, status: 'saved', saved: true, indexUpdated: true };
+    },
+    saveExternalProposal: async (_, record) => {
+      records.push(structuredClone(record));
+      if ((stage === 'checkpoint' && record.status === 'awaiting_review')
+          || (stage === 'published' && record.status === 'applied')) controller.abort();
+    },
+  });
+  const runtime = editor('before');
+  const { editSessionId } = await runtime.execute('begin_edit_session', { approvalMode: 'auto' },
+    runtime.binding()) as { editSessionId: string };
+  await runtime.execute('set_aspect_ratio', { editSessionId, ratio: '1:1' }, runtime.binding());
+  const review = runtime.execute('review_edit_session', { editSessionId }, runtime.binding(), controller.signal);
+  if (stage === 'disconnect') {
+    await saving.promise;
+    controller.abort();
+    await runtime.disconnect();
+    release.resolve();
+  }
+  if (stage === 'published') await review;
+  else await assert.rejects(review, (error: unknown) =>
+    error instanceof ExternalEditSessionOutcomeError && error.outcome === 'cancelled');
+  await runtime.disconnect();
+  const restored = editor('after');
+  await restored.hydrate(records.at(-1)!);
+  const details = await restored.execute('get_edit_session', { editSessionId }, restored.binding()) as
+    { status: string; approvalMode: string };
+  const expected = stage === 'published' ? 'applied' : stage === 'disconnect' ? 'awaiting_review' : 'cancelled';
+  assert.equal(details.status, expected, stage);
+  assert.equal(records.at(-1)?.status, expected, stage);
+  if (stage === 'disconnect') {
+    assert.equal(details.approvalMode, 'manual', 'an interrupted automatic call cannot approve on reload');
+    assert.equal(visible, true);
+    await restored.reject();
+  }
+  assert.deepEqual(writes, stage === 'write' ? [1080, 1920] : stage === 'published' ? [1080] : [], stage);
+  assert.equal(activeTimeline(live.getDoc()).width, stage === 'published' ? 1080 : 1920, stage);
+  await restored.disconnect();
+}

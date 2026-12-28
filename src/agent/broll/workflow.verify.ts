@@ -21,6 +21,7 @@ import {
   reviewExternalEditSession,
 } from '../external-edit-session';
 import { commitExternalProposal } from '../external-proposal-apply';
+import { storedExternalSession } from '../external-bridge-session';
 import { restoreRound } from './commit';
 import { taskFor, revoke, backgroundGaps, brollRestartRequired, canPlace } from './task';
 import { projectServerRunToolResult } from '../serverRunToolResult';
@@ -690,6 +691,7 @@ for (const fps of [30, 25]) {
       markTerminal: async () => assert.fail(),
       persistence: {
         saveAutomaticVersion: async () => assert.fail(),
+        readExternalProposal: async () => storedExternalSession(pending),
         saveExternalProposal: async (_id, value) => {
           if (failPublication) throw Error('test publication failure');
           published.push(String(value.status));
