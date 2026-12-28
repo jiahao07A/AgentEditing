@@ -21,7 +21,7 @@ import {
   resolveStreamPlan,
   type NormalizeEncodeContext,
 } from './normalize-media.ts';
-import { postNormalize, probeVideoFixture, waitFor } from './normalize-media-verify-helpers.ts';
+import { normalizeTestFetch, postNormalize, probeVideoFixture, waitFor } from './normalize-media-verify-helpers.ts';
 import { isIsolatedDevProfile, runtimeProfile } from '../runtime-profile.ts';
 
 assert.equal(parseFrameRate('30/1'), 30);
@@ -325,7 +325,7 @@ try {
     ['null', 400],
     [JSON.stringify({ src: 'x'.repeat(9_000) }), 413],
   ] as const) {
-    const response = await fetch(`${origin}/api/normalize-media`, {
+    const response = await normalizeTestFetch(`${origin}/api/normalize-media`, {
       method: 'POST', headers: { 'content-type': 'application/json' }, body,
     });
     assert.equal(response.status, status, await response.text());
@@ -369,7 +369,7 @@ try {
   assert.ok(Math.abs(vfr.durationSeconds - outputVfrProbe.duration) < 0.1);
 
 
-  const multipartResponse = await fetch(`${origin}/upload/multipart/init`, {
+  const multipartResponse = await normalizeTestFetch(`${origin}/upload/multipart/init`, {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
@@ -385,13 +385,13 @@ try {
   assert.equal(multipartResponse.status, 200, multipartText);
   const multipart = JSON.parse(multipartText) as { uploadId: string; maxBytes: number };
   assert.equal(multipart.maxBytes, DEFAULT_UPLOAD_MAX_BYTES);
-  const abortResponse = await fetch(`${origin}/upload/multipart?uploadId=${multipart.uploadId}`, {
+  const abortResponse = await normalizeTestFetch(`${origin}/upload/multipart?uploadId=${multipart.uploadId}`, {
     method: 'DELETE',
     headers: { origin },
   });
   assert.equal(abortResponse.status, 200, await abortResponse.text());
 
-  const acceptedResponse = await fetch(`${origin}/api/normalize-media`, {
+  const acceptedResponse = await normalizeTestFetch(`${origin}/api/normalize-media`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ src: '/media/uploads/compatible-large-frame.mp4' }),
@@ -408,7 +408,7 @@ try {
   assert.equal(accepted.path, '/media/uploads/compatible-large-frame.mp4');
   assert.deepEqual([accepted.width, accepted.height], [2048, 1152]);
 
-  const audioOnlyResponse = await fetch(`${origin}/api/normalize-media`, {
+  const audioOnlyResponse = await normalizeTestFetch(`${origin}/api/normalize-media`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ src: '/media/uploads/compatible-video-pcm-audio.mov', targetFps: 24 }),
@@ -450,7 +450,7 @@ try {
   assert.equal(outputStreams.find((stream) => stream.codec_type === 'audio')?.codec_name, 'aac');
 
   await copyFile(sourcePath, join(testDir, 'explicitly-optimized.mp4'));
-  const optimizedResponse = await fetch(`${origin}/api/normalize-media`, {
+  const optimizedResponse = await normalizeTestFetch(`${origin}/api/normalize-media`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
