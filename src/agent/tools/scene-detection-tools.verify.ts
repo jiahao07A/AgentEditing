@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import type { AgentContext } from '../context';
 import type { AtomicAction } from '../../editor/reduce';
 import { execSceneDetectionTool } from './scene-detection-tools';
+import { execReframeTool } from './reframe-tools';
 
 const batches: Array<{ actions: AtomicAction[]; label?: string }> = [];
 const item = {
@@ -63,6 +64,63 @@ try {
     assert.equal(splitActions[0]!.atFrame, 130);
     assert.equal(splitActions[1]!.id, splitActions[0]!.newId);
     assert.equal(splitActions[1]!.atFrame, 190);
+  }
+  const similar = { ...ctx, getState: () => ({ ...ctx.getState(), items: [{ ...item, id: item.id + '_other' }, item] }) };
+  const exact = await execSceneDetectionTool('detect_scenes', { itemId: item.id, apply: 'split' }, similar) as { itemId: string };
+  assert.equal(exact.itemId, item.id);
+  const beforeReject = batches.length;
+  const source = ctx.getDoc().assets[0]!;
+  const named = { ...item, name: source.name };
+  const duplicates = { ...ctx,
+    getDoc: () => ({ ...ctx.getDoc(), assets: [source, { ...source, id: 'other_master', name: 'Other master' }] }),
+    getState: () => ({ ...ctx.getState(), items: [named] }),
+  };
+  const wrongMaster = await execSceneDetectionTool('detect_scenes', {
+    itemId: item.id, assetId: 'other_master', apply: 'split',
+  }, duplicates) as { error?: string };
+  assert.match(wrongMaster.error ?? '', /same source/);
+  assert.equal(batches.length, beforeReject);
+  const report = await execSceneDetectionTool('detect_scenes', { itemId: item.id, assetId: source.id },
+    { ...duplicates, getState: () => ({ ...duplicates.getState(), tracks: { v1: { kind: 'video', locked: true } } }) },
+  ) as { ok?: boolean; appliedCount?: number };
+  assert.equal(report.ok, true, 'locked tracks remain available for read-only scene analysis');
+  assert.equal(report.appliedCount, 0);
+  for (const args of [{ itemId: 'item_' }, { itemId: item.id, assetId: 'missing' }]) {
+    const rejected = await execSceneDetectionTool('detect_scenes', { ...args, apply: 'split' }, similar) as { error?: string };
+    assert.match(rejected.error ?? '', /ambiguous|not found/);
+    assert.equal(batches.length, beforeReject);
+  }
+  const analysis = globalThis.fetch;
+  let current = item;
+  globalThis.fetch = async (...args) => {
+    current = { ...item, startFrame: 500 };
+    return analysis(...args);
+  };
+  const moved = await execSceneDetectionTool('detect_scenes', { itemId: item.id, apply: 'markers' }, {
+    ...ctx, getState: () => ({ ...ctx.getState(), items: [current] }),
+  }) as { error?: string };
+  assert.match(moved.error ?? '', /changed/);
+  assert.equal(batches.length, beforeReject, 'never apply stale analysis to a moved source window');
+  // Reframing must resolve the target before attempting pixel sampling.
+  const previousVideo = Object.getOwnPropertyDescriptor(globalThis, 'HTMLVideoElement');
+  const previousDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  try {
+    Object.defineProperty(globalThis, 'HTMLVideoElement', { configurable: true, value: class {} });
+    Object.defineProperty(globalThis, 'document', { configurable: true, value: {
+      createElement: () => { throw Error('should not decode any clip'); },
+    } });
+    const ambiguous = await execReframeTool('auto_reframe', { itemId: 'item_' }, similar) as { error?: string };
+    assert.match(ambiguous.error ?? '', /ambiguous/);
+    const mixed = { ...ctx, getState: () => ({ ...ctx.getState(), items: [
+      { ...item, id: item.id + '_other' }, { ...item, kind: 'audio' as const },
+    ] }) };
+    const wrongKind = await execReframeTool('auto_reframe', { itemId: item.id }, mixed) as { error?: string };
+    assert.match(wrongKind.error ?? '', /视频 clip/);
+  } finally {
+    if (previousVideo) Object.defineProperty(globalThis, 'HTMLVideoElement', previousVideo);
+    else Reflect.deleteProperty(globalThis, 'HTMLVideoElement');
+    if (previousDocument) Object.defineProperty(globalThis, 'document', previousDocument);
+    else Reflect.deleteProperty(globalThis, 'document');
   }
   console.log('scene-detection-tools.check: ok');
 } finally {

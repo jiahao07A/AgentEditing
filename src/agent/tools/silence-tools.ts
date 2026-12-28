@@ -4,29 +4,42 @@ export { SILENCE_TOOL_SCHEMAS, SILENCE_TOOL_NAMES } from './schemas/silence-tool
 // Edit in src/editor/silenceRebuild.ts(split/remove string batch, one step undo,
 // Co-orbital ripple closure). The word-level path for transcribing clip belongs to clean_script, which is a gatekeeper here.
 import type { AgentContext } from '../context';
-import type { TimelineItem } from '../../editor/types';
-import type { Action } from '../../editor/reduce';
+import { activeTimeline, type TimelineItem } from '../../editor/types';
+import { projectReduce, type Action } from '../../editor/reduce';
+import { linkedItemIds } from '../../editor/linkGroups';
 import { analyzeClipSilence, type SilenceSpan } from '../../audio/silence';
-import { sourceRevisionOf } from '../../editor/mediaSourceRevision';
+import { captureTimelineItemSource } from '../../editor/mediaSourceRevision';
+import { timelineItemAssetId } from '../../editor/mediaAssetUsage';
 import { vadSilenceRemovalEnabled } from '../../audio/vadPreference';
 import { planSilenceRemoval, silenceRemovalBlocker, spansToLocalCuts } from '../../editor/silenceRebuild';
+import { AmbiguousIdError, resolveById } from './timeline-target';
+import { agentExportSignal } from './export-signal';
 
 type Args = Record<string, unknown>;
 
 type SilenceTargetItem = TimelineItem & { kind: 'video' | 'audio' };
 
 function targetItems(ctx: AgentContext, itemId: unknown): SilenceTargetItem[] | { error: string } {
+  const items = ctx.getState().items;
+  const hasAudio = (item: TimelineItem): item is SilenceTargetItem => item.kind === 'video' || item.kind === 'audio';
+  if (itemId === undefined) return items.filter(hasAudio);
   const q = typeof itemId === 'string' ? itemId.trim() : '';
-  const clips = ctx.getState().items.filter(
-    (item): item is SilenceTargetItem => item.kind === 'video' || item.kind === 'audio',
-  );
-  if (!q) return clips;
-  const match = clips.find((it) => it.id === q || it.id.startsWith(q));
-  return match ? [match] : { error: `no audio/video clip ${q}` };
+  if (!q) return { error: 'itemId must be a non-empty clip ID' };
+  try {
+    const item = resolveById(items, q, 'item');
+    return item && hasAudio(item) ? [item] : { error: `no audio/video clip ${q}` };
+  } catch (error) {
+    if (error instanceof AmbiguousIdError) return { error: error.message };
+    throw error;
+  }
 }
 
 export async function execSilenceTool(name: string, args: Args, ctx: AgentContext): Promise<unknown> {
   if (name !== 'remove_silence') return { error: `unknown tool ${name}` };
+  const signal = agentExportSignal(ctx);
+  if (signal.aborted) return { status: 'cancelled' };
+  const targets = targetItems(ctx, args.itemId);
+  if ('error' in targets) return targets;
   if (!vadSilenceRemovalEnabled()) {
     return {
       ok: true,
@@ -39,53 +52,63 @@ export async function execSilenceTool(name: string, args: Args, ctx: AgentContex
     minSilenceMs: typeof args.minSilenceMs === 'number' ? args.minSilenceMs : undefined,
     padMs: typeof args.padMs === 'number' ? args.padMs : undefined,
   };
-  const targets = targetItems(ctx, args.itemId);
-  if ('error' in targets) return targets;
   const state = ctx.getState();
+  const doc = ctx.getDoc();
   const fps = state.fps;
 
   const skipped: Array<{ itemId: string; note: string }> = [];
   const edited: Array<{ itemId: string; removedSec: number; cuts: Array<{ fromSec: number; toSec: number }> }> = [];
   const allActions: Action[] = [];
   const spanCache = new Map<string, Promise<SilenceSpan[]>>();
-  const assetsBySrc = new Map((ctx.getDoc().assets ?? [])
-    .filter((asset) => !!asset.src)
-    .map((asset) => [asset.src, asset]));
-  /** The number of frames deleted from the previous clip on the same track → Shift left by this amount before planning subsequent clips.*/
-  const trackShift = new Map<string, number>();
+  const assets = doc.assets ?? [];
+  let draft = doc;
 
   const ordered = [...targets].sort((a, b) => a.track === b.track ? a.startFrame - b.startFrame : String(a.track).localeCompare(String(b.track)));
   for (const item of ordered) {
+    if (signal.aborted) return { status: 'cancelled' };
+    if (args.dryRun !== true && state.tracks?.[item.track]?.locked) {
+      skipped.push({ itemId: item.id, note: '目标片段所在轨道已锁定' });
+      continue;
+    }
+    // The ordinary remove action expands to every linked member. This VAD
+    // only reviewed the target's audio, so it cannot approve companion clips.
+    if (linkedItemIds(state, [item.id]).length > 1) {
+      skipped.push({ itemId: item.id, note: '片段与其他片段联动，静音分析无法确认联动片段可安全删除' });
+      continue;
+    }
     const blocker = silenceRemovalBlocker(item);
     if (blocker) {
       skipped.push({ itemId: item.id, note: blocker });
       continue;
     }
     try {
-      const asset = assetsBySrc.get(item.src!);
-      const sourceRevision = sourceRevisionOf(asset ?? {
-        src: item.src!,
-        name: item.name,
-        kind: item.kind,
-        sourceRevision: item.sourceRevision,
-        durationInFrames: item.durationInFrames,
-      });
-      const cacheKey = `${item.src!}:${sourceRevision}`;
+      const linkedId = timelineItemAssetId(item, assets);
+      const asset = assets.find(candidate => candidate.id === linkedId && candidate.src === item.src);
+      const { src, sourceRevision } = captureTimelineItemSource(item, asset ? assets : []);
+      const assetId = asset?.id ?? JSON.stringify(['timeline-clip', doc.activeTimelineId, item.id]);
+      const cacheKey = JSON.stringify([assetId, src, sourceRevision]);
       if (!spanCache.has(cacheKey)) {
-        spanCache.set(cacheKey, analyzeClipSilence(item.src!, params, {
-          assetId: asset?.id ?? item.id,
+        spanCache.set(cacheKey, analyzeClipSilence(src, params, {
+          assetId,
           sourceRevision,
           featureEnabled: true,
+          signal,
         }));
       }
       const spans = await spanCache.get(cacheKey)!;
       const cuts = spansToLocalCuts(item, spans, fps);
       if (!cuts.length) continue;
-      const shifted = { ...item, startFrame: item.startFrame - (trackShift.get(item.track) ?? 0) };
-      const plan = planSilenceRemoval(shifted, cuts, () => crypto.randomUUID());
+      const current = activeTimeline(draft).items.find(candidate => candidate.id === item.id);
+      if (!current) continue;
+      const plan = planSilenceRemoval(current, cuts, () => crypto.randomUUID());
       if (!plan.actions.length) continue;
+      const next = projectReduce(draft, { type: 'batch', actions: plan.actions, requireAll: true });
+      if (next === draft) {
+        skipped.push({ itemId: item.id, note: '波纹删除无法完整应用，可能涉及锁定轨道或联动冲突' });
+        continue;
+      }
+      draft = next;
       allActions.push(...plan.actions);
-      trackShift.set(item.track, (trackShift.get(item.track) ?? 0) + plan.removedFrames);
       edited.push({
         itemId: item.id,
         removedSec: Math.round((plan.removedFrames / fps) * 100) / 100,
@@ -99,10 +122,15 @@ export async function execSilenceTool(name: string, args: Args, ctx: AgentContex
     }
   }
 
+  if (signal.aborted) return { status: 'cancelled' };
+  if (args.dryRun !== true && (ctx.getDoc() !== doc
+    || ordered.some(item => !state.tracks?.[item.track]?.locked && ctx.getState().tracks?.[item.track]?.locked))) {
+    return { error: 'timeline or clip changed during silence analysis; retry' };
+  }
   if (args.dryRun === true) {
     return { ok: true, dryRun: true, wouldEdit: edited, ...(skipped.length ? { skipped } : {}) };
   }
-  if (allActions.length) ctx.commands.batch(allActions, '删除静音');
+  if (allActions.length) ctx.commands.batch(allActions, '删除静音', true);
   return {
     ok: true,
     edited,

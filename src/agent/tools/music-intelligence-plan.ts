@@ -6,6 +6,7 @@ import {
   type TimelineItem,
   type TimelineState,
 } from '../../editor/types';
+import { timelineItemAssetId } from '../../editor/mediaAssetUsage';
 import {
   sourceFramesToTimelineFrames,
   sourceWindowForTimelineRange,
@@ -101,14 +102,9 @@ function resolvePrefix<T extends { readonly id: string }>(
 }
 
 function resolveAssetForItem(item: TimelineItem, assets: readonly MediaAsset[]): MediaAsset {
-  if (item.sourceAssetId) {
-    const byId = assets.find((asset) => asset.id === item.sourceAssetId);
-    if (byId) return byId;
-  }
-  if (item.src) {
-    const bySource = assets.filter((asset) => asset.src === item.src);
-    if (bySource.length === 1 && bySource[0]) return bySource[0];
-  }
+  const assetId = timelineItemAssetId(item, assets);
+  const asset = assets.find((candidate) => candidate.id === assetId);
+  if (asset) return asset;
   throw new Error(`clip ${item.id} is not linked to a unique media-pool asset; relink it before music analysis`);
 }
 

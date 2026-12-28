@@ -8,6 +8,8 @@ import {
 } from '../../reframe/detect';
 import { focalFramesFromGeometry } from '../../reframe/geometry-focus';
 import { analyzeAssetGeometry } from '../../geometry/visual-geometry';
+import { timelineItemAssetId } from '../../editor/mediaAssetUsage';
+import { AmbiguousIdError, resolveById } from './timeline-target';
 
 // auto_reframe — Custom tool.
 // reframe originally only had the "write/render" infrastructure (builtin:zoom + reserved
@@ -17,13 +19,6 @@ import { analyzeAssetGeometry } from '../../geometry/visual-geometry';
 // Let a cropping window like 16:9→9:16 follow the subject. Pixel sampling can only be run in the browser (headless and graceful error reporting).
 
 type Args = Record<string, unknown>;
-
-/** Prefix matching parsing target clip (same semantics as findItem of tools.ts/effect-tools.ts) */
-function findItem(items: TimelineItem[], id: unknown): TimelineItem | null {
-  const q = String(id ?? '');
-  if (!q) return null;
-  return items.find((it) => it.id === q || it.id.startsWith(q)) ?? null;
-}
 
 /** Use media src to create an off-screen <video>, wait for the metadata to be ready (get videoWidth/Height), and time out */
 function loadVideo(src: string): Promise<HTMLVideoElement> {
@@ -70,11 +65,19 @@ export async function execReframeTool(name: string, args: Args, ctx: AgentContex
 
   const state: TimelineState = ctx.getState();
   const videos = state.items.filter((it) => it.kind === 'video');
-  const item = findItem(videos, args.itemId);
-  if (!item) {
+  let item: TimelineItem | undefined;
+  try {
+    item = resolveById(state.items, args.itemId, 'item');
+  } catch (error) {
+    if (error instanceof AmbiguousIdError) return { error: error.message };
+    throw error;
+  }
+  if (item?.kind !== 'video') {
     return { error: `找不到视频 clip ${args.itemId ?? '(缺 itemId)'}`, available: videos.map((v) => ({ itemId: v.id, name: v.name })) };
   }
   if (!item.src) return { error: `clip ${item.id} 没有可采样的视频源(src 缺失)` };
+  if (state.tracks?.[item.track]?.locked) return { error: '目标轨道已锁定，无法自动重构画面。' };
+  const project = ctx.getDoc();
 
   // ——Parameter cleaning——
   const intervalFrames = Number.isFinite(Number(args.intervalFrames)) ? Math.max(1, Math.floor(Number(args.intervalFrames))) : undefined;
@@ -92,7 +95,8 @@ export async function execReframeTool(name: string, args: Args, ctx: AgentContex
     // Geometry-first: when the visual-geometry cache (person/face segments) is
     // available, focal points come from subject centers — no pixel sampling,
     // robust on complex backgrounds. Falls back to the energy-grid heuristic.
-    const asset = item.src ? ctx.getDoc().assets.find((candidate) => candidate.src === item.src) : undefined;
+    const assetId = timelineItemAssetId(item, project.assets);
+    const asset = project.assets.find(candidate => candidate.id === assetId);
     const geometryResult = asset
       ? await analyzeAssetGeometry(asset, undefined, { maxSamples })
       : undefined;
@@ -127,6 +131,12 @@ export async function execReframeTool(name: string, args: Args, ctx: AgentContex
       return { error: `auto_reframe: 未能从 clip ${item.id} 采到任何帧(视频可能不可读)`, keyframes: 0 };
     }
 
+    const current = ctx.getState();
+    if (ctx.getDoc().activeTimelineId !== project.activeTimelineId || !current.items.includes(item)
+        || current.width !== state.width || current.height !== state.height || current.fps !== state.fps
+        || current.tracks?.[item.track]?.locked) {
+      return { error: '分析期间时间线或目标片段已变化，请重新分析。' };
+    }
     clearReframe(ctx, item);
     for (const k of keyframes) ctx.commands.setReframeKeyframe(item.id, k.frame, k.focalPointX, k.focalPointY, k.magnification);
 
