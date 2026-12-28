@@ -1,5 +1,7 @@
 import { createContext, useContext } from 'react';
 import { useRemotionEnvironment } from 'remotion';
+import { WEBCODECS_FRAME_TOLERANCE_SECONDS } from '../../shared/media-frame';
+export { WEBCODECS_FRAME_TOLERANCE_SECONDS };
 
 /**
  * Decoder behind a video layer. 'webcodecs' is @remotion/media's <Video>
@@ -55,10 +57,8 @@ export function useRuntimeVideoDecoder(browserRenderer = false): ServerVideoDeco
  * (29.97 fps in a 30 fps timeline) the two therefore disagree by one source
  * frame whenever a frame lands inside that millisecond — so the compositor is
  * asked 1 ms later, and a Windows export shows the frames the Player shows.
+ * trimBefore is measured in timeline frames.
  */
-export const WEBCODECS_FRAME_TOLERANCE_SECONDS = 0.001;
-
-/** trimBefore (timeline frames) for <OffthreadVideo> that selects the same source frames as @remotion/media. */
 export function offthreadTrimBefore(trimBefore: number | undefined, fps: number): number {
   return (trimBefore ?? 0) + WEBCODECS_FRAME_TOLERANCE_SECONDS * fps;
 }

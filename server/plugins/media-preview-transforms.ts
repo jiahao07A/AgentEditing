@@ -177,11 +177,19 @@ export async function buildFilmstrip(file: string, probeResult: Probe, out: stri
 }
 
 export async function buildFrame(file: string, time: number, out: string, signal: AbortSignal): Promise<void> {
+  // Seek to the preceding keyframe and keep the preroll. Accurate input seek
+  // would drop the frame spanning the cut, even the last frame at EOF.
+  // Keep the seek offset integral so the source time base represents it exactly.
+  const seek = Math.floor(time);
+  const target = time - seek + 1e-10;
+  // Collapse frames through the requested PTS onto tick zero. The fps filter
+  // keeps only the last of these when it sees the next timestamp (or EOF).
+  const sample = `setpts='gt(T,${target})/TB',fps=1:start_time=0:round=up:eof_action=pass`;
   await run(ffmpegBin(), [
     '-nostdin', '-hide_banner', '-loglevel', 'error', '-y',
     ...(await resolveHwDecodeArgs(ffmpegBin(), undefined)),
-    '-ss', String(time), '-i', file, '-frames:v', '1', '-an',
-    '-vf', 'scale=960:540:force_original_aspect_ratio=decrease',
+    '-ss', String(seek), '-noaccurate_seek', '-i', file, '-frames:v', '1', '-an',
+    '-vf', `${sample},scale=960:540:force_original_aspect_ratio=decrease`,
     '-q:v', '3', out,
   ], signal, 30_000);
 }
