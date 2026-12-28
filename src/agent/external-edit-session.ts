@@ -1,7 +1,9 @@
 import type { AgentContext } from './context';
-import { shotOperations, buildProposal, type Operation, type Proposal } from './proposal';
-import { makeDraft, replayActions, type DraftEngine } from '../editor/store';
+import { inBrollSession } from './broll/owners';
+import { shotOperations, buildProposal, hasEditTarget, sameReplayTargets, type Operation, type Proposal } from './proposal';
+import { makeDraft, projectReduce, type DraftEngine } from '../editor/store';
 import type { ProjectDoc } from '../editor/types';
+import { canReplayTabEdit, originalTimelineFields, type TimelineFields } from './proposal-write-target';
 
 export type ExternalEditSessionTerminalStatus =
   | 'applied'
@@ -19,6 +21,11 @@ export type ExternalApprovalMode = 'manual' | 'auto';
 
 export interface ExternalEditSession {
   brollIntent?: import('./broll/intent').BrollIntent;
+  /** On reload the shot evidence and user-approved scope cannot be reconstructed. */
+  brollRestartRequired?: true;
+  /** Set only when a checkpoint is reopened on a different revision. */
+  restoredTimelineId?: string | null;
+  restoredTimelineFields?: TimelineFields[];
   id: string;
   clientName: string;
   approvalMode: ExternalApprovalMode;
@@ -35,6 +42,10 @@ export interface ExternalEditSession {
 }
 export interface ExternalDraftCheckpoint {
   version: 1;
+  brollRestricted?: true;
+  /** Older checkpoints stored only the final active tab, which may differ. */
+  baseTimelineId?: string;
+  baseTimelineFields?: TimelineFields[];
   sessionId: string;
   clientName: string;
   approvalMode: ExternalApprovalMode;
@@ -93,6 +104,7 @@ function normalizedApprovalMode(value: unknown): ExternalApprovalMode {
 }
 
 export function assertDraftApprovalMode(session: ExternalEditSession, requested: unknown): void {
+  assertDraftResumable(session);
   if (session.approvalMode !== normalizedApprovalMode(requested)) {
     throw new ExternalEditSessionOutcomeError('rejected',
       'The requested approval mode differs from the existing draft. Inspect list_edit_sessions and preserve the original draft.',
@@ -100,32 +112,57 @@ export function assertDraftApprovalMode(session: ExternalEditSession, requested:
   }
 }
 
+export const BROLL_RESTART_MESSAGE = '原配片范围和镜头核对记录已失效，请丢弃旧草案并重新发起配片。';
+export function assertDraftResumable(session: ExternalEditSession): void {
+  if (session.brollRestartRequired) throw new ExternalEditSessionOutcomeError('stale', BROLL_RESTART_MESSAGE);
+}
+
 export function isExternalEditSessionStale(session: ExternalEditSession, liveDoc: ProjectDoc): boolean {
-  return session.baseRevision !== revisionOf(liveDoc);
+  return !!session.brollRestartRequired || session.baseRevision !== revisionOf(liveDoc);
 }
 
 /**
  * Move a drafting session onto the current live project instead of declaring it
  * stale. The revision is a hash of the whole project, so unrelated live changes
- * (switching the active timeline tab, a transcript landing, an autosave) used to
- * destroy an agent's draft. The captured operations are replayed on the live
- * document — the same replay an apply performs — and the session is kept only
- * when that replay succeeds. Returns null when the draft cannot be rebased.
+ * (a transcript landing, an autosave) used to destroy an agent's draft.
+ * Timeline actions implicitly target the active tab. Never let replay route
+ * them to another tab, or continue after a missing prerequisite.
  */
 export function rebaseExternalEditSession(
   session: ExternalEditSession,
   liveDoc: ProjectDoc,
 ): ExternalEditSession | null {
-  if (session.status !== 'drafting' || !session.draft) return null;
-  if (session.operations.some(op => op.actions.some(a => a.type === 'tl.broll'))) return null;
-  let draftDoc: ProjectDoc;
+  if (session.status !== 'drafting' || !session.draft || session.brollRestartRequired) return null;
+  const actions = session.operations.flatMap(operation => operation.actions);
+  let original = session.restoredTimelineId === undefined ? session.baseDoc : null;
+  if (actions.length && (original?.activeTimelineId ?? session.restoredTimelineId) !== liveDoc.activeTimelineId) return null;
+  let draftDoc = liveDoc;
   try {
-    draftDoc = replayActions(liveDoc, session.operations.flatMap((operation) => operation.actions));
+    for (const action of actions) {
+      for (const edit of action.type === 'batch' ? action.actions : [action]) {
+        if (edit.type === 'tl.broll' || edit.type === 'tl.setDoc' || edit.type === 'setFullState') return null;
+        if (!hasEditTarget(draftDoc, edit)) return null;
+        if (!original && !canReplayTabEdit(edit, session.restoredTimelineFields, liveDoc,
+          draftDoc.activeTimelineId)) return null;
+        const next = projectReduce(draftDoc, edit);
+        if (next === draftDoc && (edit.type !== 'tl.switch' || (action.type === 'batch' && action.requireAll))) return null;
+        if (original) {
+          const expected = projectReduce(original, edit);
+          if (expected.activeTimelineId !== next.activeTimelineId
+              || !sameReplayTargets(edit, original, expected, draftDoc, next, true)) return null;
+          original = expected;
+        }
+        draftDoc = next;
+      }
+    }
+    if (actions.length && draftDoc.activeTimelineId !== session.draft.getDoc().activeTimelineId) return null;
   } catch {
     return null;
   }
   return {
     ...session,
+    restoredTimelineId: undefined,
+    restoredTimelineFields: undefined,
     baseDoc: liveDoc,
     baseRevision: revisionOf(liveDoc),
     draft: makeDraft(draftDoc),
@@ -162,10 +199,13 @@ export function checkpointExternalEditSession(
   }
   return {
     version: 1,
+    ...((session.brollRestartRequired || inBrollSession(session.id)) && { brollRestricted: true as const }),
     sessionId: session.id,
     clientName: session.clientName,
     approvalMode: session.approvalMode,
     baseRevision: session.baseRevision,
+    baseTimelineId: session.baseDoc.activeTimelineId,
+    baseTimelineFields: originalTimelineFields(session.baseDoc),
     draftDoc: session.draft.getDoc(),
     operations: session.operations,
     createdAt: session.createdAt,
@@ -177,8 +217,15 @@ export function restoreDraftingExternalEditSession(
   checkpoint: ExternalDraftCheckpoint,
   baseDoc: ProjectDoc,
 ): ExternalEditSession {
+  const restricted = checkpoint.brollRestricted
+    || checkpoint.operations.some(op => op.actions.some(action => action.type === 'tl.broll'));
   return {
     id: checkpoint.sessionId,
+    ...(checkpoint.baseRevision !== revisionOf(baseDoc) && {
+      restoredTimelineId: checkpoint.baseTimelineId ?? null,
+      restoredTimelineFields: checkpoint.baseTimelineFields,
+    }),
+    ...(restricted && { brollRestartRequired: true as const }),
     clientName: normalizedClientName(checkpoint.clientName),
     approvalMode: normalizedApprovalMode(checkpoint.approvalMode),
     status: 'drafting',
@@ -215,6 +262,7 @@ export function externalDraftContext(session: ExternalEditSession, live: AgentCo
 
 /** Isolate one tool call so a throwing tool cannot leave a half-written draft. */
 export function forkExternalEditSession(session: ExternalEditSession): ExternalEditSession {
+  assertDraftResumable(session);
   if (session.status !== 'drafting' || !session.draft) {
     throw new Error(`Edit session ${session.id} is ${session.status}, not drafting.`);
   }
@@ -239,6 +287,7 @@ export function reviewExternalEditSession(
   session: ExternalEditSession,
   summary?: unknown,
 ): ExternalEditSession {
+  assertDraftResumable(session);
   if (session.status !== 'drafting' || !session.draft) {
     throw new Error(`Edit session ${session.id} is ${session.status}, not drafting.`);
   }
