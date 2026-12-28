@@ -5,6 +5,7 @@ import { compatible, type Placement } from '../../editor/sharedPlacement';
 import { inspectSources, readBins } from '../../media/shared/client';
 import { revisionOf } from '../external-edit-session';
 import type { AgentContext } from '../context';
+import { isBrollProposal, type Proposal } from '../proposal';
 import { revokeOwner, revokedOwner } from './owners';
 import { loadAgentSettings, sharedMediaAccess, type SharedMediaAccess } from '../settings/agentSettings';
 
@@ -89,6 +90,8 @@ export interface Task {
   revision: number;
   base: ProjectDoc;
   owner: string;
+  /** Original user input for re-proposing this in-memory draft, never model-generated tool arguments. */
+  request?: string;
   busy: boolean;
   status: string;
   candidates: Candidate[];
@@ -126,6 +129,20 @@ export function cancelOwner(project: string, id: string) {
 export function taskFor(project: string) {
   return tasks.get(project);
 }
+
+/** Persisted proposals describe the shots but never restore approval evidence. */
+export function brollRestartRequired(project: string, proposal: Proposal, externalSessionId?: string) {
+  if (!isBrollProposal(proposal)) return false;
+  const task = taskFor(project);
+  if (!task || task.owner !== (externalSessionId ?? proposal.agentRunId)
+      || task.scope.external !== !!externalSessionId || !task.sealed || task.aborted || task.submitted) return true;
+  return proposal.options[0]!.operations.some(op => op.actions.some(action => {
+    if (action.type !== 'tl.broll' || action.plan?.project !== project || action.plan.task !== task.id) return true;
+    const shot = task.shots.find(s => s.id === action.plan.shot);
+    return !shot?.plan || !shot.proof || shot.state !== '已核实' || JSON.stringify(shot.plan) !== JSON.stringify(action.plan);
+  }));
+}
+
 export function revoke(project: string) {
   const t = tasks.get(project);
   if (t) {
@@ -226,6 +243,7 @@ export async function authorize(
     sealed: false,
     aborted: false,
     owner: owner.id,
+    request: owner.request,
     notify: () => changed(scope.project),
   };
   tasks.set(scope.project, task);
