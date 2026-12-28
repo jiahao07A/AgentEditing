@@ -21,6 +21,14 @@ import { checkHandoffRequest, createHandoff } from './handoff.ts';
 import { checkHandoff, materializeImport } from './handoff-files.ts';
 import { graphicAudioWarning, type ResolveRequest } from '../../shared/resolve-handoff.ts';
 
+// Like normalize-media.verify, this test remuxes an MPEG-TS camera clip.
+// CI supplies a working FFmpeg pair for that format on Linux.
+const verifyBinDir = process.env.NORMALIZE_VERIFY_BIN_DIR;
+if (verifyBinDir) {
+  process.env.OPENCHATCUT_FFMPEG = verifyBinDir;
+  process.env.OPENCHATCUT_FFPROBE = verifyBinDir;
+}
+
 const out = await mkdtemp(join(tmpdir(), 'ae-交接 27-'));
 const item = {
   id: 'source', track: 'V1', kind: 'motion-graphic' as const, startFrame: 12, durationInFrames: 10,
