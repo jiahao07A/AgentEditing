@@ -14,6 +14,7 @@ export interface VerifiedFile {
 }
 
 const verifiedFingerprints = new Map<string, string>();
+const READ_BUFFER_BYTES = 1024 * 1024;
 
 function pathIsWithin(root: string, candidate: string): boolean {
   const local = relative(root, candidate);
@@ -22,7 +23,7 @@ function pathIsWithin(root: string, candidate: string): boolean {
 
 async function sha256File(handle: FileHandle): Promise<string> {
   const hash = createHash('sha256');
-  const buffer = Buffer.allocUnsafe(1024 * 1024);
+  const buffer = Buffer.allocUnsafe(READ_BUFFER_BYTES);
   let position = 0;
   while (true) {
     const { bytesRead } = await handle.read(buffer, 0, buffer.length, position);
@@ -42,15 +43,22 @@ export async function openVerifiedFile(
     if (!linkInfo.isFile()) return null;
     const noFollow = process.platform === 'win32' ? 0 : constants.O_NOFOLLOW;
     handle = await open(path, constants.O_RDONLY | noFollow);
-    const info = await handle.stat();
-    if (!info.isFile() || info.size !== expected.sizeBytes) return null;
+    const info = await handle.stat({ bigint: true });
+    if (!info.isFile() || Number(info.size) !== expected.sizeBytes) return null;
     const key = `${path}:${expected.sha256}`;
-    const fingerprint = `${info.dev}:${info.ino}:${info.size}:${info.mtimeMs}:${info.ctimeMs}`;
-    if (verifiedFingerprints.get(key) !== fingerprint) {
+    // Re-read short metadata files. On Windows two writes can share both
+    // timestamps. Reserve the fingerprint cache for stable, large model files.
+    const fingerprint = `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
+    const cutoff = BigInt(Date.now() - 2000);
+    const cacheable = expected.sizeBytes > READ_BUFFER_BYTES && info.mtimeMs < cutoff && info.ctimeMs < cutoff;
+    if (!cacheable || verifiedFingerprints.get(key) !== fingerprint) {
+      verifiedFingerprints.delete(key);
       if (await sha256File(handle) !== expected.sha256) return null;
-      verifiedFingerprints.set(key, fingerprint);
+      const after = await handle.stat({ bigint: true });
+      if (after.size !== info.size || after.mtimeNs !== info.mtimeNs || after.ctimeNs !== info.ctimeNs) return null;
+      if (cacheable) verifiedFingerprints.set(key, fingerprint);
     }
-    const verified = { handle, size: info.size };
+    const verified = { handle, size: expected.sizeBytes };
     handle = null;
     return verified;
   } catch (error) {

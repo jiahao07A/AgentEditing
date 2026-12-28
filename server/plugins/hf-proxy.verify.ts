@@ -124,6 +124,20 @@ const corruptPath = join(directory, 'corrupt-asr.json');
 await writeFile(corruptPath, corruptFixture);
 assert.equal(await openVerifiedFile(corruptPath, fixtureIntegrity), null);
 
+// Small manifests can be replaced twice within one filesystem timestamp tick.
+// Exercise back-to-back writes without inserting an artificial time gap.
+const changingPath = join(directory, 'changing.json');
+for (let i = 0; i < 16; i++) {
+  await writeFile(changingPath, fixture);
+  const good = await openVerifiedFile(changingPath, fixtureIntegrity);
+  assert.ok(good);
+  await good.handle.close();
+  await writeFile(changingPath, corruptFixture);
+  const replaced = await openVerifiedFile(changingPath, fixtureIntegrity);
+  await replaced?.handle.close();
+  assert.equal(replaced, null, 'a quick same-size rewrite must be rechecked');
+}
+
 const asrTarget: ProxyTarget = {
   modelId: asrModel.modelId,
   revision: asrModel.revision,
