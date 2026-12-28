@@ -72,7 +72,8 @@ export type Action =
   | { type: 'updateCaptions'; patch: Partial<CaptionsData>; track?: TrackId }
   | { type: 'setCaptionsHidden'; hidden: boolean }
   | { type: 'updateWatermark'; patch: Partial<Watermark> }
-  | { type: 'setItemTranscript'; id: string; words: TranscriptWord[] }
+  /** New proposals persist generated word IDs and the generation those IDs belong to. */
+  | { type: 'setItemTranscript'; id: string; words: TranscriptWord[]; transcriptGenerationId?: string }
   | { type: 'setItemVariants'; id: string; variants: TranscriptVariant[] }
   | { type: 'toggleWord'; id: string; idx: number }
   | { type: 'deleteWords'; id: string; idxs: number[] }

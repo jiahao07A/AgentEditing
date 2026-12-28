@@ -1,4 +1,4 @@
-import { copyTranscriptIdentity } from '../transcript/identity';
+import { copyTranscriptIdentity, newTranscriptGeneration } from '../transcript/identity';
 import type { AtomicAction, ProjectDispatch } from './reduce';
 import { maxOrder, projectReduce } from './reduce';
 import { sourceRevisionOf } from './mediaSourceRevision';
@@ -466,14 +466,16 @@ export function buildCommands(dispatch: ProjectDispatch, getDoc: () => ProjectDo
       updateCaptions: (patch, track) => dispatch({ type: 'updateCaptions', patch, track }),
       setCaptionsHidden: (hidden) => dispatch({ type: 'setCaptionsHidden', hidden }),
       updateWatermark: (patch) => dispatch({ type: 'updateWatermark', patch }),
-      setItemTranscript: (id, words) => dispatch({ type: 'setItemTranscript', id, words }),
+      setItemTranscript: (id, input) => {
+        const { transcript: words, transcriptGenerationId } = newTranscriptGeneration(input);
+        dispatch({ type: 'setItemTranscript', id, words, transcriptGenerationId });
+      },
       setAssetTranscription: (id, patch) => dispatch({ type: 'pool.setTranscription', id, patch }),
       setItemVariants: (id, variants) => dispatch({ type: 'setItemVariants', id, variants }),
       toggleWord: (id, idx) => dispatch({ type: 'toggleWord', id, idx }),
       deleteWords: (id, idxs) => dispatch({ type: 'deleteWords', id, idxs }),
       cleanScript: (id, opts) => dispatch({
-        type: 'cleanScript',
-        id,
+        type: 'cleanScript', id,
         silenceFrames: opts.silenceFrames,
         removeFillers: opts.removeFillers,
         gapCapsMs: opts.gapCapsMs,
