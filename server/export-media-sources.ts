@@ -4,25 +4,21 @@
 // watched-folder/agent-path import) has no file there, just
 // .references/<name>.json pointing at the user's original.
 import type { ExportMediaProbe } from './media-timecode.ts';
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import type {
   ExportMediaSource,
   ExportMediaSourceMap,
 } from '../shared/export-media-sources.ts';
 import { isSafeUploadName, uploadNameOfSource, uploadReadDirs } from './media-dir.ts';
+import { derivedMediaSuffix, possibleMediaOriginal } from '../shared/derived-media.ts';
 import {
   MEDIA_REFERENCE_DIRECTORY,
   recordedMediaReferenceSource,
   resolveMediaReference,
 } from './media-references.ts';
 
-/**
- * Working copies written beside a reference, named from the reference's stem:
- * the compatibility transcode (`<stem>.normalized.mp4`, from normalize-media and
- * directory import) and the transparent-MOV proxy (`<stem>.alpha.webm`).
- */
-const DERIVED_SUFFIXES = ['.normalized.mp4', '.alpha.webm'] as const;
+export { derivedMediaSuffix } from '../shared/derived-media.ts';
 
 type ReferenceListing = (directory: string) => readonly string[];
 
@@ -52,24 +48,30 @@ function referenceSource(directory: string, name: string): string | null {
   return resolveMediaReference(directory, name) ?? recordedMediaReferenceSource(directory, name);
 }
 
-/** The original behind a derived working copy, when exactly one reference owns its stem. */
+/** The original behind a derived working copy, when its local owner is unambiguous. */
 function derivedOriginal(
   name: string,
-  directories: readonly string[],
+  directory: string,
   listing: ReferenceListing,
 ): string | null {
-  const suffix = DERIVED_SUFFIXES.find((candidate) => name.length > candidate.length && name.endsWith(candidate));
+  const suffix = derivedMediaSuffix(name);
   if (!suffix) return null;
-  const stem = name.slice(0, -suffix.length);
-  const owners = directories.flatMap((directory) => listing(directory)
-    .filter((reference) => reference === stem || reference.startsWith(`${stem}.`))
-    .map((reference) => ({ directory, reference })));
-  if (new Set(owners.map((owner) => owner.reference)).size !== 1) return null;
-  for (const owner of owners) {
-    const source = referenceSource(owner.directory, owner.reference);
-    if (source) return source;
+  const references = listing(directory).filter(reference => possibleMediaOriginal(name, reference));
+  const owners = new Map(references.map(reference => [reference, referenceSource(directory, reference)]));
+  // Copied directory imports use a generated UUID for both files. Check that
+  // complete stem in this directory and reject conflicting extensions.
+  if (/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(name.slice(0, -suffix.length))) {
+    let files: string[];
+    try { files = readdirSync(directory); } catch { return null; }
+    for (const file of files) {
+      if (!possibleMediaOriginal(name, file)) continue;
+      const path = join(directory, file);
+      try { if (!statSync(path).isFile()) continue; } catch { return null; }
+      if (owners.has(file) && owners.get(file) !== path) return null;
+      owners.set(file, path);
+    }
   }
-  return null;
+  return owners.size === 1 ? owners.values().next().value ?? null : null;
 }
 
 /** Where one `/media/uploads/<name>` source lives on disk, in upload read order. */
@@ -83,7 +85,7 @@ export function resolveExportMediaSource(
   for (const directory of directories) {
     const local = join(directory, name);
     if (existsSync(local)) {
-      const originalPath = derivedOriginal(name, directories, listing);
+      const originalPath = derivedOriginal(name, directory, listing);
       return originalPath ? { path: local, originalPath } : { path: local };
     }
     const referenced = resolveMediaReference(directory, name);

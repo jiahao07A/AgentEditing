@@ -1,5 +1,7 @@
+import { createReadStream } from 'node:fs';
 import { rename, stat, unlink } from 'node:fs/promises';
 import { basename, extname, join } from 'node:path';
+import { sha256File } from '../shared/node-content-hash.ts';
 import {
   createNormalizeTempPath,
   encodeNormalized,
@@ -25,7 +27,10 @@ import {
 } from './media-normalization.ts';
 import { putUploadFile, r2Config } from './r2.ts';
 import { uploadDir } from './media-dir.ts';
-import { assertNormalizeSourceUnchanged, normalizeCacheKey, reusableNormalizeCache, writeNormalizeCacheRecord } from './media-normalization-cache.ts';
+import {
+  assertNormalizeSourceUnchanged, normalizeCacheKey, readNormalizedUploadSourceHashes,
+  reusableNormalizeCache, writeNormalizeCacheRecord, writeNormalizedUploadRecord,
+} from './media-normalization-cache.ts';
 import { checkNormalizeSpace, reserveNormalizeSpace, type ReadNormalizeSpace } from './media-normalization-space.ts';
 
 export interface NormalizeMediaFileResult extends NormalizationInfo {
@@ -152,43 +157,23 @@ export async function inspectImportSource(options: NormalizeMediaFileOptions) {
   };
 }
 
-async function publishSamePath(
-  inputPath: string,
-  tempPath: string,
-  signal?: AbortSignal,
-): Promise<string> {
-  const backup = `${inputPath}.bak-norm`;
-  await unlink(backup).catch(() => {});
-  throwIfNormalizationAborted(signal);
-  await rename(inputPath, backup);
-  try {
-    throwIfNormalizationAborted(signal);
-    await rename(tempPath, inputPath);
-    throwIfNormalizationAborted(signal);
-    await unlink(backup).catch(() => {});
-    return inputPath;
-  } catch (error) {
-    await unlink(inputPath).catch(() => {});
-    await rename(backup, inputPath).catch(() => {});
-    throw error;
-  }
-}
-
-async function publishNewPath(
+async function publishManagedUpload(
   inputPath: string,
   outputPath: string,
   tempPath: string,
+  record: { outputHash: string; sourceHashes: string[] },
   signal?: AbortSignal,
 ): Promise<string> {
   const backup = `${inputPath}.bak-norm`;
   await unlink(backup).catch(() => {});
-  await unlink(outputPath).catch(() => {});
+  if (inputPath !== outputPath) await unlink(outputPath).catch(() => {});
   throwIfNormalizationAborted(signal);
   await rename(inputPath, backup);
   try {
     throwIfNormalizationAborted(signal);
     await rename(tempPath, outputPath);
     throwIfNormalizationAborted(signal);
+    await writeNormalizedUploadRecord(outputPath, record.outputHash, record.sourceHashes);
     await unlink(backup).catch(() => {});
     return outputPath;
   } catch (error) {
@@ -198,29 +183,32 @@ async function publishNewPath(
   }
 }
 
-async function publishNormalized(
+async function publishPreservedCopy(
   inputPath: string,
   outputPath: string,
   tempPath: string,
-  preserveInput: boolean,
   signal?: AbortSignal,
 ): Promise<string> {
-  if (preserveInput) {
-    if (outputPath === inputPath) throw new Error('preserved normalization requires a separate output path');
-    await unlink(outputPath).catch(() => {});
+  if (outputPath === inputPath) throw new Error('preserved normalization requires a separate output path');
+  await unlink(outputPath).catch(() => {});
+  throwIfNormalizationAborted(signal);
+  try {
+    await rename(tempPath, outputPath);
     throwIfNormalizationAborted(signal);
-    try {
-      await rename(tempPath, outputPath);
-      throwIfNormalizationAborted(signal);
-      return outputPath;
-    } catch (error) {
-      await unlink(outputPath).catch(() => {});
-      throw error;
-    }
+    return outputPath;
+  } catch (error) {
+    await unlink(outputPath).catch(() => {});
+    throw error;
   }
-  return outputPath === inputPath || basename(outputPath) === basename(inputPath)
-    ? publishSamePath(inputPath, tempPath, signal)
-    : publishNewPath(inputPath, outputPath, tempPath, signal);
+}
+
+async function managedFileStamp(path: string): Promise<string> {
+  const info = await stat(path, { bigint: true });
+  return [info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].join('/');
+}
+
+function hashManagedFile(path: string, signal?: AbortSignal): Promise<string> {
+  return sha256File(path, (file) => createReadStream(file, { signal }));
 }
 
 async function refreshNormalizedR2(
@@ -353,11 +341,23 @@ export async function normalizeMediaFile(
     throwIfNormalizationAborted(options.signal);
     tempPath = createNormalizeTempPath(outputPath);
     options.logInfo?.(`[normalize-media] ${basename(options.inputPath)}: ${plan.reason}; ${plan.info.mode}; source ${plan.info.sourceBytes} bytes; estimated additional ${plan.info.estimatedAdditionalBytes} bytes`);
+    const inputStamp = options.preserveInput ? undefined : await managedFileStamp(options.inputPath);
+    const inputHash = inputStamp ? await hashManagedFile(options.inputPath, options.signal) : undefined;
     await encodePlannedMedia(options, plan, outputPath, tempPath);
     if (cache.key) await assertNormalizeSourceUnchanged(options.inputPath, cache.key, plan);
-    const finalPath = await publishNormalized(
-      options.inputPath, outputPath, tempPath, options.preserveInput === true, options.signal,
-    );
+    let finalPath: string;
+    if (inputHash) {
+      const sourceHashes = await readNormalizedUploadSourceHashes(options.inputPath, inputHash, options.signal);
+      const outputHash = await hashManagedFile(tempPath, options.signal);
+      if (await managedFileStamp(options.inputPath) !== inputStamp) {
+        throw new Error('source changed during normalization; retry the media import');
+      }
+      const record = { outputHash, sourceHashes: [...new Set([inputHash, ...sourceHashes])] };
+      const target = basename(outputPath) === basename(options.inputPath) ? options.inputPath : outputPath;
+      finalPath = await publishManagedUpload(options.inputPath, target, tempPath, record, options.signal);
+    } else {
+      finalPath = await publishPreservedCopy(options.inputPath, outputPath, tempPath, options.signal);
+    }
     tempPath = undefined;
     await refreshNormalizedR2(finalPath, options);
     await cleanStaleAudioCaches(outputPath, options);

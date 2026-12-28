@@ -5,6 +5,8 @@ import { mkdtemp, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import sharp from 'sharp';
+import { resolveExportMediaSource } from './export-media-sources.ts';
+import { registerMediaReference } from './media-references.ts';
 import {
   downscaleDirectoryImage,
   IMPORT_IMAGE_MAX_LONG_SIDE,
@@ -24,6 +26,12 @@ try {
   assert.equal(previewMeta.height, IMPORT_IMAGE_MAX_LONG_SIDE, 'the long side is capped');
   assert.equal(previewMeta.width, Math.round(3312 * IMPORT_IMAGE_MAX_LONG_SIDE / 5888), 'the aspect ratio is kept');
   assert.ok((await stat(big)).size > 0, 'the original stays on disk');
+  const referenced = join(dir, 'linked.preview.jpg');
+  await registerMediaReference(dir, 'linked.jpg', big);
+  assert.equal(await downscaleDirectoryImage(big, signal, join(dir, 'linked.jpg')), referenced);
+  assert.deepEqual(resolveExportMediaSource('/media/uploads/linked.preview.jpg', [dir]), { path: referenced, originalPath: big });
+  await registerMediaReference(dir, 'linked.webp', big);
+  assert.deepEqual(resolveExportMediaSource('/media/uploads/linked.preview.jpg', [dir]), { path: referenced }, 'ambiguous owners must not be used for export');
 
   // Images already within the cap are published untouched.
   const small = join(dir, 'small.jpg');
@@ -39,6 +47,11 @@ try {
   const alphaMeta = await sharp(alphaPreview!).metadata();
   assert.equal(alphaMeta.hasAlpha, true);
   assert.equal(alphaMeta.width, IMPORT_IMAGE_MAX_LONG_SIDE);
+  const stored = crypto.randomUUID();
+  const managed = join(dir, stored + '.png');
+  await sharp(alpha).png().toFile(managed);
+  const managedPreview = await downscaleDirectoryImage(managed, signal);
+  assert.deepEqual(resolveExportMediaSource(`/media/uploads/${stored}.preview.png`, [dir]), { path: managedPreview, originalPath: managed });
 
   // EXIF orientation is applied, so a rotated landscape sensor image previews upright.
   const rotated = join(dir, 'rotated.jpg');
