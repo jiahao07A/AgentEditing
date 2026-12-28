@@ -1,4 +1,5 @@
 import { agentResolveExport, queryResolveJob } from './resolve-export';
+import { exportTimeline } from './timeline-target';
 import { nleExportState } from '../../export/nleExportPlan';
 import type { AgentContext } from '../context';
 import type { MediaAsset, ProjectDoc, Timeline, TimelineState } from '../../editor/types';
@@ -12,6 +13,9 @@ import { submitVideo, type VideoGenerationSubmission } from '../../generate/vide
 import { submitVoice } from '../../generate/voice';
 import { fcpxmlExportWarnings, timelineToFcpxml, type NleFormat } from '../../export/fcpxml';
 import { fcpxmlMediaLocations } from '../../export/exportMediaSources';
+import { downloadBlob } from '../../export/exportFiles';
+import { agentExportSignal } from './export-signal';
+import { raceAbort } from '../external-call-lanes';
 import { recordExport } from '../../persist/exportHistoryStore';
 import {
   applyGenerationJobReports,
@@ -284,14 +288,7 @@ interface ExportTarget {
 
 function exportTarget(args: GenerateArgs, ctx: AgentContext): ExportTarget {
   const project = structuredClone(ctx.getDoc());
-  const query = typeof args.timelineId === 'string' && args.timelineId.trim()
-    ? args.timelineId.trim()
-    : project.activeTimelineId;
-  const exact = project.timelines.find(timeline => timeline.id === query);
-  const matches = project.timelines.filter(timeline => timeline.id.startsWith(query));
-  if (!exact && matches.length > 1) throw new Error('时间线前缀不唯一，请指定完整 ID');
-  const state = exact ?? matches[0];
-  if (!state) throw new Error(`timeline not found: ${args.timelineId ?? query}`);
+  const state = exportTimeline(project, args.timelineId);
   return { project, state, timelineId: state.id };
 }
 
@@ -328,15 +325,19 @@ async function exportMedia(args: GenerateArgs, target: ExportTarget, format: 'au
   return { ok: true, ...result };
 }
 
-async function exportXml(args: GenerateArgs, state: TimelineState): Promise<unknown> {
+async function exportXml(args: GenerateArgs, state: TimelineState, signal: AbortSignal): Promise<unknown> {
   const nleFormat: NleFormat = args.nleFormat === 'fcp_xml_resolve' ? 'fcp_xml_resolve' : 'fcp_xml';
   const keys = Array.isArray(args.motionGraphicRenderKeys)
     ? args.motionGraphicRenderKeys.filter((value): value is string => typeof value === 'string').map((value) => value.trim()).filter(Boolean)
     : [];
   const includeHiddenTracks = args.includeHiddenTracks === true;
   const visible = nleExportState(state, includeHiddenTracks);
-  const locations = await fcpxmlMediaLocations(visible);
-  const warnings = fcpxmlExportWarnings(visible, locations.mediaSources);
+  signal.throwIfAborted();
+  const locations = await raceAbort(
+    fcpxmlMediaLocations(visible, fetch, signal), signal, () => new Error('XML export cancelled'),
+  );
+  signal.throwIfAborted();
+  const warnings = fcpxmlExportWarnings(state, locations.mediaSources, { includeHiddenTracks, motionGraphicRenderKeys: keys });
   const xml = timelineToFcpxml(state, {
     title: typeof args.name === 'string' ? args.name : undefined, nleFormat, motionGraphicRenderKeys: keys,
     includeHiddenTracks, ...locations,
@@ -344,16 +345,7 @@ async function exportXml(args: GenerateArgs, state: TimelineState): Promise<unkn
   const base = (typeof args.name === 'string' && args.name ? args.name : 'timeline').replace(/\.(?:fcpxml|xml)$/i, '');
   const filename = `${base}.fcpxml`;
   const blob = new Blob([xml], { type: 'application/xml' });
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement('a');
-  anchor.href = url;
-  anchor.download = filename;
-  document.body.appendChild(anchor);
-  anchor.click();
-  anchor.remove();
-  // Delayed revoke: revoking synchronously after click() can cut the download
-  // off before the browser starts reading the blob (same pattern as exportFiles.ts).
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  downloadBlob(blob, filename, signal);
   void recordExport({ name: filename, format: 'xml', sizeBytes: blob.size, createdAt: Date.now() });
   return { ok: true, format: 'xml', warnings, nleFormat, name: filename, sizeBytes: blob.size, motionGraphicRenderKeys: keys };
 }
@@ -364,9 +356,16 @@ async function submitExportHandler(args: GenerateArgs, ctx: AgentContext): Promi
   if (handoff && (format !== 'xml' || args.nleFormat !== 'fcp_xml_resolve')) return { error: '交接包仅支持达芬奇 XML' };
   if (!handoff && (args.resolveAction || args.resolveJobId || args.openInResolve || args.fallbackMode)) return { error: '请先选择达芬奇直出或 OGraf 模式' };
   if (handoff && (args.resolveAction === 'status' || args.resolveAction === 'cancel')) return queryResolveJob(args, ctx);
+  if (format === 'xml' && ['startFrame', 'endFrameExclusive', 'startSeconds', 'endSeconds']
+    .some(field => args[field] !== undefined)) {
+    return { error: 'XML 仅支持整条时间线，无法按区间导出。请先将所需片段放入独立时间线。' };
+  }
+  const xmlSignal = format === 'xml' && !handoff ? agentExportSignal(ctx) : undefined;
+  if (xmlSignal?.aborted) return { ok: false, status: 'cancelled' };
   const target = exportTarget(args, ctx);
   if (format === 'video' || format === 'xml') {
     await refreshSystemFonts();
+    if (xmlSignal?.aborted) return { ok: false, status: 'cancelled' };
     const fontState = format === 'xml' ? nleExportState(target.state, args.includeHiddenTracks === true) : target.state;
     const gate = fontFallbackGate(fontState, args.confirmFontFallback);
     if (gate) return gate;
@@ -374,7 +373,14 @@ async function submitExportHandler(args: GenerateArgs, ctx: AgentContext): Promi
   if (format === 'subtitles') return exportSubtitles(args, target.state);
   if (format === 'audio' || format === 'video') return exportMedia(args, target, format);
   if (handoff) return agentResolveExport(args, { ...target.state, assets: target.project.assets }, ctx);
-  if (format === 'xml') return exportXml(args, { ...target.state, assets: target.project.assets });
+  if (xmlSignal) {
+    try {
+      return await exportXml(args, { ...target.state, assets: target.project.assets }, xmlSignal);
+    } catch (error) {
+      if (xmlSignal.aborted) return { ok: false, status: 'cancelled' };
+      throw error;
+    }
+  }
   return { error: 'format must be video, audio, subtitles, or xml' };
 }
 

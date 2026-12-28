@@ -2215,7 +2215,7 @@
     },
     {
       "name": "submit_export",
-      "description": "Export the active timeline synchronously as MP4/WebM video, MP3/WAV audio, SRT/TXT subtitles, or an FCPXML project (format=xml) for Premiere / Resolve / FCP. When MG/captions reference fonts the renderer cannot load, the first call returns unsupportedFonts — relay to the user and retry with confirmFontFallback=true only after they accept. For XML, pass nleFormat=fcp_xml (default, Premiere) or fcp_xml_resolve (DaVinci Resolve). Optional frame boundaries use a half-open [startFrame, endFrameExclusive) range.",
+      "description": "Export the active timeline synchronously as MP4/WebM video, MP3/WAV audio, SRT/TXT subtitles, or an FCPXML project (format=xml) for Premiere / Resolve / FCP. When MG/captions reference fonts the renderer cannot load, the first call returns unsupportedFonts — relay to the user and retry with confirmFontFallback=true only after they accept. For XML, pass nleFormat=fcp_xml (default, Premiere) or fcp_xml_resolve (DaVinci Resolve). XML exports the entire timeline only. Never supply frame or second boundaries for XML. Video, audio and subtitle exports accept a half-open [startFrame, endFrameExclusive) range.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -2283,25 +2283,27 @@
           },
           "timelineId": {
             "type": "string",
-            "description": "Export a non-active timeline by id/prefix without switching (video/audio/xml)."
+            "description": "Export a non-active timeline by id or unique prefix without switching (video/audio/subtitles/xml)."
           },
           "startFrame": {
             "type": "integer",
-            "minimum": 0
+            "minimum": 0,
+            "description": "Video, audio and subtitles only."
           },
           "endFrameExclusive": {
             "type": "integer",
-            "minimum": 1
+            "minimum": 1,
+            "description": "Video, audio and subtitles only."
           },
           "startSeconds": {
             "type": "number",
             "minimum": 0,
-            "description": "Legacy; prefer startFrame."
+            "description": "Legacy, not XML. Prefer startFrame."
           },
           "endSeconds": {
             "type": "number",
             "minimum": 0,
-            "description": "Legacy; prefer endFrameExclusive."
+            "description": "Legacy, not XML. Prefer endFrameExclusive."
           },
           "confirmFontFallback": {
             "type": "boolean",

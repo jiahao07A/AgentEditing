@@ -19,7 +19,7 @@ import { executeTool as executeEditorTool } from '../tools';
 import { describeTimelineDelta, snapshotTimeline } from '../timelineDelta';
 import { buildAgentSystemPrompt } from '../systemPrompt';
 import { runCodexTurn } from './client';
-import { isFailedToolResult, ToolFailureTracker } from '../toolFailure';
+import { isFailedToolResult, isHandoffCancelledBeforeStart, ToolFailureTracker } from '../toolFailure';
 import {
   effectiveToolInvocationArgs,
   policyForTool,
@@ -129,7 +129,10 @@ async function settleToolResult(
   execution: LocalToolExecutionContext,
   state: ToolBoundaryState,
 ): Promise<CodexToolExecution> {
-  throwIfToolAborted(execution.signal, state);
+  // A stopped preflight can positively confirm no job started, even if the turn is already aborted.
+  const cancelledBeforeStart = isHandoffCancelledBeforeStart(schema.name, rawResult);
+  const signal = cancelledBeforeStart ? undefined : execution.signal;
+  throwIfToolAborted(signal, state);
   const changed = state.before ? describeTimelineDelta(state.before, execution.ctx.getState()) : null;
   const enriched = changed && rawResult && typeof rawResult === 'object' && !Array.isArray(rawResult)
     ? { ...(rawResult as Record<string, unknown>), changed } : rawResult;
@@ -140,7 +143,7 @@ async function settleToolResult(
   const ref = await execution.runRecorder?.archiveToolResult({
     toolCallId: state.toolCallId, toolName: schema.name, result: enriched,
   });
-  throwIfToolAborted(execution.signal, state);
+  throwIfToolAborted(signal, state);
   // Server-run executions have no browser recorder: their results travel the
   // server settle channel, which enforces its own event-size cap with an
   // omitted+digest fallback (store-values durableEventData). The archive
@@ -155,17 +158,18 @@ async function settleToolResult(
   const success = !isFailedToolResult(result);
   const outcome: AgentToolOutcome = success
     ? { kind: 'success', artifactId: ref?.artifactId }
-    : state.policy.recovery === 'outcome_unknown'
-      ? { kind: 'outcome_unknown', operationId: state.operationId ?? state.toolCallId }
-      : { kind: 'terminal_failure', code: 'tool_failed' };
+    : cancelledBeforeStart ? { kind: 'aborted_before_side_effect' }
+      : state.policy.recovery === 'outcome_unknown'
+        ? { kind: 'outcome_unknown', operationId: state.operationId ?? state.toolCallId }
+        : { kind: 'terminal_failure', code: 'tool_failed' };
   const digest = ref?.bodySha256 ?? await sha256Text(sanitized.body);
-  throwIfToolAborted(execution.signal, state);
+  throwIfToolAborted(signal, state);
   await execution.runRecorder?.recordToolOutcome({
     toolCallId: state.toolCallId, toolName: schema.name, argsDigest: state.argsDigest,
     operationId: state.operationId, outcome, resultDigest: digest,
     artifactId: ref?.artifactId,
   }).catch(() => undefined);
-  throwIfToolAborted(execution.signal, state);
+  throwIfToolAborted(signal, state);
   const followup = toolFollowupText(rawResult);
   if (success && typeof followup === 'string') execution.onFollowup?.(followup);
   execution.onEvent({ type: 'tool', name: schema.name, args, result });
@@ -221,7 +225,6 @@ export async function executeOpenChatCutTool(
       schema.name, state.invocationArgs, execution.ctx, execution.toolCatalog,
       { ...execution.harness, signal: execution.signal ?? execution.harness?.signal },
     );
-    throwIfToolAborted(execution.signal, state);
     return await settleToolResult(schema, state.invocationArgs, result, execution, state);
   } catch (error) {
     return settleToolError(schema, state.invocationArgs, execution, state, error);

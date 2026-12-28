@@ -3,11 +3,18 @@ import { ExternalSessionRunLedger, type ExternalToolExecutor } from '../external
 import { validateExternalInvocation } from '../external-tool-schemas';
 import type { AgentContext } from '../context';
 import type { Timeline } from '../../editor/types';
-import type { ResolveDesktopApi } from '../../../shared/resolve-handoff';
+import { graphicAudioWarning, type ResolveDesktopApi } from '../../../shared/resolve-handoff';
 import { agentResolveExport, queryResolveJob } from './resolve-export';
 import { executeGenerateCommand } from './generate-tool-handlers';
+import { execExportTool } from './export-tools';
 import { resolveProgress } from '../../export/resolveHandoff';
-import { AgentRunRecorder } from '../runtime-ledger';
+import { AgentRunRecorder, startAgentRun } from '../runtime-ledger';
+import { loadAgentRuntimeSidecar } from '../../persist/agentRuntimeStore';
+import { executeOpenChatCutTool } from '../codex/runtime';
+import { DEFAULT_AGENT_SETTINGS } from '../settings/agentSettings';
+import { TOOL_SCHEMAS } from '../tools';
+import { ExternalBridgeApprovals } from '../external-bridge-approvals';
+import type { ExternalEditSession } from '../external-edit-session';
 
 const state: Timeline = { id: 'timeline-a', name: 'A', order: 0, width: 1920, height: 1080, fps: 30, items: [], selectedId: null };
 const ctx = {
@@ -18,6 +25,7 @@ const args = { motionGraphicsMode: 'ograf', format: 'xml', nleFormat: 'fcp_xml_r
 let calls = 0;
 let picks = 0;
 let confirmed = false;
+let dismissPicker = false;
 let wait = false;
 let fail = false;
 let retimed = false;
@@ -26,10 +34,12 @@ let issues: string[] = [];
 const cancellations = new Map<string, () => void>();
 const api: ResolveDesktopApi = {
   async importPackage() { return null; },
-  async check() { return { connection: 'ready', sources: 1, designs: 2, fallback: 0, issues, issueCodes: issues.length ? ['media_unavailable'] : [] }; },
+  async check() { return { connection: 'ready', sources: 1, designs: 2, fallback: 0, issues,
+    warnings: [graphicAudioWarning, 'private-path'], issueCodes: issues.length ? ['media_unavailable'] : [] }; },
   async run(id, request, notify) {
     calls++;
     assert.equal(request.grantId, 'local-grant');
+    assert.equal(request.projectId, 'project');
     if (request.direct) {
       notify({ phase: 'prepare', done: 9, total: 9 });
       return { folder: 'private', warnings: [], native: 0, designs: 1, rendered: 3 };
@@ -48,7 +58,7 @@ const api: ResolveDesktopApi = {
 Object.assign(globalThis, { window: {
   openChatCutDesktop: {
     platform: 'win32', resolveHandoff: api,
-    selectExportDirectory: async () => { picks++; return { grantId: 'local-grant' }; },
+    selectExportDirectory: async () => { picks++; return dismissPicker ? null : { grantId: 'local-grant' }; },
   },
   confirm: () => confirmed,
 } });
@@ -66,11 +76,15 @@ const pendingCheck = agentResolveExport({ ...args, resolveAction: 'check' }, sta
 });
 stopCheck.abort();
 assert.equal(preflightCancelled, true);
-assert.deepEqual(await pendingCheck, { status: 'cancelled' });
+assert.deepEqual(await pendingCheck, {
+  status: 'cancelled', aborted: true, outcome: 'aborted_before_side_effect', note: '交接已取消，未开始生成交接包',
+});
 api.check = originalCheck;
 const ambiguous = await executeGenerateCommand('submit_export', { ...args, timelineId: 'timeline-' }, ctx);
 assert.match(JSON.stringify(ambiguous), /不唯一/);
-await agentResolveExport({ ...args, resolveAction: 'check' }, state, ctx);
+const soundCheck = await agentResolveExport({ ...args, resolveAction: 'check' }, state, ctx);
+assert.ok('ok' in soundCheck && soundCheck.ok);
+assert.deepEqual(soundCheck.warnings, [graphicAudioWarning]);
 assert.equal(picks, 0);
 issues = ['private-path'];
 const preflight = await agentResolveExport({ ...args, resolveAction: 'check' }, state, ctx);
@@ -86,6 +100,8 @@ assert.equal(calls, 0);
 const done = await agentResolveExport({ ...args, grantId: 'model-generated' }, state, ctx);
 assert.ok('status' in done);
 assert.equal(done.status, 'complete');
+assert.ok('warnings' in done);
+assert.deepEqual(done.warnings, [graphicAudioWarning]);
 assert.doesNotMatch(JSON.stringify(done), /private|local-grant/);
 const directArgs = { ...args, motionGraphicsMode: 'direct' };
 const directDone = await agentResolveExport(directArgs, state, ctx);
@@ -157,6 +173,10 @@ const directProgress = resolveProgress({ phase: 'preparing', percent: 0, started
 assert.equal(directProgress.percent, 42);
 assert.equal(directProgress.processedFrames, 50);
 assert.equal(directProgress.totalFrames, 100);
+const mixedFallback = resolveProgress({ phase: 'preparing', percent: 0, startedAt: 0 },
+  { phase: 'fallback', done: 0, total: 1, frames: { done: 300, total: 300 }, mixed: true });
+const mixedDirect = resolveProgress(mixedFallback, { phase: 'prepare', done: 300, total: 1200, mixed: true });
+assert.ok(mixedFallback.percent > 20 && mixedDirect.percent > mixedFallback.percent && mixedDirect.percent < 65);
 assert.equal(validateExternalInvocation('submit_export', {
   ...directArgs, resolveAction: 'check',
 }).motionGraphicsMode, 'direct');
@@ -167,12 +187,53 @@ console.log('Resolve Agent: scoped jobs, consent, cancellation, safe result and 
 const desktopWindow = window;
 Reflect.deleteProperty(globalThis, 'window');
 const execute: ExternalToolExecutor = async (name, input, scope) => {
+  if (name === 'submit_render_job') return execExportTool(name, input, scope);
   Object.assign(globalThis, { window: desktopWindow });
   try {
     return await executeGenerateCommand(name, input, scope);
   } finally { Reflect.deleteProperty(globalThis, 'window'); }
 };
 const begin = (id: string) => ExternalSessionRunLedger.start('project', 'test', id, 'external-connected', execute);
+async function lastOutcome(projectId: string, runId: string) {
+  const run = (await loadAgentRuntimeSidecar(projectId)).runs.find(candidate => candidate.runId === runId);
+  return run?.events.findLast(event => event.type === 'tool_outcome')?.outcome?.kind;
+}
+const localProject = 'cancelled-handoff';
+const cancelledRun = await startAgentRun({ projectId: localProject, userInput: 'export', askOnly: false });
+const submitSchema = TOOL_SCHEMAS.find(schema => schema.name === 'submit_export')!;
+const beforeDismiss = calls;
+dismissPicker = true;
+try {
+  const local = await executeOpenChatCutTool(submitSchema, { ...directArgs, timelineId: state.id }, {
+    ctx: { ...ctx, getState: () => state, getProjectId: () => localProject }, settings: DEFAULT_AGENT_SETTINGS,
+    runRecorder: cancelledRun, onEvent: () => undefined,
+    executeTool: async (name, input, scope) => execute(name, input, scope),
+  });
+  assert.equal((local.result as { status?: string }).status, 'cancelled');
+  assert.equal(await lastOutcome(localProject, cancelledRun.runId), 'aborted_before_side_effect');
+  assert.equal(local.success, false);
+  const turn = new AbortController();
+  api.check = async (request, id) => {
+    turn.abort();
+    return originalCheck(request, id);
+  };
+  const preflight = await executeOpenChatCutTool(submitSchema, { ...directArgs, timelineId: state.id }, {
+    ctx: {
+      ...ctx, getState: () => state, getProjectId: () => localProject,
+      brollOwner: { id: cancelledRun.runId, external: false, live: ctx.getDoc, signal: turn.signal },
+    },
+    settings: DEFAULT_AGENT_SETTINGS, runRecorder: cancelledRun, onEvent: () => undefined, signal: turn.signal,
+    executeTool: async (name, input, scope) => execute(name, input, scope),
+  });
+  assert.equal(preflight.success, false);
+  assert.equal((preflight.result as { status?: string }).status, 'cancelled');
+  assert.equal(await lastOutcome(localProject, cancelledRun.runId), 'aborted_before_side_effect');
+  assert.equal(calls, beforeDismiss);
+} finally {
+  api.check = originalCheck;
+  dismissPicker = false;
+  await cancelledRun.finalize('aborted');
+}
 const owner = await begin('owner');
 const other = await begin('other');
 const invoke = async (ledger: ExternalSessionRunLedger, action: string, jobId?: string, signal?: AbortSignal) => {
@@ -183,6 +244,103 @@ const invoke = async (ledger: ExternalSessionRunLedger, action: string, jobId?: 
 };
 let disconnectedOwner = false;
 try {
+  const session = { id: 'owner', status: 'drafting', approvalMode: 'manual' } as ExternalEditSession;
+  let current = 'timeline-a';
+  let timelines = [state, { ...state, id: 'timeline-b' }];
+  const live = { ...ctx, getState: () => state, getDoc: () => ({
+    ...ctx.getDoc(), assets: [], mediaFolders: [], activeTimelineId: current, timelines,
+  }) };
+  const approvals = new ExternalBridgeApprovals(new Map([[session.id, owner]]), () => live, () => {});
+  const approve = async () => {
+    const guard = approvals.pendingGuard()!;
+    await approvals.confirmRealTool(guard.id, true);
+    return guard.summary;
+  };
+  const submit = (params: Record<string, unknown>, name = 'submit_export') =>
+    approvals.runRealTool(session, name, params) as Promise<Record<string, unknown>>;
+  confirmed = false;
+  const refused = validateExternalInvocation('submit_export', { ...directArgs, openInResolve: true });
+  await submit(refused);
+  await approve();
+  assert.equal((await submit(refused)).status, 'cancelled');
+  assert.equal(await lastOutcome('project', owner.runId), 'aborted_before_side_effect');
+  assert.equal(calls, beforeDismiss);
+  confirmed = true;
+  const direct = validateExternalInvocation('submit_export', { ...directArgs, resolveAction: 'check' });
+  const checkedIds: string[] = [];
+  api.check = async (request, id) => {
+    checkedIds.push((request.state as Timeline).id);
+    return originalCheck(request, id);
+  };
+  await submit(direct);
+  current = 'timeline-b';
+  const first = await approve();
+  const retry = await submit(direct);
+  assert.deepEqual(checkedIds, [], '同一请求切换到 B 后不得沿用 A 的批准');
+  assert.equal(retry.status, 'pending');
+  assert.match(first, /时间线=timeline-a/);
+  assert.match(await approve(), /时间线=timeline-b/);
+  await submit(direct);
+  assert.deepEqual(checkedIds, ['timeline-b']);
+  const prefix = { ...direct, timelineId: 'timeline-a' };
+  timelines = [{ ...state, id: 'timeline-a-1' }, timelines[1]];
+  await submit(prefix);
+  assert.match(await approve(), /时间线=timeline-a-1/);
+  timelines = [{ ...state, id: 'timeline-a-2' }, timelines[1]];
+  assert.equal((await submit(prefix)).status, 'pending');
+  assert.match(await approve(), /时间线=timeline-a-2/);
+  const consume = approvals.approvalGate.consume.bind(approvals.approvalGate);
+  approvals.approvalGate.consume = async input => {
+    const approved = await consume(input);
+    timelines = [{ ...state, id: 'timeline-a-2-new' }, timelines[1]];
+    return approved;
+  };
+  await submit(prefix);
+  assert.deepEqual(checkedIds, ['timeline-b', 'timeline-a-2']);
+  approvals.approvalGate.consume = consume;
+  for (const format of ['video', 'audio', 'subtitles', 'xml']) {
+    const input = { format };
+    current = 'timeline-b';
+    await submit(input);
+    assert.match(await approve(), /时间线=timeline-b/);
+    current = 'timeline-a-2-new';
+    assert.equal((await submit(input)).status, 'pending');
+    await approvals.confirmRealTool(approvals.pendingGuard()!.id, false);
+  }
+  for (const resolveAction of ['status', 'cancel']) {
+    await submit({ ...direct, resolveAction, resolveJobId: 'job-1' });
+    const guard = approvals.pendingGuard()!;
+    assert.match(guard.summary, /交接任务=job-1/);
+    assert.doesNotMatch(guard.summary, /时间线=/);
+    await approvals.confirmRealTool(guard.id, false);
+  }
+  await submit({}, 'submit_render_job');
+  const renderGuard = await approve();
+  assert.match(renderGuard, /时间线=timeline-a-2-new/);
+  current = 'timeline-b';
+  assert.equal((await submit({}, 'submit_render_job')).status, 'pending');
+  assert.match(await approve(), /时间线=timeline-b/);
+  const previousFetch = globalThis.fetch;
+  const rendered: string[] = [];
+  globalThis.fetch = async (url, init) => {
+    assert.equal(url, '/export/job');
+    rendered.push(JSON.parse(String(init?.body)).timelineId);
+    return Response.json({ renderId: 'synthetic-render' });
+  };
+  try {
+    approvals.approvalGate.consume = async input => {
+      const approved = await consume(input);
+      current = 'timeline-a-2-new';
+      return approved;
+    };
+    assert.equal((await submit({}, 'submit_render_job')).renderId, 'synthetic-render');
+    assert.deepEqual(rendered, ['timeline-b']);
+  } finally {
+    globalThis.fetch = previousFetch;
+    approvals.approvalGate.consume = consume;
+  }
+  approvals.approvalGate.clear();
+  api.check = originalCheck;
   issues = ['private-path'];
   const checked = await invoke(owner, 'check');
   assert.deepEqual(checked.issueCodes, ['media_unavailable']);
@@ -198,6 +356,8 @@ try {
   assert.equal((await invoke(owner, 'status', id)).status, 'running');
   await invoke(owner, 'cancel', id);
   assert.equal((await invoke(owner, 'status', id)).status, 'cancelled');
+  assert.equal(await lastOutcome('project', owner.runId), 'outcome_unknown',
+    '取消已启动的任务不能宣称未产生副作用');
   const disconnected = await invoke(owner, 'start');
   const unaffected = await invoke(other, 'start');
   await owner.disconnect();

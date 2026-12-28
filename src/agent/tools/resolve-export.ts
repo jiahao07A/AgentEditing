@@ -2,7 +2,7 @@ import { handoffRequest, runResolveHandoff } from '../../export/resolveHandoff';
 import type { TimelineState } from '../../editor/types';
 import type { AgentContext } from '../context';
 import type { GenerateArgs } from './generate-tool-input';
-import { ografPathIssue, ografPathWarning, type HandoffProgress } from '../../../shared/resolve-handoff';
+import { graphicAudioWarning, ografPathIssue, ografPathWarning, type HandoffProgress } from '../../../shared/resolve-handoff';
 
 interface AgentHandoff {
   owner: string;
@@ -16,6 +16,7 @@ interface AgentHandoff {
     rendered?: number;
     designs?: number;
     warningCount?: number;
+    warnings?: string[];
     assemblyIssue?: string;
     guidance?: string;
     reasonCode?: string;
@@ -44,6 +45,13 @@ const preflightCodes = new Set(['media_unavailable', 'template_blocked', 'fallba
 const assemblyCodes = new Set([ografPathIssue, 'retime_review', 'cancelled', 'missing', 'busy', 'rendering', 'unsupported', 'unavailable', 'verification_failed']);
 const phases = new Set(['preflight', 'compile', 'carrier', 'fallback', 'prepare', 'package', 'connect', 'import', 'mount', 'verify']);
 
+function cancelledBeforeHandoff() {
+  return {
+    status: 'cancelled', aborted: true, outcome: 'aborted_before_side_effect',
+    note: '交接已取消，未开始生成交接包',
+  } as const;
+}
+
 export async function agentResolveExport(args: GenerateArgs, state: TimelineState, ctx: AgentContext) {
   const owner = jobOwner(ctx);
   const lifetime = ctx.externalRun ? ctx.externalRun.lifetimeSignal : ctx.brollOwner?.signal;
@@ -51,7 +59,7 @@ export async function agentResolveExport(args: GenerateArgs, state: TimelineStat
   const signals = [lifetime, requestSignal].filter((value): value is AbortSignal => !!value);
   const signal = AbortSignal.any(signals);
   if (!owner || ctx.brollOwner?.readOnly) return { error: '请在已确认的可写工程中导出' };
-  if (signal.aborted) return { status: 'cancelled' };
+  if (signal.aborted) return cancelledBeforeHandoff();
   const desktop = typeof window !== 'undefined' && window.openChatCutDesktop;
   if (!desktop || desktop.platform !== 'win32' || !desktop.resolveHandoff) return { error: '需要 Windows 桌面版' };
   if (args.motionGraphicRenderKeys !== undefined || ['startFrame', 'endFrameExclusive', 'startSeconds', 'endSeconds']
@@ -60,14 +68,16 @@ export async function agentResolveExport(args: GenerateArgs, state: TimelineStat
   const request = handoffRequest(state, String(args.name || 'Timeline'), '', args.includeHiddenTracks === true, {
     fallback: args.fallbackMode === 'prores', direct: args.motionGraphicsMode === 'direct', openInResolve,
   });
+  request.projectId = ctx.getProjectId?.();
   const checkId = crypto.randomUUID();
   const stopCheck = () => { void desktop.resolveHandoff!.cancel(checkId).catch(() => undefined); };
   signal.addEventListener('abort', stopCheck, { once: true });
   const check = await desktop.resolveHandoff.check(request, checkId)
     .catch(() => null).finally(() => signal.removeEventListener('abort', stopCheck));
-  if (signal.aborted) return { status: 'cancelled' };
+  if (signal.aborted) return cancelledBeforeHandoff();
   if (!check) return { error: '交接检查失败，请在本机导出面板查看详情', reasonCode: 'preflight_failed', retryable: true };
-  const summary = { sources: check.sources, designs: check.designs, fallback: check.fallback, connection: check.connection };
+  const guidance = check.warnings?.includes(graphicAudioWarning) ? { warnings: [graphicAudioWarning] } : {};
+  const summary = { sources: check.sources, designs: check.designs, fallback: check.fallback, connection: check.connection, ...guidance };
   if (owner !== jobOwner(ctx) || signal?.aborted) return { error: '工程或会话已变化' };
   if (check.issues.length) return {
     error: '素材或动画未通过校验，请查看本机导出面板', issues: check.issues.length,
@@ -76,11 +86,11 @@ export async function agentResolveExport(args: GenerateArgs, state: TimelineStat
   };
   if (args.resolveAction === 'check') return { ok: true, ...summary };
   if (openInResolve && !window.confirm('允许本次导出后启动达芬奇并新建工程？已有工程不会被自动关闭。')) {
-    return { status: 'cancelled' };
+    return cancelledBeforeHandoff();
   }
   // Agent calls must use a user-chosen directory, never an argument supplied by a model.
   const destination = await desktop.selectExportDirectory();
-  if (!destination || owner !== jobOwner(ctx) || signal?.aborted) return { status: 'cancelled' };
+  if (!destination || owner !== jobOwner(ctx) || signal.aborted) return cancelledBeforeHandoff();
   request.grantId = destination.grantId;
   const id = crypto.randomUUID();
   const job: AgentHandoff = { owner, status: 'running', controller: new AbortController() };
@@ -97,7 +107,7 @@ export async function agentResolveExport(args: GenerateArgs, state: TimelineStat
     job.status = openInResolve && (!result.project || result.assemblyIssue) ? 'partial' : 'complete';
     job.result = {
       packageReady: true, assembled: !!result.project && !result.assemblyIssue, native: result.native, rendered: result.rendered,
-      designs: result.designs, warningCount: result.warnings.length,
+      designs: result.designs, warningCount: result.warnings.length, ...guidance,
       ...(job.status === 'partial' ? {
         assemblyIssue: assemblyCodes.has(result.assemblyIssue ?? '') ? result.assemblyIssue : 'verification_failed',
         retryable: result.assemblyIssue !== 'retime_review' && result.assemblyIssue !== ografPathIssue,

@@ -216,7 +216,8 @@ export const GENERATE_TOOL_SCHEMAS: AgentToolSchema[] = [
       'When MG/captions reference fonts the renderer cannot load, the first call returns unsupportedFonts',
       '— relay to the user and retry with confirmFontFallback=true only after they accept.',
       'For XML, pass nleFormat=fcp_xml (default, Premiere) or fcp_xml_resolve (DaVinci Resolve).',
-      'Optional frame boundaries use a half-open [startFrame, endFrameExclusive) range.',
+      'XML exports the entire timeline only. Never supply frame or second boundaries for XML.',
+      'Video, audio and subtitle exports accept a half-open [startFrame, endFrameExclusive) range.',
     ].join(' '),
     input_schema: {
       type: 'object',
@@ -248,12 +249,12 @@ export const GENERATE_TOOL_SCHEMAS: AgentToolSchema[] = [
         },
         timelineId: {
           type: 'string',
-          description: 'Export a non-active timeline by id/prefix without switching (video/audio/xml).',
+          description: 'Export a non-active timeline by id or unique prefix without switching (video/audio/subtitles/xml).',
         },
-        startFrame: { type: 'integer', minimum: 0 },
-        endFrameExclusive: { type: 'integer', minimum: 1 },
-        startSeconds: { type: 'number', minimum: 0, description: 'Legacy; prefer startFrame.' },
-        endSeconds: { type: 'number', minimum: 0, description: 'Legacy; prefer endFrameExclusive.' },
+        startFrame: { type: 'integer', minimum: 0, description: 'Video, audio and subtitles only.' },
+        endFrameExclusive: { type: 'integer', minimum: 1, description: 'Video, audio and subtitles only.' },
+        startSeconds: { type: 'number', minimum: 0, description: 'Legacy, not XML. Prefer startFrame.' },
+        endSeconds: { type: 'number', minimum: 0, description: 'Legacy, not XML. Prefer endFrameExclusive.' },
         confirmFontFallback: {
           type: 'boolean',
           description: 'Required true when export would burn unsupported fonts. First call without it returns the unsupported list.',

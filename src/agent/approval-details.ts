@@ -123,8 +123,28 @@ export function formatToolApprovalDetails(
   if (tool === 'download_media') add(details, 'output', '输出目录', '/media/uploads/');
   if (tool === 'submit_render_job' || tool === 'submit_export' || tool === 'export_video') {
     if (args.motionGraphicsMode === 'ograf' || args.motionGraphicsMode === 'direct') {
-      add(details, 'parameter', args.motionGraphicsMode === 'direct' ? '达芬奇直出（预渲染透明动画）' : '达芬奇原生交接', args.resolveAction ?? '生成交接包');
-      add(details, 'output', '新建达芬奇工程', args.openInResolve === true ? '是' : '否');
+      const action = args.resolveAction;
+      if (action === 'status' || action === 'cancel') {
+        add(details, 'action', '操作', action === 'status' ? '查询交接进度' : '取消交接');
+        add(details, 'target', '交接任务', args.resolveJobId);
+        return approvalPresentationFromDetails(tool, details);
+      }
+      add(details, 'action', args.motionGraphicsMode === 'direct' ? '达芬奇直出（预渲染透明动画）' : '达芬奇原生交接',
+        action === 'check' ? '预检' : action === 'start' ? '后台生成交接包' : '生成交接包');
+      add(details, 'parameter', '允许 ProRes 回退', args.fallbackMode === 'prores' ? '是' : '否');
+      if (action !== 'check') add(details, 'output', '新建达芬奇工程', args.openInResolve === true ? '是' : '否');
+    }
+    if (tool === 'submit_render_job' && typeof args.timelineId === 'string') {
+      add(details, 'target', '时间线', args.timelineId);
+    }
+    if (tool === 'submit_export') {
+      add(details, 'target', '时间线', typeof args.timelineId === 'string' && args.timelineId.trim() || '当前时间线');
+      if (args.format === 'xml') {
+        add(details, 'parameter', '包含隐藏轨道', args.includeHiddenTracks === true ? '是' : '否');
+      } else if (args.format === 'subtitles') {
+        add(details, 'target', '字幕轨道', args.captionTrackId || 'C1');
+        add(details, 'parameter', '字幕格式', args.subtitleFormat ?? 'srt');
+      }
     }
     add(details, 'parameter', '起始帧', args.startFrame);
     add(details, 'parameter', '结束帧（不含）', args.endFrameExclusive);
