@@ -136,9 +136,10 @@ export function retimeItemWithGroups(
   targetPatch: Pick<TimelineItem, 'startFrame' | 'durationInFrames' | 'srcInFrame'>,
 ): TimelineState | null {
   const target = state.items.find((item) => item.id === id);
-  if (!target) return state;
+  if (!target) return null;
   const ids = new Set(linkedItemIds(state, [id]));
-  if (locked(state, ids)) return state;
+  // A rejected trim has no delta to propagate to later clips.
+  if (locked(state, ids)) return null;
   if (ids.size === 1) {
     return { ...state, items: state.items.map((item) => item.id === id ? { ...item, ...targetPatch } : item) };
   }

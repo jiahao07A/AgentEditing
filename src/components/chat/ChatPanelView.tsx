@@ -172,11 +172,11 @@ function AgentRunCards({ controller }: { controller: ChatPanelController }) {
       streamingThinking={streamingThinking} phraseSeed={runSeed}
       startedAt={readStoredServerRun(props.projectId)?.createdAt ?? Date.now()} />
     {showProposal && agent.proposal && (
-      <ProposalCard proposal={agent.proposal} onApply={agent.applyProposal} onReject={agent.rejectProposal}
+      <ProposalCard key={agent.proposal.id} proposal={agent.proposal} onApply={agent.applyProposal} onReject={agent.rejectProposal}
         stale={agent.proposalStale} onForceApply={agent.forceApplyProposal} onRePropose={agent.reProposeStale}
-        onPreview={(on,subset) => props.onPreviewState(on ? subset ?? agent.proposal?.resultState ?? null : null)} />
+        currentDoc={props.currentDoc} onPreview={props.onPreviewState} />
     )}
-    <ExternalProposalCard external={externalProposal} onPreviewState={props.onPreviewState} />
+    <ExternalProposalCard external={externalProposal} currentDoc={props.currentDoc} onPreviewState={props.onPreviewState} />
     <BrollResults controller={controller}/>
   </>;
 }
@@ -197,11 +197,13 @@ function ScrollNavigation({ controller }: { controller: ChatPanelController }) {
 }
 
 function MessageWorkspace({ controller }: { controller: ChatPanelController }) {
-  const { agent, scroll } = controller;
+  const { agent, externalProposal, scroll } = controller;
+  const empty = agent.messages.length === 0 && !agent.proposal && !externalProposal.proposal
+    && !externalProposal.pendingGuard && !externalProposal.error;
   return <div className="cc-chat-messages-shell">
     <div ref={scroll.scrollRef} onScroll={scroll.onScroll}
-      className={`cc-chat-messages${agent.messages.length === 0 ? ' empty' : ''}`}>
-      {agent.messages.length === 0 && <ChatOnboarding controller={controller} />}
+      className={`cc-chat-messages${empty ? ' empty' : ''}`}>
+      {empty && <ChatOnboarding controller={controller} />}
       <EarlierMessagesButton controller={controller} />
       <MessageEntries controller={controller} />
       <AgentRunCards controller={controller} />

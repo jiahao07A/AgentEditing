@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
 import { CURRENT_PROJECT_VERSION } from '../../shared/project-version';
+import { collectAllUploadRefs, unreferencedOf } from '../persist/mediaCleanup';
+import { emptyBins } from '../../shared/shared-bins';
+import { makeDraft, replayActions } from '../editor/store';
+import { execIsolateVoiceTool } from './tools/isolate-voice-tools';
 import {
   loadAgentArtifact,
   loadAgentRuntimeSidecar,
@@ -13,6 +17,7 @@ import { loadServerRunDraft, saveServerRunDraftBase, saveServerRunDraftTool } fr
 const originalFetch = globalThis.fetch;
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = String(input);
+  if (url === '/api/shared-bins') return Response.json(emptyBins());
   if (url.includes('/draft/clear') && init?.method === 'POST') {
     return new Response(JSON.stringify({ ok: true }), {
       status: 200, headers: { 'Content-Type': 'application/json' },
@@ -98,7 +103,10 @@ await saveServerRunDraftBase(projectId, recorder.runId, {
     version: CURRENT_PROJECT_VERSION,
     assets: [],
     mediaFolders: [],
-    timelines: [{ id: 'tl-1', name: 'Timeline', order: 0, fps: 30, width: 1920, height: 1080, items: [], selectedId: null }],
+    timelines: [{ id: 'tl-1', name: 'Timeline', order: 0, fps: 30, width: 1920, height: 1080, items: [{
+      id: 'interview', kind: 'audio', name: 'Interview', startFrame: 0, durationInFrames: 30,
+      track: 'A1', src: '/media/uploads/draft-interview.mp4',
+    }], selectedId: null }],
     activeTimelineId: 'tl-1',
   } as unknown as import('../editor/types').ProjectDoc,
 });
@@ -120,7 +128,36 @@ assert.equal(landedTools.length, 1, 'the re-save replaces the record');
 assert.equal(landedTools[0]?.landed, true, 'the landed flag survives the round trip');
 assert.equal(draft.tools.find((tool) => tool.toolCallId === 'call-private-download')?.landed, undefined, 'unlanded calls carry no flag');
 
+const engine = makeDraft(draft.base.baseDoc);
+const voice = '/media/uploads/draft-isolated.m4a';
+const draftEndpoint = globalThis.fetch;
+try {
+  globalThis.fetch = async (input, init) => {
+    assert.equal(input, '/api/isolate-voice');
+    return Response.json({ path: voice, strength: 80, sourceRevision: JSON.parse(String(init?.body)).sourceRevision });
+  };
+  const result = await execIsolateVoiceTool('isolate_voice', { action: 'apply', itemId: 'interview' }, {
+    ...engine, getCreativeMode: () => null, templates: [], audio: [],
+  }) as { ok: boolean };
+  assert.equal(result.ok, true);
+} finally {
+  globalThis.fetch = draftEndpoint;
+}
+await saveServerRunDraftTool(projectId, recorder.runId, {
+  name: 'isolate_voice', toolCallId: 'isolated', argsDigest: 'digest', args: {},
+  actions: engine.takeActions(), result: { note: '/media/uploads/result-only.mp4' },
+});
+const resumed = (await loadServerRunDraft(projectId, recorder.runId))!;
+const replayed = replayActions(resumed.base.baseDoc, resumed.tools.flatMap(tool => tool.actions));
+assert.equal(replayed.timelines[0]!.items[0]?.denoisedSrc, voice);
+const owned = await collectAllUploadRefs();
+assert.ok(owned.has(voice), 'running draft owns the isolated voice');
+assert.deepEqual(unreferencedOf([{ name: 'draft-isolated.m4a', bytes: 10, mtimeMs: 0 }], owned), []);
+assert.ok(owned.has('/media/uploads/draft-interview.mp4'));
+assert.ok(!owned.has('/media/uploads/result-only.mp4'));
+assert.ok(!(await collectAllUploadRefs(projectId)).has(voice));
 await recorder.finalize('interrupted', 'privacy verifier complete');
+assert.ok((await collectAllUploadRefs()).has(voice), 'restart-interrupted evidence is still recoverable');
 
 // Error hints carry the real reason (the bare 'could not be persisted' hid
 // the capability loss after tab switches/reloads).

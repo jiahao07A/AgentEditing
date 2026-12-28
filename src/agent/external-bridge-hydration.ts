@@ -15,6 +15,7 @@ import {
   type ExternalToolExecutor,
 } from './external-run-ledger';
 import { isProposalStale, type Proposal } from './proposal';
+import { brollRestartRequired } from './broll/task';
 
 interface HydratedExternalSession {
   readonly session: ExternalEditSession;
@@ -25,18 +26,20 @@ export interface ExternalBridgeHydrationInput {
   readonly pending: StoredExternalProposal | null;
   readonly projectId: string;
   readonly currentDoc: ProjectDoc;
+  readonly checkCurrent: () => void;
   readonly save: ExternalBridgePersistence['saveExternalProposal'];
   readonly executeTool: ExternalToolExecutor;
   readonly install: (hydrated: HydratedExternalSession) => void;
   readonly publish: (snapshot: { proposal: Proposal | null; stale: boolean }) => void;
-  readonly applyAutomatic: (operationCount: number) => Promise<void>;
 }
 
 async function markDraftStale(input: ExternalBridgeHydrationInput): Promise<void> {
   const { pending } = input;
   if (!pending) return;
   const stale = restoreExternalEditSession({ ...pending, status: 'stale' }, input.currentDoc);
+  input.checkCurrent();
   await input.save(input.projectId, storedExternalSession(stale, 'stale', undefined, pending.agentRunId));
+  input.checkCurrent();
   input.install({ session: stale, run: null });
   input.publish({ proposal: null, stale: true });
 }
@@ -55,13 +58,32 @@ function replayCheckpoint(
   }
 }
 
-async function prepareHydratedRun(run: ExternalSessionRunLedger): Promise<void> {
+/** Own the resumed lease only after the editor has accepted its session.
+ * Disconnect on every failed handoff, including a failed rebase checkpoint. */
+async function installRecovered(
+  input: ExternalBridgeHydrationInput,
+  session: ExternalEditSession,
+  run: ExternalSessionRunLedger | null,
+  rebased = false,
+): Promise<void> {
   try {
-    await run.cancelPendingApprovalsOnHydration();
+    input.checkCurrent();
+    if (run) {
+      await run.cancelPendingApprovalsOnHydration();
+      input.checkCurrent();
+      if (rebased) {
+        await input.save(input.projectId, storedExternalSession(session, 'drafting', undefined, run.runId));
+        input.checkCurrent();
+      }
+    }
+    input.install({ session, run });
   } catch (error) {
-    run.dispose();
+    await run?.disconnect();
     throw error;
   }
+  const proposal = session.status === 'awaiting_review' ? session.proposal : null;
+  const stale = !!session.brollRestartRequired || !!(proposal && isProposalStale(proposal, input.currentDoc));
+  input.publish({ proposal, stale });
 }
 
 async function hydrateDrafting(input: ExternalBridgeHydrationInput): Promise<void> {
@@ -72,10 +94,12 @@ async function hydrateDrafting(input: ExternalBridgeHydrationInput): Promise<voi
   }
   let session = restoreDraftingExternalEditSession(pending.draftCheckpoint, input.currentDoc);
   let rebased = false;
-  if (isExternalEditSessionStale(session, input.currentDoc)) {
-    // The project moved on while the editor was away (autosave, a tab switch,
-    // a background job). Replay the draft onto it instead of discarding the
-    // agent's work; only an unreplayable draft is stale.
+  // A restricted draft is retained for inspection and explicit discard only.
+  // Its original shot evidence cannot be restored by replaying editor actions.
+  if (!session.brollRestartRequired && isExternalEditSessionStale(session, input.currentDoc)) {
+    // A changed document supplies the current tab, not the original target.
+    // A legacy checkpoint without that identity is safe on an exact revision
+    // (below), but cannot safely rebase a populated draft.
     const next = rebaseExternalEditSession(session, input.currentDoc);
     if (!next) {
       await markDraftStale(input);
@@ -83,7 +107,7 @@ async function hydrateDrafting(input: ExternalBridgeHydrationInput): Promise<voi
     }
     session = next;
     rebased = true;
-  } else {
+  } else if (!session.brollRestartRequired) {
     const replayed = replayCheckpoint(input, pending);
     if (!replayed || JSON.stringify(replayed) !== JSON.stringify(pending.draftCheckpoint.draftDoc)) {
       await markDraftStale(input);
@@ -104,15 +128,11 @@ async function hydrateDrafting(input: ExternalBridgeHydrationInput): Promise<voi
     }
     throw new Error('Drafting Agent run is unavailable or active in another editor.');
   }
-  await prepareHydratedRun(run);
-  if (rebased) {
-    await input.save(input.projectId, storedExternalSession(session, 'drafting', undefined, run.runId));
-  }
-  input.install({ session, run });
-  input.publish({ proposal: null, stale: false });
+  await installRecovered(input, session, run, rebased);
 }
 
 export async function hydrateStoredExternalBridge(input: ExternalBridgeHydrationInput): Promise<void> {
+  input.checkCurrent();
   const { pending } = input;
   if (!pending) {
     input.publish({ proposal: null, stale: false });
@@ -125,7 +145,9 @@ export async function hydrateStoredExternalBridge(input: ExternalBridgeHydration
   const session = restoreExternalEditSession({
     sessionId: pending.sessionId,
     clientName: pending.clientName,
-    approvalMode: pending.approvalMode,
+    // Only the original, still-live review call may approve automatically.
+    // A recovered checkpoint cannot tell a crash from a cancelled write.
+    approvalMode: pending.status === 'awaiting_review' ? 'manual' : pending.approvalMode,
     status: pending.status,
     baseRevision: pending.baseRevision,
     createdAt: pending.createdAt,
@@ -142,16 +164,8 @@ export async function hydrateStoredExternalBridge(input: ExternalBridgeHydration
   if (runId && !run) {
     throw new Error('External proposal is active in another editor or no longer resumable.');
   }
-  if (run) await prepareHydratedRun(run);
-  input.install({ session, run });
-  if (session.status !== 'awaiting_review') {
-    input.publish({ proposal: null, stale: false });
-    return;
+  if (session.proposal && brollRestartRequired(input.projectId, session.proposal, session.id)) {
+    session.brollRestartRequired = true;
   }
-  if (session.approvalMode === 'auto') {
-    await input.applyAutomatic(session.proposal?.options[0].operations.length ?? 0);
-    return;
-  }
-  const stale = Boolean(session.proposal && isProposalStale(session.proposal, input.currentDoc));
-  input.publish({ proposal: session.proposal, stale });
+  await installRecovered(input, session, run);
 }

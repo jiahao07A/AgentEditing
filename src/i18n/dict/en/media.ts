@@ -139,6 +139,7 @@ export default {
   '扫描失败:{msg}': 'Scan failed: {msg}',
   '已删 {ok} 个,{fail} 个失败': 'Deleted {ok}, {fail} failed',
   '已删 {n} 个文件': 'Deleted {n} files',
+  '已保留 {n} 个正在使用的文件': 'Kept {n} files still in use',
   '已选 {n} 个 · {size}': '{n} selected · {size}',
   '删除中…': 'Deleting…',
   '删除所选': 'Delete selected',

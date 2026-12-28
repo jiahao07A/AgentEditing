@@ -7,6 +7,7 @@ import type {
   ExternalEditSessionTerminalStatus,
 } from '../agent/external-edit-session';
 import type { Operation, Proposal } from '../agent/proposal';
+import { validTimelineFields } from '../agent/proposal-write-target';
 import type { AnyAction } from '../editor/store';
 import { parseProposal } from './proposalStore';
 import { migrateProjectDoc } from './projectStore';
@@ -67,6 +68,9 @@ function parseDraftCheckpoint(
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const checkpoint = raw as Partial<ExternalDraftCheckpoint>;
   if (checkpoint.version !== 1 || checkpoint.sessionId !== stored.sessionId
+      || (checkpoint.brollRestricted !== undefined && checkpoint.brollRestricted !== true)
+      || (checkpoint.baseTimelineId !== undefined && (typeof checkpoint.baseTimelineId !== 'string' || !checkpoint.baseTimelineId))
+      || (checkpoint.baseTimelineFields !== undefined && !validTimelineFields(checkpoint.baseTimelineFields))
       || checkpoint.clientName !== stored.clientName
       || checkpoint.approvalMode !== stored.approvalMode
       || checkpoint.baseRevision !== stored.baseRevision
@@ -77,6 +81,9 @@ function parseDraftCheckpoint(
   if (!draftDoc) return null;
   return {
     version: 1, sessionId: stored.sessionId, clientName: stored.clientName,
+    ...(checkpoint.baseTimelineId && { baseTimelineId: checkpoint.baseTimelineId }),
+    ...(checkpoint.baseTimelineFields && { baseTimelineFields: checkpoint.baseTimelineFields }),
+    ...(checkpoint.brollRestricted && { brollRestricted: true as const }),
     approvalMode: stored.approvalMode, baseRevision: stored.baseRevision,
     draftDoc, operations: checkpoint.operations, createdAt: stored.createdAt,
     updatedAt: checkpoint.updatedAt,

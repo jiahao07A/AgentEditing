@@ -7,7 +7,7 @@
 // tmcd data stream, on the format for MXF, as TIMECODE on a Matroska/WebM
 // stream (the alpha proxy), and as time_reference (samples since midnight) for
 // Broadcast WAV.
-import type { ExportMediaStart } from '../shared/export-media-sources.ts';
+import type { ExportMediaStart, ExportMediaStreams } from '../shared/export-media-sources.ts';
 import { ffprobeBin } from './media-binaries.ts';
 import { spawnMediaProcess } from './media-process.ts';
 
@@ -31,12 +31,21 @@ interface ProbeStream {
   readonly r_frame_rate?: unknown;
   readonly avg_frame_rate?: unknown;
   readonly sample_rate?: unknown;
+  readonly nb_frames?: string;
+  readonly width?: number;
+  readonly height?: number;
+  readonly channels?: number;
+  readonly disposition?: { readonly attached_pic?: number };
   readonly tags?: ProbeTags;
 }
 
 interface ProbeOutput {
   readonly format?: { readonly tags?: ProbeTags };
   readonly streams?: readonly ProbeStream[];
+}
+
+function isPicture(stream: ProbeStream): boolean {
+  return stream.codec_type === 'video' && !stream.disposition?.attached_pic;
 }
 
 function greatestCommonDivisor(a: number, b: number): number {
@@ -86,7 +95,7 @@ function timecodeLabel(tags: ProbeTags | undefined): string | null {
 /** The start ffprobe reported: video stream, then tmcd/data stream, then format timecode, then BWF. */
 export function mediaStartFromProbe(probe: ProbeOutput): ExportMediaStart | null {
   const streams = Array.isArray(probe.streams) ? probe.streams : [];
-  const video = streams.find((stream) => stream.codec_type === 'video');
+  const video = streams.find(isPicture);
   const videoRate = parseFrameRate(video?.r_frame_rate) ?? parseFrameRate(video?.avg_frame_rate);
   const videoLabel = timecodeLabel(video?.tags);
   const data = streams.filter((stream) => stream.codec_type === 'data');
@@ -116,17 +125,20 @@ export function mediaStartFromProbe(probe: ProbeOutput): ExportMediaStart | null
     : null;
 }
 
-function runProbe(path: string): Promise<string> {
+function runProbe(path: string, signal?: AbortSignal): Promise<string> {
   const deferred = Promise.withResolvers<string>();
   const child = spawnMediaProcess(ffprobeBin(), [
     '-v', 'error', '-print_format', 'json',
     '-show_entries',
-    'format_tags=timecode,time_reference:stream=codec_type,codec_tag_string,r_frame_rate,avg_frame_rate,sample_rate:stream_tags=timecode',
+    'format_tags=timecode,time_reference:stream=codec_type,codec_tag_string,r_frame_rate,avg_frame_rate,sample_rate,width,height,channels,nb_frames:stream_disposition=attached_pic:stream_tags=timecode',
     path,
   ], { stdio: ['ignore', 'pipe', 'pipe'] });
   const chunks: Buffer[] = [];
   let size = 0;
-  const timer = setTimeout(() => child.kill('SIGKILL'), PROBE_TIMEOUT_MS);
+  const stop = () => { child.kill('SIGKILL'); };
+  const timer = setTimeout(stop, PROBE_TIMEOUT_MS);
+  signal?.addEventListener('abort', stop, { once: true });
+  child.once('close', () => signal?.removeEventListener('abort', stop));
   child.stdout.on('data', (chunk: Buffer) => {
     size += chunk.length;
     if (size <= MAX_PROBE_OUTPUT) chunks.push(chunk);
@@ -145,8 +157,46 @@ function runProbe(path: string): Promise<string> {
   return deferred.promise;
 }
 
-/** Embedded start of one media file: null when it carries none; rejects when ffprobe cannot read it. */
+export interface ExportMediaProbe {
+  start: ExportMediaStart | null;
+  streams?: ExportMediaStreams;
+  videoFrames?: number;
+  unverified?: boolean;
+}
+
+/** One ffprobe process supplies both the clock and stream metadata. */
+export async function probeExportMedia(path: string, signal?: AbortSignal): Promise<ExportMediaProbe> {
+  signal?.throwIfAborted();
+  if (STILL_IMAGE.test(path)) return { start: null };
+  const probe = JSON.parse(await runProbe(path, signal)) as ProbeOutput;
+  const streams = probe.streams ?? [];
+  const picture = streams.find(isPicture);
+  const rate = parseFrameRate(picture?.r_frame_rate) ?? parseFrameRate(picture?.avg_frame_rate);
+  const video = picture?.width && picture.height
+    ? { width: picture.width, height: picture.height, rate: rate ?? undefined } : undefined;
+  const audio = streams.filter(stream => stream.codec_type === 'audio');
+  const channels = audio.reduce((sum, stream) => sum + (stream.channels ?? 0), 0);
+  const sampleRate = Number(audio[0]?.sample_rate);
+  const start = mediaStartFromProbe(probe);
+  const label = timecodeLabel(picture?.tags) ?? timecodeLabel(probe.format?.tags)
+    ?? streams.map(stream => timecodeLabel(stream.tags)).find(Boolean);
+  const unknownClock = !start && !!label && !/^00:00:00[:;.]00$/.test(label);
+  return {
+    start,
+    videoFrames: picture?.nb_frames ? Number(picture.nb_frames) : undefined,
+    unverified: unknownClock || (!!picture && (!video || !rate)) || (!video && !audio.length),
+    streams: video || audio.length ? {
+      video,
+      audio: audio.length ? {
+        sources: audio.length,
+        channels: audio.every(stream => stream.channels) ? channels : undefined,
+        sampleRate: audio.every(stream => Number(stream.sample_rate) === sampleRate) && sampleRate > 0
+          ? sampleRate : undefined,
+      } : undefined,
+    } : undefined,
+  };
+}
+
 export async function probeMediaStart(path: string): Promise<ExportMediaStart | null> {
-  if (STILL_IMAGE.test(path)) return null;
-  return mediaStartFromProbe(JSON.parse(await runProbe(path)) as ProbeOutput);
+  return (await probeExportMedia(path)).start;
 }

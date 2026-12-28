@@ -5,8 +5,10 @@
 import { mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { projectIdFromProjectStoreKey } from '../../shared/project-store-validation.ts';
+import { PROJECT_MEDIA_PREFIXES, projectIdFromProjectStoreKey, projectMediaRecords } from '../../shared/project-store-validation.ts';
 import { runtimeProfile } from '../runtime-profile.ts';
+import { DRAFT_RUNTIME_PREFIXES, draftMediaRecords } from '../../shared/agent-draft-media.ts';
+import { ensureMediaStamps, mediaStampLookup } from './relocated-media.ts';
 import {
   RECEIPT_PHASE,
   ensureJsonImported,
@@ -53,6 +55,7 @@ function openDatabase(): DatabaseSync {
         catalog TEXT NOT NULL
       );
     `);
+    ensureMediaStamps(db);
     database = db;
     return db;
   } catch (error) {
@@ -122,6 +125,10 @@ export function closeSqliteProjectStore(): void {
 
 export const resetSqliteStoreForTests = closeSqliteProjectStore;
 
+export function uploadStampLookup() {
+  return mediaStampLookup(requireDatabase());
+}
+
 // Keep the library catalog out of project snapshots and portable project transfers.
 export function readSharedCatalog(): unknown {
   const row = requireDatabase().prepare('SELECT catalog FROM shared_bins WHERE id=1').get();
@@ -185,6 +192,39 @@ export async function sqliteReadAll(): Promise<Record<string, unknown>> {
   const entries: Record<string, unknown> = {};
   for (const row of rows) entries[row.k] = decode(row.v);
   return entries;
+}
+
+/** A cleanup batch can check many files. Stream only media-bearing project
+ * rows and keep the derived index, never a second copy of all chat/runtime data.
+ * total_changes covers this connection, data_version covers other connections. */
+export function cachedProjectScan<T>(scan: (documents: Iterable<unknown>) => T): () => T {
+  const cache = new WeakMap<DatabaseSync, { version: string; result: T }>();
+  const patterns = [...PROJECT_MEDIA_PREFIXES, ...DRAFT_RUNTIME_PREFIXES].map(prefix => prefix + '*');
+  const query = 'SELECT k, v FROM kv WHERE ' + patterns.map(() => 'k GLOB ?').join(' OR ');
+  return () => {
+    const db = requireDatabase();
+    const version = JSON.stringify(db.prepare(
+      'SELECT total_changes() AS local_writes, data_version FROM pragma_data_version',
+    ).get());
+    const previous = cache.get(db);
+    if (previous && previous.version === version && !db.isTransaction) return previous.result;
+    function* documents() {
+      const lookup = db.prepare('SELECT v FROM kv WHERE k = ?');
+      const read = (key: string) => {
+        const row = lookup.get(key);
+        return row ? decode(String(row.v)) : undefined;
+      };
+      for (const row of db.prepare(query).iterate(...patterns)) {
+        const key = String(row.k);
+        const value = decode(String(row.v));
+        yield* projectMediaRecords(key, value);
+        yield* draftMediaRecords(key, value, read);
+      }
+    }
+    const result = scan(documents());
+    if (!db.isTransaction) cache.set(db, { version, result });
+    return result;
+  };
 }
 
 /** Single key read (equivalent of readEntryFile). */

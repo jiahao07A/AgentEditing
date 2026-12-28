@@ -68,9 +68,11 @@ async function main(): Promise<void> {
   process.env.OPENCHATCUT_GENERATION_JOB_STORE = customJobsPath;
   delete process.env.OPENCHATCUT_SQLITE_STORE;
 
+  let closeTestStore: (() => void) | undefined;
   try {
     // Import only after profile variables are installed: runtimeProfile caches.
     const {
+      cachedProjectScan,
       initializeSqliteProjectStore,
       resetSqliteStoreForTests,
       sqliteDeleteEntry,
@@ -82,6 +84,7 @@ async function main(): Promise<void> {
       sqliteImmediateTransaction,
       sqliteWriteEntry,
     } = await import('./sqlite-store.ts');
+    closeTestStore = resetSqliteStoreForTests;
     const {
       DELETED_PROJECTS_KV_KEY,
       GENERATION_JOBS_KV_KEY,
@@ -100,11 +103,36 @@ async function main(): Promise<void> {
     await Promise.all([initializeSqliteProjectStore(), initializeSqliteProjectStore()]);
     assert.equal(sqliteStoreReady(), true, 'fresh profiles initialize without an opt-in');
     await sqliteWriteEntry('chat:fresh', { saved: true });
+    let scans = 0;
+    const inspect = cachedProjectScan(rows => {
+      scans++;
+      return Array.from(rows);
+    });
+    assert.deepEqual(inspect(), [], 'unrelated chat records are not project documents');
+    assert.deepEqual(inspect(), []);
+    assert.equal(scans, 1, 'a cleanup batch can reuse an unchanged reference inventory');
+    await sqliteWriteEntry('agent-session-chat:fresh:active', {
+      messages: [{ text: '/media/uploads/text-only.mov' }],
+      changeLog: [{ beforeDoc: { src: 'rollback' } }, { rollbackable: false, beforeDoc: { src: 'released' } }],
+    });
+    assert.deepEqual(inspect(), [{ src: 'rollback' }], 'only rollback documents contribute references from chat');
+    await sqliteDeleteEntry('agent-session-chat:fresh:active');
+    await sqliteWriteEntry('project:fresh', { src: 'current' });
+    assert.deepEqual(inspect(), [{ src: 'current' }]);
+    assert.throws(() => sqliteImmediateTransaction(store => {
+      store.writeEntry('project:fresh', { src: 'temporary' });
+      assert.deepEqual(inspect(), [{ src: 'temporary' }]);
+      throw Error('abort cleanup test');
+    }), /abort cleanup test/);
+    assert.deepEqual(inspect(), [{ src: 'current' }], 'rolled back references cannot pollute the cache');
+    const scansBeforeReopen = scans;
     resetSqliteStoreForTests();
     process.env.OPENCHATCUT_SQLITE_STORE = '0';
     await initializeSqliteProjectStore();
     assert.deepEqual(await sqliteReadEntry('chat:fresh'), { found: true, value: { saved: true } },
       'a historical env=0 cannot select JSON or hide persisted SQLite data');
+    assert.deepEqual(inspect(), [{ src: 'current' }]);
+    assert.equal(scans, scansBeforeReopen + 1, 'a reopened connection needs a fresh inventory');
     resetSqliteStoreForTests();
     rmSync(sqlitePath, { force: true });
     rmSync(`${sqlitePath}-wal`, { force: true });
@@ -416,6 +444,8 @@ async function main(): Promise<void> {
     assert.equal(sqliteStoreReady(), false);
     resetSqliteStoreForTests();
   } finally {
+    // Windows keeps the profile locked if an assertion fires during a test.
+    closeTestStore?.();
     restoreHome();
     if (previousStore === undefined) delete process.env.OPENCHATCUT_GENERATION_JOB_STORE;
     else process.env.OPENCHATCUT_GENERATION_JOB_STORE = previousStore;

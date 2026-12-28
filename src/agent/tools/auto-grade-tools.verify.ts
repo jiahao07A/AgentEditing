@@ -92,6 +92,24 @@ try {
     ctx,
   ) as { error?: string };
   assert.match(ineligible.error ?? '', /no eligible|missing/i);
+  const other = { ...clip, id: clip.id + '_longer', startFrame: 100 };
+  const multiple = { ...ctx, getState: () => ({ ...draft.getState(), items: [other, clip] }) };
+  const exact = await execAutoGradeTool('auto_grade', {
+    action: 'analyze', itemIds: clip.id + ',' + clip.id,
+  }, multiple) as { recommendations?: Array<{ itemId: string }> };
+  assert.deepEqual(exact.recommendations?.map(row => row.itemId), [clip.id]);
+  const blank = await execAutoGradeTool('auto_grade', { action: 'apply', itemIds: ' , ' }, ctx) as { error?: string };
+  assert.ok(blank.error, 'an explicitly blank reference list must not mean apply to all');
+  const analyze = globalThis.fetch;
+  const before = draft.getDoc();
+  globalThis.fetch = async (...args) => {
+    draft.commands.moveItem(clip.id, { startFrame: 100 });
+    return analyze(...args);
+  };
+  const stale = await execAutoGradeTool('auto_grade', { action: 'apply', itemIds: clip.id }, ctx) as { error?: string };
+  assert.match(stale.error ?? '', /changed/);
+  assert.notEqual(draft.getDoc(), before);
+  assert.equal(draft.getState().items[0]!.startFrame, 100);
 } finally {
   globalThis.fetch = originalFetch;
 }

@@ -2,6 +2,7 @@ export { EFFECT_TOOL_SCHEMAS, EFFECT_TOOL_NAMES } from './schemas/effect-tools';
 import type { AgentContext } from '../context';
 import type { ClipEffect, ClipEffectValue, TimelineItem } from '../../editor/types';
 import { ALL_FX, serializableDefsFor } from '../../gl/fx/effects';
+import { AmbiguousIdError, resolveById } from './timeline-target';
 const FX_EFFECTS = ALL_FX;
 const FX_IDS = Object.keys(ALL_FX);
 
@@ -20,12 +21,6 @@ const catalog = () => FX_IDS.map((id) => {
     ? { key: p.key, type: 'color', default: p.default }
     : { key: p.key, type: 'number', default: p.default, min: p.min, max: p.max }) };
 });
-
-function findItem(items: TimelineItem[], id: unknown): TimelineItem | null {
-  const q = String(id ?? '');
-  if (!q) return null;
-  return items.find((it) => it.id === q || it.id.startsWith(q)) ?? null;
-}
 
 /** coerce untrusted overrides to finite scalar/vector uniform values */
 function cleanOverrides(raw: unknown): Record<string, ClipEffectValue> {
@@ -47,16 +42,31 @@ const describe = (it: TimelineItem) => {
 
 export async function execEffectTool(name: string, args: Args, ctx: AgentContext): Promise<unknown> {
   if (name !== 'manage_effects') return { error: `unknown tool ${name}` };
+  try {
+    return manageEffects(args, ctx);
+  } catch (error) {
+    if (error instanceof AmbiguousIdError) return { error: error.message };
+    throw error;
+  }
+}
+
+function manageEffects(args: Args, ctx: AgentContext): unknown {
   if (String(args.action) === 'list') return { effects: catalog() };
 
   const state = ctx.getState();
   const visual = state.items.filter((it) => it.kind === 'video' || it.kind === 'image');
-  const it = findItem(visual, args.targetItemId);
-  if (!it) {
+  const it = resolveById(state.items, args.targetItemId, 'item');
+  if (!it || (it.kind !== 'video' && it.kind !== 'image')) {
     return { error: `no video/image clip ${args.targetItemId ?? '(missing targetItemId)'}`, available: visual.map((x) => ({ itemId: x.id, kind: x.kind, name: x.name })) };
   }
+  if (state.tracks?.[it.track]?.locked) return { error: `track ${it.track} is locked` };
+  const action = String(args.action);
+  if ((action === 'update' || action === 'remove') && args.effectId !== undefined
+      && (typeof args.effectId !== 'string' || !args.effectId.trim())) {
+    return { error: 'effectId must be a non-empty string when supplied' };
+  }
 
-  switch (String(args.action)) {
+  switch (action) {
     case 'add': {
       const assetId = String(args.assetId ?? '');
       if (!(assetId in FX_EFFECTS)) return { error: `unknown effect ${assetId}`, available: FX_IDS };
@@ -67,7 +77,8 @@ export async function execEffectTool(name: string, args: Args, ctx: AgentContext
     }
     case 'update': {
       const effectId = String(args.effectId ?? '');
-      const index = (it.effects ?? []).findIndex((e) => e.assetId in FX_EFFECTS && (!effectId || e.id === effectId || e.id.startsWith(effectId)));
+      const selected = effectId ? resolveById(it.effects ?? [], effectId, 'effect') : undefined;
+      const index = (it.effects ?? []).findIndex(e => e.assetId in FX_EFFECTS && (!effectId || e === selected));
       const cur = it.effects?.[index];
       if (!cur) return { error: `clip ${it.id} has no effect to update — use action="add" first` };
       const patch = cleanOverrides(args.propertyOverrides);
@@ -79,10 +90,22 @@ export async function execEffectTool(name: string, args: Args, ctx: AgentContext
     }
     case 'remove': {
       const effectId = String(args.effectId ?? '');
-      const assetId = String(args.assetId ?? '');
-      const next = effectId
-        ? (it.effects ?? []).filter((fx) => fx.id !== effectId && !fx.id.startsWith(effectId))
-        : assetId ? (it.effects ?? []).filter((fx) => fx.assetId !== assetId) : [];
+      const effects = it.effects ?? [];
+      if (!effectId && args.assetId !== undefined) {
+        const { assetId } = args;
+        if (typeof assetId !== 'string' || !assetId.trim()) {
+          return { error: 'assetId must be a non-empty string when supplied' };
+        }
+        const next = effects.filter(fx => fx.assetId !== assetId);
+        if (next.length === effects.length) return { error: `effect asset not found on clip ${it.id}: ${assetId}` };
+        ctx.commands.setItemEffects(it.id, next);
+        return { ok: true, ...describe({ ...it, effects: next }) };
+      }
+      const selected = effectId
+        ? resolveById(effects, effectId, 'effect')
+        : effects.find(fx => fx.assetId in FX_EFFECTS);
+      if (!selected) return { error: `effect not found: ${effectId || '(first)'}` };
+      const next = effects.filter(fx => fx !== selected);
       ctx.commands.setItemEffects(it.id, next);
       return { ok: true, ...describe({ ...it, effects: next }) };
     }

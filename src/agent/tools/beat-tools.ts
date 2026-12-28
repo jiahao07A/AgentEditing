@@ -7,6 +7,9 @@ import type { AtomicAction } from '../../editor/reduce';
 import type { TimelineItem } from '../../editor/types';
 import { sourceFramesToTimelineFrames, sourceWindowForTimelineRange } from '../../editor/sourceLimit';
 import { analyzeAssetBeats, type BeatAnalysis } from '../../audio/beats';
+import { resolveById } from './timeline-target';
+import { agentExportSignal } from './export-signal';
+import { captureTimelineItemSource, validateTimelineItemSourceResult } from '../../editor/mediaSourceRevision';
 
 type Args = Record<string, unknown>;
 
@@ -51,26 +54,42 @@ const listed = (times: readonly number[]): number[] => times.slice(0, MAX_LISTED
 
 export async function execBeatTool(name: string, args: Args, ctx: AgentContext): Promise<unknown> {
   if (name !== 'detect_beats') return { error: `unknown tool ${name}` };
+  const signal = agentExportSignal(ctx);
+  if (signal.aborted) return { status: 'cancelled' };
   try {
     const state = ctx.getState();
+    const doc = ctx.getDoc();
+    const wantMarkers = args.markers === 'beats' || args.markers === 'downbeats';
     let src = '';
     let item: TimelineItem | undefined;
-    if (typeof args.itemId === 'string' && args.itemId.trim()) {
-      const q = args.itemId.trim();
-      item = state.items.find((it) => (it.id === q || it.id.startsWith(q)) && (it.kind === 'video' || it.kind === 'audio'));
-      if (!item) return { error: `no audio/video clip ${q}` };
+    if (args.itemId !== undefined) {
+      const q = typeof args.itemId === 'string' ? args.itemId.trim() : '';
+      item = resolveById(state.items, q, 'item');
+      if (!item || (item.kind !== 'video' && item.kind !== 'audio')) return { error: `no audio/video clip ${q}` };
       if (!item.src) return { error: `clip ${item.id} has no media source` };
       src = item.src;
     } else if (typeof args.assetId === 'string' && args.assetId.trim()) {
       const q = args.assetId.trim();
-      const asset = ctx.getDoc().assets.find((a) => a.id === q || a.id.startsWith(q));
-      if (!asset) return { error: `no media-pool asset ${q}` };
+      const asset = resolveById(ctx.getDoc().assets, q, 'asset');
+      if (!asset || (asset.kind !== 'video' && asset.kind !== 'audio')) return { error: `no audio/video media-pool asset ${q}` };
       src = asset.src;
     } else {
       return { error: 'pass assetId (media pool) or itemId (timeline clip)' };
     }
 
+    if (item && wantMarkers && state.tracks?.[item.track]?.locked) return { error: '目标片段所在轨道已锁定' };
+    const snapshot = item && captureTimelineItemSource(item, doc.assets);
     const analysis: BeatAnalysis = await analyzeAssetBeats(src);
+    if (signal.aborted) return { status: 'cancelled' };
+    if (item && wantMarkers && snapshot) {
+      const live = ctx.getState();
+      const current = live.items.find(candidate => candidate.id === item.id);
+      if (ctx.getDoc().activeTimelineId !== doc.activeTimelineId || live.fps !== state.fps
+        || current !== item || live.tracks?.[item.track]?.locked
+        || validateTimelineItemSourceResult(snapshot, current, ctx.getDoc().assets, snapshot.sourceRevision).status === 'stale') {
+        return { error: 'timeline or clip changed during beat detection' };
+      }
+    }
     if (analysis.bpm === 0) {
       return {
         bpm: 0,
@@ -93,7 +112,6 @@ export async function execBeatTool(name: string, args: Args, ctx: AgentContext):
 
     const beatFrames = mapToTimelineFrames(analysis.beats, item, state.fps);
     const downbeatFrames = mapToTimelineFrames(analysis.downbeats, item, state.fps);
-    const wantMarkers = args.markers === 'beats' || args.markers === 'downbeats';
     let markersCreated = 0;
     if (wantMarkers) {
       const cap = typeof args.markerLimit === 'number' ? Math.max(1, Math.min(500, Math.round(args.markerLimit))) : DEFAULT_MARKER_CAP;

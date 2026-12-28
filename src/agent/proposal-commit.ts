@@ -1,5 +1,23 @@
 import type { ProjectDoc } from '../editor/types';
 import type { ProjectSaveResult } from '../persist/projectStoreCoordinators';
+import type { AgentHookState } from './useAgentState';
+import type { EditorCommands } from '../editor/storeCommands';
+
+export function publishEditorDoc(commands: EditorCommands, before: ProjectDoc, after: ProjectDoc): boolean {
+  if (commands.publishDoc) return commands.publishDoc(before, after);
+  commands.applyDoc(after);
+  return true;
+}
+
+export function editorStillOpen(state: AgentHookState, projectId: string) {
+  const epoch = state.hydrationEpochRef?.current;
+  const editor = state.ctxRef.current;
+  return () => {
+    const active = state.ctxRef.current;
+    return state.hydrationEpochRef?.current === epoch && active.commands.isMounted?.() !== false &&
+      (active.getProjectId ? active.getProjectId() === projectId : active === editor);
+  };
+}
 
 interface ProposalDocumentCommit {
   actions?: import('../editor/store').AnyAction[];
@@ -13,8 +31,11 @@ interface ProposalDocumentCommit {
 interface ProposalCommitAdapter {
   saveVersion(projectId: string, label: string, doc: ProjectDoc): Promise<unknown>;
   saveDoc(projectId: string, doc: ProjectDoc): Promise<ProjectSaveResult>;
-  getDoc(): ProjectDoc;
+  /** A detached editor can no longer supply the original project's live document. */
+  getDoc(): ProjectDoc | null;
   isCurrent(): boolean;
+  waitForEdits?(): Promise<void> | undefined;
+  publish?(): boolean | void;
   stage?(): Promise<void>;
   deferConfirmation?: boolean;
 }
@@ -47,18 +68,25 @@ async function commitOnce(
   const interrupted = (): 'stale' | 'cancelled' | null => input.signal?.aborted
     ? 'cancelled'
     : adapter.isCurrent() ? null : 'stale';
+  let pending: Promise<void> | undefined;
+  while ((pending = adapter.waitForEdits?.())) await pending;
+  const beforePrepare = interrupted();
+  if (beforePrepare) return { status: beforePrepare };
   const broll = input.actions?.some(a => a.type === 'tl.broll')
     ? await (await import('./broll/commit')).prepareWrite(input.projectId,input.before,input.result,input.actions)
     : undefined;
   if (!broll) await adapter.saveVersion(input.projectId, input.versionLabel, input.before);
+  while ((pending = adapter.waitForEdits?.())) await pending;
   const beforeStage = interrupted();
   if (beforeStage) return { status: beforeStage };
   if (adapter.stage) {
     await adapter.stage();
+    while ((pending = adapter.waitForEdits?.())) await pending;
     const beforeSave = interrupted();
     if (beforeSave) return { status: beforeSave };
   }
   if (broll) await broll.check();
+  while ((pending = adapter.waitForEdits?.())) await pending;
   const beforeWrite = interrupted();
   if (beforeWrite) return { status: beforeWrite };
   broll?.begin();
@@ -76,9 +104,12 @@ async function commitOnce(
     if (!await broll.verify()) return { status:'save-failed' };
     if (!save.saved) save={...save,status:'saved',saved:true};
   } else if (!save.saved) return { status: 'save-failed' };
-  const afterSave = interrupted();
+  while ((pending = adapter.waitForEdits?.())) await pending;
+  const afterSave = interrupted() ?? (adapter.publish?.() === false ? 'stale' : null);
   if (afterSave) {
-    const restored = await adapter.saveDoc(input.projectId, adapter.getDoc()).catch(() => null);
+    const live = adapter.getDoc();
+    if (!live) return { status: 'restore-failed' };
+    const restored = await adapter.saveDoc(input.projectId, live).catch(() => null);
     await broll?.reconcileRollback();
     return { status: restored?.saved ? afterSave : 'restore-failed' };
   }

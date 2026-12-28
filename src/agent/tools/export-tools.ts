@@ -140,14 +140,14 @@ function withMediaPoolState(result: PollResult): PollResult {
 
 /** GET /export/job/:id once, mapping the snapshot to the tool result; transmission/unknown renderId will return a clean error and never throw a naked exception.
  * Exported for register_converted_video (mg-video-tools): resolve a finished render's downloadUrl by renderId. */
-export async function fetchRenderJob(renderId: string): Promise<PollResult> {
-  return pollOnce(renderId);
+export async function fetchRenderJob(renderId: string, signal?: AbortSignal): Promise<PollResult> {
+  return pollOnce(renderId, signal);
 }
 
-async function pollOnce(renderId: string): Promise<PollResult> {
+async function pollOnce(renderId: string, signal?: AbortSignal): Promise<PollResult> {
   let snapshot: ExportJobSnapshot & { id: string };
   try {
-    snapshot = await readRenderJobSnapshot(renderId);
+    snapshot = await readRenderJobSnapshot(renderId, signal);
   } catch (error) {
     const failure = exportFailureFrom(error);
     if (failure) return { error: failure.message, code: failure.code, retryable: failure.retryable };

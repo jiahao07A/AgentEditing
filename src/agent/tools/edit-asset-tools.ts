@@ -1,6 +1,8 @@
 export { EDIT_ASSET_TOOL_SCHEMAS, EDIT_ASSET_TOOL_NAMES } from './schemas/edit-asset-tools';
 import type { AgentContext } from '../context';
-import type { MediaAsset, TimelineItem } from '../../editor/types';
+import type { MediaAsset } from '../../editor/types';
+import { mediaAssetReferenceCounts } from '../../editor/mediaAssetUsage';
+import { AmbiguousIdError, resolveById } from './timeline-target';
 import { isSourceClockMetadata } from '../../editor/timecode';
 import { prepareTemplate } from '../../template-host';
 
@@ -14,13 +16,6 @@ import { prepareTemplate } from '../../template-host';
 type Args = Record<string, unknown>;
 
 const strArg = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
-
-/** count timeline clips that reference this asset (MG by templateId, media by src). */
-function referencingItems(items: TimelineItem[], asset: MediaAsset): number {
-  return items.filter((it) =>
-    (asset.kind === 'motion-graphic' && it.templateId === asset.id) || (!!asset.src && it.src === asset.src),
-  ).length;
-}
 
 async function update(asset: MediaAsset, args: Args, ctx: AgentContext): Promise<unknown> {
   const patch: Partial<Pick<MediaAsset, 'name' | 'code' | 'props' | 'favorite' | 'sourceTimecode' | 'captureClock'>> = {};
@@ -60,11 +55,11 @@ async function update(asset: MediaAsset, args: Args, ctx: AgentContext): Promise
 }
 
 function remove(asset: MediaAsset, args: Args, ctx: AgentContext): unknown {
-  const refs = referencingItems(ctx.getState().items, asset);
+  const refs = mediaAssetReferenceCounts(ctx.getDoc()).get(asset.id) ?? 0;
   if (refs > 0 && args.confirm !== true) {
     return { needsConfirm: true, referencedBy: refs, note: `${refs} 个时间线片段引用了「${asset.name}」。删除只移除媒体池条目,不影响已放置片段。确认请带 confirm:true 重发。` };
   }
-  ctx.commands.removeMediaAsset(asset.id);
+  ctx.commands.removeMediaAsset(asset.id, { poolOnly: true });
   return { ok: true, deleted: asset.id, name: asset.name, wasReferencedBy: refs };
 }
 
@@ -72,7 +67,13 @@ export async function execEditAssetTool(name: string, args: Args, ctx: AgentCont
   if (name !== 'edit_asset') return { error: `unknown tool ${name}` };
   const id = strArg(args.assetId);
   if (!id) return { error: 'edit_asset requires assetId' };
-  const asset = ctx.getDoc().assets.find((a) => a.id === id || a.id.startsWith(id));
+  let asset: MediaAsset | undefined;
+  try {
+    asset = resolveById(ctx.getDoc().assets, id, 'asset');
+  } catch (error) {
+    if (error instanceof AmbiguousIdError) return { error: error.message };
+    throw error;
+  }
   if (!asset) return { error: `no asset ${id}` };
 
   const action = String(args.action ?? '');

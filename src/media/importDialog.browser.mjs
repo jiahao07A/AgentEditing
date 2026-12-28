@@ -1,31 +1,16 @@
-import { verifyLimits, verifyWatch } from './importOptions.browser.mjs';
+import { verifyImportNames, verifyLimits, verifyWatch } from './importOptions.browser.mjs';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { chromium } from 'playwright-core';
 import { build } from 'esbuild';
-import { createNameAllocator } from './importQueue.ts';
-import { normalizeMediaName as normalize } from './mediaImportConflict.ts';
 import { verifyImportLifecycle } from './importLifecycle.browser.mjs';
 
-{
- const reserve=createNameAllocator([{name:'cover (2).jpg'}]);
- const rows=Array.from({length:5000},(_,i)=>({file:{name:i%2?'COVER.jpg':'cover.jpg',size:i+1}}));
- rows.forEach(reserve);
-
- assert.equal(rows[0].reservedName,'cover.jpg');
- assert.equal(rows[1].reservedName,'COVER (3).jpg');
- assert.equal(rows.at(-1).reservedName,'COVER (5001).jpg');
- assert.equal(new Set(rows.map(row=>normalize(row.reservedName))).size,rows.length);
- reserve(rows[1]);
- assert.equal(rows[1].reservedName,'COVER (3).jpg');
- const fullwidth={file:{name:'cover．jpg'}};
- reserve(fullwidth);
- assert.equal(fullwidth.reservedName,'cover．jpg (2)');
-}
+verifyImportNames();
 const code = (await build({stdin: {resolveDir:process.cwd(),loader:'tsx',contents:`
 import {createRoot} from 'react-dom/client';
 import {flushSync} from 'react-dom';
 import {useMediaPoolFileImport} from './src/media/useMediaPoolFileImport';
+import {useMediaPoolRelink} from './src/media/useMediaPoolRelink';
 import {createImportContentIdentityHooks} from './src/media/importContentIdentity';
 import {importSources, readImportSettings} from './src/media/importOptions';
 import {importMedia,transferDesktopLocalMedia} from './src/media/upload';
@@ -39,7 +24,19 @@ function mountPool(options) {
   }
   return render('initial');
 }
-Object.assign(window,{mountPool,importMedia,importSources,readImportSettings,transferDesktopLocalMedia,createImportContentIdentityHooks});
+function mountRelink(options) {
+  const root = createRoot(document.createElement('div'));
+  let relink;
+  function Harness() { relink = useMediaPoolRelink(options); return null; }
+  flushSync(() => root.render(<Harness/>));
+  return {
+    start: id => flushSync(() => relink.startRelink(id)),
+    single: files => relink.pickRelinkFile(files),
+    folder: files => relink.relinkFromFolder(files),
+    unmount: () => root.unmount(),
+  };
+}
+Object.assign(window,{mountPool,mountRelink,importMedia,importSources,readImportSettings,transferDesktopLocalMedia,createImportContentIdentityHooks});
 `},bundle:true,write:false,platform:'browser',jsx:'automatic',define:{'import.meta.url':'"about:blank"','import.meta.env':'{}','process.env.NODE_ENV':'"production"'}})).outputFiles[0].text;
 (async()=>{
  const browser=await chromium.launch({channel:'chrome'});
@@ -70,6 +67,9 @@ Object.assign(window,{mountPool,importMedia,importSources,readImportSettings,tra
  const ui=id=>page.locator('dialog #'+id);
  const click=id=>ui(id).click();
  const info=()=>ui('info').textContent();
+ // File input change starts a scan. Wait for the final selection count, not
+ // the asynchronous scanner's transient "已找到 0 项素材" status.
+ const scanComplete=()=>page.locator('dialog #tree:not([aria-busy])').waitFor({state:'attached'});
  async function preview(name) {
    if(process.env.AGENTEDITING_PREVIEW) await page.locator('dialog').screenshot({path:path.resolve('.tmp',name+'.png')});
    assert.equal(await page.locator('dialog main').evaluate(node=>node.scrollWidth<=node.clientWidth),true);
@@ -136,6 +136,7 @@ Object.assign(window,{mountPool,importMedia,importSources,readImportSettings,tra
  await page.evaluate(()=>document.body.style.cssText+=';color-scheme:light;--cc-panel-alt:#fafafa;--cc-panel:#fff;--cc-hover:#eee;--cc-text:#222;--cc-text-muted:#555;--cc-border:#ddd;--cc-inset:#fff');
  await page.setViewportSize({width:390,height:720});
  await ui('loose').setInputFiles([{name:'城市风光'.repeat(12)+'.mp4',mimeType:'video/mp4',buffer:Buffer.from('x')}]);
+ await scanComplete();
  await preview('light');
  await page.setViewportSize({width:1000,height:800});
  await page.evaluate(()=>document.body.style.cssText='color-scheme:dark;font-family:Microsoft YaHei,sans-serif');
@@ -151,7 +152,9 @@ Object.assign(window,{mountPool,importMedia,importSources,readImportSettings,tra
  await page.getByText('图片',{exact:true}).click();
  await click('clear');
  await ui('loose').setInputFiles([{name:'clip.mp4',mimeType:'video/mp4',buffer:Buffer.from('a')},{name:'tags.xmp',mimeType:'',buffer:Buffer.from('b')}]);
- assert.match(await info(),/1 项/);
+ await scanComplete();
+ assert.match(await info(),/^将导入 1 项/);
+ assert.match(await ui('status').textContent(),/已过滤 1 项/);
  await click('close');
  await page.waitForSelector('dialog',{state:'detached'});
  await page.evaluate(()=>{
@@ -440,7 +443,8 @@ Object.assign(window,{mountPool,importMedia,importSources,readImportSettings,tra
  await (await chooser).setFiles(path.resolve('assets/branding'));
  await page.getByText('branding',{exact:true}).waitFor();
  await ui('loose').setInputFiles({name:'external.mp4',mimeType:'video/mp4',buffer:Buffer.from('test')});
- assert.match(await info(),/4 项/);
+ await scanComplete();
+ assert.match(await info(),/^将导入 4 项/);
  await click('start');
  await page.getByText('导入完成',{exact:true}).waitFor();
  assert.equal(await page.evaluate(()=>log.length),504);

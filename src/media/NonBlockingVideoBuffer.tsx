@@ -18,6 +18,8 @@ function stillUrl(src: string, seconds: number, sourceRevision?: string): string
   // The frame endpoint emits JPEG. Never cover a transparent overlay with it.
   if (!isPreviewable(original) || /\.webm(?:[?#]|$)/i.test(original)) return null;
   if (sourceRevision) params.set('sourceRevision', sourceRevision);
+  // Previous immutable previews sampled the frame after the requested cut.
+  params.set('frameMode', 'hold');
   params.set('time', String(seconds));
   return `/api/media-frame?${params}`;
 }
@@ -25,7 +27,7 @@ function stillUrl(src: string, seconds: number, sourceRevision?: string): string
 function FirstPicture({ src, trimBefore = 0, playbackRate = 1, style, objectFit, sourceRevision }: PreviewVideoProps) {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
-  const { isPlaying } = Internals.useTimelineContext();
+  const playing = Internals.usePlaying();
   const previous = useRef(frame);
   const [target, setTarget] = useState(frame);
   // Sample the premounted in-point once. Re-target a pending still after a
@@ -33,8 +35,8 @@ function FirstPicture({ src, trimBefore = 0, playbackRate = 1, style, objectFit,
   useEffect(() => {
     const delta = frame - previous.current;
     previous.current = frame;
-    if (!isPlaying() || delta < 0 || delta > fps / 4) setTarget(frame);
-  }, [frame, fps, isPlaying]);
+    if (!playing || delta < 0 || delta > fps / 4) setTarget(frame);
+  }, [frame, fps, playing]);
   const start = sourceFrameAt({ srcInFrame: trimBefore, playbackRate }, target) / fps;
   const url = useMemo(() => stillUrl(src, start, sourceRevision), [src, start, sourceRevision]);
   return url ? <PendingStill key={url} url={url} style={style} objectFit={objectFit} /> : null;

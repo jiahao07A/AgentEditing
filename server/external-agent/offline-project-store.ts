@@ -11,6 +11,7 @@ import {
   type ExternalDraftCheckpoint,
 } from '../../src/agent/external-edit-session.ts';
 import type { Operation } from '../../src/agent/proposal.ts';
+import { validTimelineFields } from '../../src/agent/proposal-write-target.ts';
 import type { ProjectDoc } from '../../src/editor/types.ts';
 import {
   projectEditOwnershipKey,
@@ -51,6 +52,9 @@ function normalizedCheckpoint(
   expectedRevision: string,
 ): ExternalDraftCheckpoint | null {
   if (!isRecord(value) || value.version !== 1 || value.baseRevision !== expectedRevision
+    || (value.baseTimelineId !== undefined && (typeof value.baseTimelineId !== 'string' || !value.baseTimelineId))
+    || (value.baseTimelineFields !== undefined && !validTimelineFields(value.baseTimelineFields))
+    || (value.brollRestricted !== undefined && value.brollRestricted !== true)
     || typeof value.sessionId !== 'string' || typeof value.clientName !== 'string'
     || (value.approvalMode !== 'auto' && value.approvalMode !== 'manual')
     || typeof value.createdAt !== 'number' || typeof value.updatedAt !== 'number'
@@ -64,6 +68,9 @@ function normalizedCheckpoint(
     clientName: value.clientName,
     approvalMode: value.approvalMode,
     baseRevision: expectedRevision,
+    ...(typeof value.baseTimelineId === 'string' && { baseTimelineId: value.baseTimelineId }),
+    ...(value.baseTimelineFields && { baseTimelineFields: value.baseTimelineFields }),
+    ...(value.brollRestricted && { brollRestricted: true as const }),
     draftDoc,
     operations: operations as Operation[],
     createdAt: value.createdAt,

@@ -5,9 +5,34 @@ import {
   loadAgentRuntimeSidecar,
 } from '../persist/agentRuntimeStore';
 import { ExternalBridgeRuntime } from './external-bridge-runtime';
-import { revisionOf } from './external-edit-session';
+import { createExternalEditSession, revisionOf } from './external-edit-session';
 import { ExternalSessionRunLedger } from './external-run-ledger';
 import { base } from './external-edit-session-core.verify';
+
+// An executor can report a business error after having already mutated its
+// private draft. Never publish that prefix as an approvable operation.
+{
+  const session = createExternalEditSession(base);
+  const live = makeDraft(base);
+  const ledger = await ExternalSessionRunLedger.start('draft-failure-project', 'Verifier', session.id,
+    'external-connected', async (_, args, ctx) => {
+      ctx.commands.setAspect(1080, 1080, 'contain');
+      return args.result;
+    });
+  for (const result of [{ error: 'invalid input' }, { ok: false }, { ok: true, skipped: ['missing'] }]) {
+    const executed = await ledger.executeDraftTool({
+      session, name: 'set_aspect_ratio', args: { ratio: '1:1', result },
+      context: { commands: live.commands, getDoc: live.getDoc, getState: live.getState,
+        getCreativeMode: () => null, templates: [], audio: [] },
+      markStale: async () => { throw Error('unexpected stale'); },
+    });
+    assert.deepEqual(executed.result, result);
+    assert.equal(executed.session.operationCount, result.ok ? 1 : 0);
+    assert.equal(executed.session.draft!.getState().width, result.ok ? 1080 : 1920);
+    assert.equal(session.draft!.getState().width, 1920);
+  }
+  await ledger.disconnect();
+}
 const projectionLedger = await ExternalSessionRunLedger.start(
   'connected-projection-project',
   'connected projection verifier',

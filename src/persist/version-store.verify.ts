@@ -6,17 +6,33 @@ import assert from 'node:assert';
 
 // ── tiny in-memory IndexedDB shim (enough for the kv store's get/put/delete) ──
 const mem = new Map<string, unknown>();
-const fire = (req: { onsuccess?: () => void; onerror?: () => void }) => setTimeout(() => req.onsuccess?.(), 0);
-function makeStore() {
+function makeTransaction() {
+  let pending = 0;
+  let aborted = false;
+  const tx: { oncomplete?: () => void; onabort?: () => void; abort(): void; objectStore(): unknown } = {
+    abort: () => { aborted = true; setTimeout(() => tx.onabort?.(), 0); },
+    objectStore: makeStore,
+  };
+  function fire(req: { onsuccess?: () => void }) {
+    pending++;
+    setTimeout(() => {
+      if (aborted) return;
+      req.onsuccess?.();
+      if (--pending === 0 && !aborted) tx.oncomplete?.();
+    }, 0);
+  }
+  function makeStore() {
   return {
     get: (k: string) => { const r: any = {}; r.result = mem.get(k); fire(r); return r; },
     put: (v: unknown, k: string) => { mem.set(k, v); const r: any = {}; fire(r); return r; },
     delete: (k: string) => { mem.delete(k); const r: any = {}; fire(r); return r; },
   };
+  }
+  return tx;
 }
 (globalThis as any).indexedDB = {
   open: () => {
-    const req: any = { result: { transaction: () => { const tx: any = { objectStore: makeStore }; setTimeout(() => tx.oncomplete?.(), 0); return tx; } } };
+    const req: any = { result: { transaction: makeTransaction } };
     setTimeout(() => req.onsuccess?.(), 0);
     return req;
   },
@@ -77,5 +93,10 @@ mem.set('versions:p3', [
 const p3 = await listVersions('p3');
 assert.strictEqual(p3.length, 1);
 assert.strictEqual(p3[0].id, 'ok');
+
+const unknownHistory = { version: 999, records: [{ id: 'future' }] };
+mem.set('versions:unknown-format', unknownHistory);
+await assert.rejects(saveVersion('unknown-format', '保留新版格式', doc), /版本历史格式无法读取/);
+assert.deepEqual(mem.get('versions:unknown-format'), unknownHistory);
 
 console.log('version-store.check: ok');

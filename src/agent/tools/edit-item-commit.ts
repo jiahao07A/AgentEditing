@@ -1,12 +1,41 @@
 import type { AgentContext } from '../context';
 import type { ClipEffect, TimelineItem, TransitionType, ZoomEffect } from '../../editor/types';
+import { activeTimeline } from '../../editor/types';
+import { introducesTrackOverlap } from '../../editor/trackCollision';
 import { applyGeneric } from './edit-item-generic';
 import { transitionAssetId } from './library-catalog';
 import { describeClip, findItem, type OpResult } from './edit-item-shared';
 import { replaceTimelineItemAsset } from './edit-item-pool-replacement';
+import { linkedItemIds, moveLockedItemIds } from '../../editor/linkGroups';
+import { makeDraft } from '../../editor/store';
+import type { EditorCommands } from '../../editor/storeCommands';
+
+/** Every plan has resolved its targets against the current private draft.
+ * Check locks here, including the implicit members of group edits. */
+function lockedPlanTrack(ctx: AgentContext, plan: OpResult): string | undefined {
+  const state = ctx.getState();
+  const transition = plan.kind === 'transition' && typeof plan.id === 'string'
+    ? state.transitions?.find(item => item.id === plan.id)
+    : undefined;
+  const ids = [plan.itemId, plan.targetItemId, plan.incomingItemId, plan.outgoingItemId,
+    transition?.incomingItemId, transition?.outgoingItemId]
+    .filter((id): id is string => typeof id === 'string');
+  const editsGroup = plan.plan === 'genericDelete' || (plan.plan === 'genericUpdate'
+    && (plan.durationInFrames !== undefined || plan.srcInFrame !== undefined));
+  const movesGroup = plan.plan === 'genericUpdate' && (plan.track !== undefined || plan.startFrame !== undefined);
+  const targets = new Set([
+    ...(editsGroup ? linkedItemIds(state, ids) : ids),
+    ...(movesGroup ? moveLockedItemIds(state, ids) : []),
+  ]);
+  const tracks = [plan.track, transition?.trackId,
+    ...state.items.filter(item => targets.has(item.id)).map(item => item.track)];
+  return tracks.find((track): track is string => typeof track === 'string' && state.tracks?.[track]?.locked === true);
+}
 
 export function commitPlan(ctx: AgentContext, plan: OpResult, ripple = false): OpResult {
   if (!plan.ok || plan.error) return plan;
+  const lockedTrack = lockedPlanTrack(ctx, plan);
+  if (lockedTrack) return { error: `track ${lockedTrack} is locked` };
   const name = String(plan.plan);
   if (['setZoom', 'addEffect', 'updateEffect', 'setEffects', 'clearZoom'].includes(name)) {
     return commitVisualPlan(ctx, plan);
@@ -22,7 +51,8 @@ export function commitPlan(ctx: AgentContext, plan: OpResult, ripple = false): O
   if (name === 'addSolid') return commitSolidPlan(ctx, plan, ripple);
   if (name === 'genericUpdate' || name === 'genericDelete' || name === 'slip'
     || name === 'replaceMedia' || name === 'relinkMedia') {
-    return applyGeneric(plan, ctx.commands) ?? { error: `unknown plan ${name}` };
+    return applyGeneric(plan, ctx.commands, id => ctx.getState().items.find(item => item.id === id))
+      ?? { error: `unknown plan ${name}` };
   }
   return { error: `unknown plan ${name}` };
 }
@@ -35,6 +65,12 @@ function commitPoolAssetReplacement(ctx: AgentContext, plan: OpResult): OpResult
     durationInFrames: Number(plan.durationInFrames),
     srcInFrame: typeof plan.srcInFrame === 'number' ? plan.srcInFrame : undefined,
   });
+  const timeline = activeTimeline(next);
+  const item = timeline.items.find(candidate => candidate.id === plan.itemId);
+  if (!item) return { error: `clip vanished: ${String(plan.itemId)}` };
+  if (introducesTrackOverlap(activeTimeline(doc), timeline)) {
+    return { error: `Replacement of ${item.id} would overlap another clip on track ${item.track}.` };
+  }
   ctx.commands.applyDoc(next);
   return {
     ok: true,
@@ -42,10 +78,8 @@ function commitPoolAssetReplacement(ctx: AgentContext, plan: OpResult): OpResult
     itemId: plan.itemId,
     assetId: asset.id,
     kind: asset.kind,
-    track: next.timelines.find((timeline) => timeline.id === next.activeTimelineId)
-      ?.items.find((item) => item.id === plan.itemId)?.track,
-    startFrame: next.timelines.find((timeline) => timeline.id === next.activeTimelineId)
-      ?.items.find((item) => item.id === plan.itemId)?.startFrame,
+    track: item.track,
+    startFrame: item.startFrame,
     durationInFrames: plan.durationInFrames,
     sourceStartFrame: plan.sourceStartFrame,
     sourceDurationInFrames: plan.sourceDurationInFrames,
@@ -102,6 +136,9 @@ function commitTransitionPlan(ctx: AgentContext, plan: OpResult): OpResult {
     plan.durationInFrames as number | undefined,
     plan.custom as { frag: string; uniforms: Record<string, number>; label: string } | undefined,
   );
+  if (!ctx.getState().transitions?.some(transition => transition.id === id)) {
+    return { error: 'The transition could not be added.' };
+  }
   return {
     ok: true,
     kind: 'transition',
@@ -116,8 +153,34 @@ function commitTransitionPlan(ctx: AgentContext, plan: OpResult): OpResult {
   };
 }
 
+function commitPlacement(
+  ctx: AgentContext,
+  plan: OpResult,
+  add: (commands: EditorCommands) => void,
+  rejection: string,
+): TimelineItem | { error: string } {
+  // Editor commands may snap a requested frame to a free interval. Keep an
+  // explicit insert provisional until its actual track and frame are known.
+  const draft = plan.startFrame === undefined ? undefined : makeDraft(ctx.getDoc());
+  const target = draft ?? ctx;
+  const beforeIds = new Set(target.getState().items.map(item => item.id));
+  add(target.commands);
+  const item = target.getState().items.find(candidate => !beforeIds.has(candidate.id));
+  if (!item) return { error: rejection };
+  if (draft) {
+    if (item.startFrame !== plan.startFrame || item.track !== plan.track) {
+      const hint = plan.plan === 'addMedia'
+        ? ' or replace in place using updates: [{type, itemId, assetId, sourceStartFrame}]'
+        : '';
+      return { error: `Cannot place at frame ${plan.startFrame} on ${plan.track}. Choose a free interval${hint}.` };
+    }
+    ctx.commands.applyDoc(draft.getDoc());
+  }
+  return item;
+}
+
 function commitAudioPlan(ctx: AgentContext, plan: OpResult, ripple: boolean): OpResult {
-  ctx.commands.addAudio(
+  const actual = commitPlacement(ctx, plan, commands => commands.addAudio(
     {
       id: `sfx_${plan.sfxId}`,
       name: String(plan.name),
@@ -130,13 +193,14 @@ function commitAudioPlan(ctx: AgentContext, plan: OpResult, ripple: boolean): Op
       startFrame: plan.startFrame as number | undefined,
       ripple,
     },
-  );
+  ), 'The target track did not accept the audio clip.');
+  if ('error' in actual) return actual;
   return {
     ok: true,
     kind: 'audio',
     soundId: plan.sfxId,
     name: plan.name,
-    startFrame: plan.startFrame,
+    startFrame: actual.startFrame,
     ripple,
   };
 }
@@ -144,17 +208,19 @@ function commitAudioPlan(ctx: AgentContext, plan: OpResult, ripple: boolean): Op
 function commitMotionGraphicPlan(ctx: AgentContext, plan: OpResult, ripple: boolean): OpResult {
   const template = ctx.templates.find((item) => item.id === plan.templateId);
   if (!template) return { error: `template vanished: ${plan.templateId}` };
-  ctx.commands.addMotionGraphic(template, {
+  const actual = commitPlacement(ctx, plan, commands => commands.addMotionGraphic(template, {
     track: plan.track as string | undefined,
     startFrame: plan.startFrame as number | undefined,
     ripple,
-  });
+  }), 'The target track did not accept the motion graphic.');
+  if ('error' in actual) return actual;
   return {
     ok: true,
     kind: 'motion-graphic',
     templateId: template.id,
     name: template.name,
-    track: plan.track,
+    track: actual.track,
+    startFrame: actual.startFrame,
     ripple,
   };
 }
@@ -165,24 +231,18 @@ function commitMediaPlan(ctx: AgentContext, plan: OpResult): OpResult {
   const placed = typeof plan.durationInFrames === 'number'
     ? { ...asset, durationInFrames: Number(plan.durationInFrames) }
     : asset;
-  const itemId = ctx.commands.addMediaItem(placed, {
+  const actual = commitPlacement(ctx, plan, commands => commands.addMediaItem(placed, {
     track: plan.track as string,
     startFrame: plan.startFrame as number | undefined,
     srcInFrame: plan.srcInFrame as number | undefined,
-  });
-  const actual = ctx.getState().items.find((item) => item.id === itemId);
-  if (!actual) return { error: 'The target track did not accept the clip. Check its lock and media type.' };
-  if (plan.startFrame !== undefined && actual.startFrame !== plan.startFrame) {
-    // The editor normally slides an overlapping insert into a free slot.
-    // An explicit MCP placement must not silently change the requested cut.
-    return { error: `Cannot place at frame ${plan.startFrame} on ${actual.track}. Choose a free interval or replace in place using updates: [{type, itemId, assetId, sourceStartFrame}].` };
-  }
+  }), 'The target track did not accept the clip. Check its lock and media type.');
+  if ('error' in actual) return actual;
   return {
     ok: true,
     kind: plan.kind,
     placed: {
       assetId: asset.id,
-      itemId,
+      itemId: actual.id,
       name: asset.name,
       kind: asset.kind,
       track: actual.track,
@@ -194,7 +254,7 @@ function commitMediaPlan(ctx: AgentContext, plan: OpResult): OpResult {
 }
 
 function commitTextPlan(ctx: AgentContext, plan: OpResult, ripple: boolean): OpResult {
-  const itemId = ctx.commands.addTextClip({
+  const actual = commitPlacement(ctx, plan, commands => commands.addTextClip({
     track: plan.track as string | undefined,
     startFrame: plan.startFrame as number | undefined,
     durationInFrames: plan.durationInFrames as number | undefined,
@@ -205,17 +265,18 @@ function commitTextPlan(ctx: AgentContext, plan: OpResult, ripple: boolean): OpR
     color: plan.color as string | undefined,
     fontWeight: plan.fontWeight as number | undefined,
     align: plan.align as 'left' | 'center' | 'right' | undefined,
-  });
+  }), 'The target track did not accept the text clip.');
+  if ('error' in actual) return actual;
   return {
     ok: true,
     kind: 'text',
     placed: {
-      itemId,
-      name: plan.name ?? '文字',
+      itemId: actual.id,
+      name: actual.name,
       text: plan.text,
-      track: plan.track,
-      startFrame: plan.startFrame ?? 'appended',
-      durationInFrames: plan.durationInFrames ?? 90,
+      track: actual.track,
+      startFrame: actual.startFrame,
+      durationInFrames: actual.durationInFrames,
       color: plan.color,
       fontSize: plan.fontSize,
     },
@@ -224,24 +285,25 @@ function commitTextPlan(ctx: AgentContext, plan: OpResult, ripple: boolean): OpR
 }
 
 function commitSolidPlan(ctx: AgentContext, plan: OpResult, ripple: boolean): OpResult {
-  const itemId = ctx.commands.addSolidItem({
+  const actual = commitPlacement(ctx, plan, commands => commands.addSolidItem({
     track: plan.track as string | undefined,
     startFrame: plan.startFrame as number | undefined,
     durationInFrames: plan.durationInFrames as number | undefined,
     color: plan.color as string | undefined,
     name: plan.name as string | undefined,
     ripple,
-  });
+  }), 'The target track did not accept the solid clip.');
+  if ('error' in actual) return actual;
   return {
     ok: true,
     kind: 'solid',
     placed: {
-      itemId,
-      name: plan.name ?? '纯色',
+      itemId: actual.id,
+      name: actual.name,
       color: plan.color ?? '#1a1a1a',
-      track: plan.track,
-      startFrame: plan.startFrame ?? 'appended',
-      durationInFrames: plan.durationInFrames ?? 150,
+      track: actual.track,
+      startFrame: actual.startFrame,
+      durationInFrames: actual.durationInFrames,
     },
     ripple,
   };

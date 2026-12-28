@@ -3,7 +3,7 @@
 // manifests in temp upload directories, and real ffmpeg-tagged media end to end.
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -16,9 +16,12 @@ import { timelineToFcpxml } from '../../src/export/fcpxml.ts';
 import { fcpxmlDtdViolations } from '../../src/export/fcpxml.verify-support.ts';
 import { resolveExportMediaSources } from '../export-media-sources.ts';
 import { ffmpegBin } from '../media-binaries.ts';
+import { transparentMovProxyArgs } from '../local-media-import.ts';
+import { linkedMedia } from '../resolve/linked-media.ts';
+import { sha256File } from '../../shared/node-content-hash.ts';
 import { normalizeMediaFile } from '../media-normalization-runner.ts';
 import { registerMediaReference } from '../media-references.ts';
-import { probeMediaStart } from '../media-timecode.ts';
+import { probeExportMedia } from '../media-timecode.ts';
 import { handleExportMediaSourcesRequest } from './export-media-sources.ts';
 
 const run = promisify(execFile);
@@ -93,7 +96,7 @@ try {
   await writeFile(join(writable, 'dup.normalized.mp4'), 'transcode of an ambiguous stem');
   await writeFile(join(writable, 'managed.normalized.mp4'), 'transcode of a managed upload');
   await writeFile(join(legacy, 'r1.mov'), 'a same-named file in a later read dir');
-  const noTimecode = async () => null;
+  const noTimecode = async () => ({ start: null });
   const resolved = await resolveExportMediaSources([
     '/media/uploads/r1.normalized.mp4?v=2',
     '/media/uploads/r1.mov',
@@ -144,7 +147,7 @@ try {
     const probed: string[] = [];
     let inFlight = 0;
     let peak = 0;
-    const probe = async (path: string): Promise<ExportMediaStart | null> => {
+    const probe = async (path: string) => {
       probed.push(path);
       inFlight += 1;
       peak = Math.max(peak, inFlight);
@@ -152,7 +155,7 @@ try {
       inFlight -= 1;
       const start = starts.get(path);
       if (start instanceof Error) throw start;
-      return start ?? null;
+      return { start: start ?? null };
     };
     const located = await resolveExportMediaSources([
       '/media/uploads/inplace.mov', '/media/uploads/inplace.mov?v=2',
@@ -172,13 +175,13 @@ try {
         path: originals.derived, originalPath: originals.derived, pathStart: at(7_200), originalStart: at(7_200),
       },
       '/media/uploads/unreadable.normalized.mp4': {
-        path: copy('unreadable'), originalPath: originals.unreadable, pathStart: at(1_800), originalStart: at(1_800),
+        unverified: true, path: copy('unreadable'), originalPath: originals.unreadable, pathStart: at(1_800), originalStart: at(1_800),
       },
       '/media/uploads/untagged.normalized.mp4': {
         path: copy('untagged'), originalPath: originals.untagged, pathStart: at(900),
       },
       '/media/uploads/offline.normalized.mp4': {
-        path: copy('offline'), originalPath: originals.offline, pathStart: at(600), originalStart: at(600),
+        unverified: true, path: copy('offline'), originalPath: originals.offline, pathStart: at(600), originalStart: at(600),
       },
       '/media/uploads/managed.mp4': { path: join(uploads, 'managed.mp4'), pathStart: at(60) },
       '/media/uploads/extra1.mov': { path: originals.extra1, originalPath: originals.extra1 },
@@ -213,6 +216,14 @@ try {
       inputPath: pal, publicSrc: '/media/uploads/p1.mov', outputPath: join(uploads, 'p1.normalized.mp4'),
       preserveInput: true, force: true, publishR2: false, uploadsDirectory: uploads,
     });
+    const alpha = join(card, 'transparent.mov');
+    await run(ffmpegBin(), ['-y', '-v', 'error', '-f', 'lavfi', '-i', 'color=c=red@0.5:s=64x36:d=0.2,format=argb', '-threads', '1', '-c:v', 'qtrle', alpha]);
+    const alphaProxy = join(uploads, 'alpha.alpha.webm');
+    await run(ffmpegBin(), ['-v', 'error', ...transparentMovProxyArgs(alpha, alphaProxy)]);
+    await registerMediaReference(uploads, 'alpha.mov', alpha);
+    const alphaSources = await resolveExportMediaSources(['/media/uploads/alpha.alpha.webm'], probeExportMedia, [uploads]);
+    assert.equal(alphaSources['/media/uploads/alpha.alpha.webm']?.originalPath, await realpath(alpha));
+    assert.equal(alphaSources['/media/uploads/alpha.alpha.webm']?.path, alphaProxy);
     const clip = (id: string, track: string, src: string, srcInFrame: number): TimelineItem => ({
       id, track, src, srcInFrame, kind: 'video', startFrame: 10, durationInFrames: 5, name: id,
     });
@@ -225,10 +236,39 @@ try {
         clip('plain', 'V3', '/media/uploads/u1.mp4', 4),
       ],
     };
-    const mediaSources = await resolveExportMediaSources(state.items.map((item) => item.src!), probeMediaStart, [uploads]);
+    const copiedFixtures = [
+      [alpha, '.alpha.webm', alphaProxy],
+      [pal, '.normalized.mp4', join(uploads, 'p1.normalized.mp4')],
+    ] as const;
+    for (const [original, suffix, derivative] of copiedFixtures) {
+      const id = crypto.randomUUID();
+      const copiedMaster = join(uploads, id + '.mov');
+      const src = '/media/uploads/' + id + suffix;
+      await copyFile(original, copiedMaster);
+      await copyFile(derivative, join(uploads, id + suffix));
+      const shot = { ...clip(id, 'V1', src, 0), sourceContentHash: await sha256File(copiedMaster) };
+      const check = () => linkedMedia({ ...state, items: [shot] }, [uploads], new AbortController().signal);
+      const linked = await check();
+      assert.deepEqual(linked.unresolved, [], `copied ${suffix} must hand off with its verified original`);
+      assert.equal(linked.mediaSources[src]?.originalPath, copiedMaster);
+      if (suffix === '.normalized.mp4') {
+        const rival = join(uploads, id + '.mp4');
+        await copyFile(plain, rival);
+        assert.equal((await check()).unresolved.length, 1, 'two possible original extensions are ambiguous');
+        await rename(rival, join(card, id + '.rival.mp4'));
+      }
+      const offline = join(card, id + '.mov');
+      await rename(copiedMaster, offline);
+      assert.equal((await check()).unresolved.length, 1, 'a derived copy alone cannot prove the original hash');
+      await copyFile(plain, copiedMaster);
+      assert.equal((await check()).unresolved.length, 1, 'the same name with different content cannot replace the original');
+    }
+    const mediaSources = await resolveExportMediaSources(state.items.map((item) => item.src!), probeExportMedia, [uploads]);
     for (const nleFormat of ['fcp_xml', 'fcp_xml_resolve'] as const) {
       const xml = timelineToFcpxml(state, { mediaDir: uploads, mediaSources, nleFormat });
       const asset = (id: string) => xml.match(new RegExp(`<asset id="id-${id}"[\\s\\S]*?</asset>`))?.[0] ?? '';
+      assert.match(xml, /frameDuration="1001\/30000s" width="64" height="36"/);
+      assert.match(asset('pal'), /hasAudio="0"/);
       const assetStart = (id: string) => asset(id).match(/<asset [^>]*start="([^"]*)"/)?.[1];
       const clipOf = (id: string) => xml.match(new RegExp(`<asset-clip ref="id-${id}"[^>]*/>`))?.[0] ?? '';
       const reps = (id: string) => [...asset(id).matchAll(/kind="([^"]*)" src="([^"]*)"/g)]
@@ -242,7 +282,7 @@ try {
       assert.match(clipOf('ntsc'), / start="108002292\/30000s" .*tcFormat="DF"/,
         `${nleFormat}: 2 frames at 25 fps past 01:00:00;00, exact`);
       assert.equal(assetStart('plain'), '0s', `${nleFormat}: untagged media still starts at 0s`);
-      assert.match(clipOf('plain'), / start="4\/25s" name="plain"\/>/, `${nleFormat}: untagged clips keep the plain in-point`);
+      assert.match(clipOf('plain'), / start="4\/25s" name="plain" srcEnable="video"\/>/, `${nleFormat}: untagged clips keep the plain in-point`);
       assert.deepEqual(fcpxmlDtdViolations(xml), [], `${nleFormat}: timecoded export validates against the FCPXML 1.10 DTD`);
     }
   }

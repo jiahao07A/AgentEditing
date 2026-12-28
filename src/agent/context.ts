@@ -39,6 +39,8 @@ export function isSelectionReference(ref: AgentReference): ref is SelectionRefer
 
 /** What the agent's tools operate on: the live editor. */
 export interface AgentContext {
+  /** Assigned by the approval ledger, never taken from external tool arguments. */
+  externalRun?: { id: string; signal?: AbortSignal; lifetimeSignal?: AbortSignal };
   brollOwner?: { id: string; external: boolean; live: () => ProjectDoc; signal?: AbortSignal;
     request?: string; readOnly?: boolean; canSeeImages?: boolean };
   commands: EditorCommands;

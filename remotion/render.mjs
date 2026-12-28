@@ -319,6 +319,7 @@ export async function renderClip({
   h264Profile,
   vaapiDevice,
   signal,
+  onFrames,
 }) {
   if (!state || !Array.isArray(state.items) || !state.items.length) {
     throw new Error('renderClip: a single-item TimelineState is required');
@@ -346,6 +347,7 @@ export async function renderClip({
       codec,
       inputProps,
       outputLocation,
+      onProgress: onFrames ? ({ renderedFrames }) => onFrames(renderedFrames, composition.durationInFrames) : undefined,
       h264Profile,
       vaapiDevice,
       ...(transparent && codec === 'prores'

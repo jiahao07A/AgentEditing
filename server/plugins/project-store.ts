@@ -4,7 +4,8 @@ import {
   isProjectStoreRecord,
   projectIdFromProjectStoreKey,
 } from '../../shared/project-store-validation.ts';
-import type { BrowserOwner, ProjectStoreMutationResponse } from '../../shared/project-store-transport.ts';
+import { createHash } from 'node:crypto';
+import type { BrowserOwner, ProjectStoreMutationResponse, ProjectStoreRequest } from '../../shared/project-store-transport.ts';
 import { currentBrowserOwner, projectEditOwnershipKey } from '../external-agent/project-edit-ownership-codec.ts';
 import {
   mergeProjectEntries,
@@ -133,6 +134,12 @@ export async function setStoredEntry(key: string, value: unknown, browserOwner?:
         throw new Error('The project is no longer owned by this window. Reconnect before saving the draft.');
       }
       const current = (await sqliteReadEntry(key)).value;
+      if (isProjectStoreRecord(current) && isProjectStoreRecord(value)
+        && typeof current.sessionId === 'string' && current.sessionId === value.sessionId
+        && ['applied', 'rejected', 'cancelled', 'discarded', 'stale', 'failed'].includes(String(current.status))
+        && current.status !== value.status) {
+        throw new Error('This edit session has already finished. Reopen the project to verify its final status.');
+      }
       if (isProjectStoreRecord(current)
         && (current.status === 'drafting' || current.status === 'awaiting_review')
         && (!isProjectStoreRecord(value) || typeof value.sessionId !== 'string'
@@ -205,12 +212,41 @@ const { createLockedProjectStore } = createProjectStoreEntryAdapter({
   writeStoredEntry,
 });
 
-export async function getStoredEntry(key: string): Promise<StoredEntryValue> {
+export async function getStoredEntry(key: string): Promise<StoredEntryValue & { versionRevision?: string | null }> {
   if (!isProjectStoreKey(key)) throw new Error('invalid project store entry key');
   await initializeSqliteProjectStore();
   const projectId = projectIdFromProjectStoreKey(key);
-  if (projectId && Object.hasOwn(await readDeletedProjects(), projectId)) return { found: false };
-  return sqliteReadEntry(key);
+  const entry = projectId && Object.hasOwn(await readDeletedProjects(), projectId)
+    ? { found: false } : await sqliteReadEntry(key);
+  return key.startsWith('versions:') ? { ...entry, versionRevision: versionRevision(entry) } : entry;
+}
+
+function versionRevision(entry: StoredEntryValue): string | null {
+  return entry.found ? createHash('sha256').update(JSON.stringify(entry.value)).digest('hex') : null;
+}
+
+export async function writeVersionList(
+  input: Extract<ProjectStoreRequest, { operation: 'version-list-write' }>,
+): Promise<ProjectStoreMutationResponse> {
+  const { key, expectedRevision, value } = input;
+  if (!isProjectStoreKey(key) || !key.startsWith('versions:') || !Array.isArray(value)) {
+    throw new Error('invalid version history write');
+  }
+  const projectId = projectIdFromProjectStoreKey(key);
+  if (!projectId) throw new Error('invalid version history project');
+  return serializeProjectStore(async () => {
+    await initializeSqliteProjectStore();
+    return sqliteImmediateTransaction((store) => {
+      const deleted = store.readEntry(DELETED_PROJECTS_KV_KEY);
+      if (deleted.found && (!isProjectStoreRecord(deleted.value) || Object.hasOwn(deleted.value, projectId))) {
+        throw new Error('project was deleted or deleted-project registry is invalid');
+      }
+      const entry = store.readEntry(key);
+      if (versionRevision(entry) !== expectedRevision) return { ...entry, accepted: false };
+      store.writeEntry(key, value);
+      return { accepted: true, found: true, value };
+    });
+  });
 }
 
 

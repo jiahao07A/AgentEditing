@@ -10,37 +10,20 @@ import {
   type TimelineState,
   type TrackId,
 } from '../editor/types';
-import { hasVoiceEdits } from '../transcript/voiceTiming';
-import { itemEditOpts, itemWindow, keptSegments } from '../transcript/edit';
-import { hasOperationalTranscript } from '../transcript/types';
 import { sourceWindowForTimelineRange, timelineFramesToSourceFrames } from '../editor/sourceLimit';
+import { nleExportState, interchangeSegments, exportSilent } from './nleExportPlan';
 import { motionGraphicRenderFilename, motionGraphicRenderKey } from './motionGraphicRefs';
 import { safeSourceFilename, stripInvalidXml10Characters } from '../media/sourceFilename';
 import { backgroundFillStrengthOf, isBackgroundFillActive } from '../editor/backgroundFill';
-import type { ExportMediaSourceMap, ExportMediaStart } from '../../shared/export-media-sources';
-import { planAssetMedia, type AssetMedia } from './fcpxmlMedia';
-import { mediaStartTime, mediaTime, rationalTime, retimedClipTimes, timecodeFormatAttr } from './fcpxmlTime';
+import type { ExportMediaSourceMap, ExportMediaStart, ExportMediaStreams } from '../../shared/export-media-sources';
+import {
+  conflictingOriginalPath, planAssetMedia, resourceSource, toFileUrl, type AssetMedia,
+} from './fcpxmlMedia';
+import { mediaStartTime, mediaTime, rationalTime, retimedClipTimes, timecodeFormatAttr, type FcpxmlRate } from './fcpxmlTime';
 
 export { resolveAssetAbsPath, resolveAssetSrc } from './fcpxmlMedia';
 
-/**
- * Transcript editing of audio files (word deletion/mute/block rearrangement) is split into multiple segments at the playback layer
- * (AudioClip of TimelineComposition), the export must be split into the same multiple asset-clips —
- * Otherwise, NLE will play according to the continuous source interval, and the deleted words will be played back, and the entire subsequent content will be lost.
- * Share keptSegments with the rendering layer to ensure that both sides always have the same true source.
- * Deleting words from video files does not change the picture (plays continuously forever), so only audio needs to be segmented.
- * The JianYing draft request splits word-driven audio with this same function.
- */
-export function transcriptSegments(
-  item: TimelineItem,
-  fps: number,
-): ReturnType<typeof keptSegments> | null {
-  if (item.kind !== 'audio' || !hasOperationalTranscript(item) || !hasVoiceEdits(item)) return null;
-  return keptSegments(item.transcript, new Set(item.deletedWordIdx ?? []), fps, item.startFrame, {
-    ...itemEditOpts(item),
-    window: itemWindow(item),
-  });
-}
+export { transcriptSegments } from './nleExportPlan';
 
 /** XML 1.0 character filtering plus attribute/text escaping. */
 function escapeXml(raw: string): string {
@@ -84,7 +67,7 @@ function validateState(state: TimelineState): void {
 
 /** Track → FCPXML lane: Bottom video track (V1)=lane 1, each track above +1; A1=lane -1,
  * -1 for each track down (negative convention: audio hangs below the main line). Unknown track pockets into video lane 1.*/
-function buildLaneOf(state: TimelineState): (track: TrackId) => number {
+export function buildLaneOf(state: TimelineState): (track: TrackId) => number {
   const ids = timelineTrackIds(state);
   const videoTracks = ids.filter((id) => trackKind(state, id) === 'video');
   const audioTracks = ids.filter((id) => trackKind(state, id) === 'audio');
@@ -99,11 +82,13 @@ function buildLaneOf(state: TimelineState): (track: TrackId) => number {
 
 interface AssetInfo {
   id: string;
-  kind: TimelineItem['kind'];
+  src: string;
+  use: 'audio' | 'video' | 'all';
   durationFrames: number;
   name: string;
   sourceFilename?: string;
   originalFilePath?: string;
+  explicitSource: boolean;
 }
 
 interface RenderedMotionGraphicInfo {
@@ -116,42 +101,53 @@ interface RenderedMotionGraphicInfo {
 /** An asset with its media representations and clock settled for this export. */
 interface PlannedAsset extends AssetInfo {
   readonly media: AssetMedia;
+  readonly streams?: ExportMediaStreams;
 }
 
-/** Press src to remove duplicates and collect asset resources: only one asset will be registered if the same asset is used multiple times on the timeline.*/
-function collectAssets(state: TimelineState): Map<string, AssetInfo> {
-  const bySrc = new Map<string, AssetInfo>();
+// Resolve can import a muted clip's audio despite srcEnable="video". Give each
+// use its own resource declaration, even if both clips point to the same file.
+function streamUse(item: TimelineItem, muted: boolean): AssetInfo['use'] {
+  if (item.kind === 'audio') return 'audio';
+  return item.kind === 'video' && !exportSilent(item, muted) ? 'all' : 'video';
+}
+
+function collectAssets(state: TimelineState) {
+  const byUse = new Map<string, AssetInfo>();
+  const itemKeys = new Map<string, string>();
+  const ids = new Set<string>();
   for (const item of state.items) {
     if (!item.src) continue;
     // The source interval used in segmented parts is determined by the last paragraph, which may far exceed the duration after editing (word deletion removes the middle)
-    const segs = transcriptSegments(item, state.fps);
+    const segs = interchangeSegments(item, state);
+    if (segs?.length === 0) continue;
     const usedTo = segs?.length
       ? Math.max(...segs.map((seg) => seg.srcEndFrame))
       : sourceWindowForTimelineRange(item, 0, item.durationInFrames).endFrame;
-    const libraryAsset = state.assets?.find((asset) => asset.src === item.src);
+    const use = streamUse(item, state.tracks?.[item.track]?.muted === true);
+    const { asset: libraryAsset, key: sourceKey, originalFilePath, explicitSource } = resourceSource(item, state.assets ?? []);
+    const key = use + ':' + sourceKey;
+    itemKeys.set(item.id, key);
     const full = Math.max(usedTo, libraryAsset?.durationInFrames ?? 0);
-    const existing = bySrc.get(item.src);
+    const existing = byUse.get(key);
     if (existing) {
       existing.durationFrames = Math.max(existing.durationFrames, full);
-      // hasVideo/hasAudio are derived from `kind` downstream. The FIRST item
-      // referencing a src used to fix it, so a src placed as audio and also as
-      // video exported an audio-only asset — the video clip then imported as
-      // black. Prefer the visual kind when the same file is used both ways.
-      if (existing.kind === 'audio' && item.kind !== 'audio') existing.kind = item.kind;
     } else {
       const sourceFilename = safeSourceFilename(libraryAsset?.sourceFilename)
         ?? safeSourceFilename(item.sourceFilename);
-      bySrc.set(item.src, {
-        id: sanitizeId(libraryAsset?.id ?? item.id),
-        kind: item.kind,
+      const base = sanitizeId(libraryAsset?.id ?? item.sourceAssetId ?? item.id);
+      let id = base;
+      for (let suffix = 1; ids.has(id); suffix++) id = `${base}-${suffix}`;
+      ids.add(id);
+      byUse.set(key, {
+        id, src: item.src, use,
         durationFrames: full,
         name: sourceFilename ?? libraryAsset?.name ?? decodedBasename(item.src),
         sourceFilename,
-        originalFilePath: libraryAsset?.originalFilePath ?? item.originalFilePath,
+        originalFilePath, explicitSource,
       });
     }
   }
-  return bySrc;
+  return { byUse, itemKeys };
 }
 
 function decodedBasename(src: string): string {
@@ -188,15 +184,28 @@ function planAssets(
   mediaDir: string | undefined,
   mediaSources: ExportMediaSourceMap | undefined,
 ): Map<string, PlannedAsset> {
-  return new Map(Array.from(assets, ([src, info]) => {
+  return new Map(Array.from(assets, ([key, info]) => {
+    const { src } = info;
     const located = mediaSources && Object.hasOwn(mediaSources, src) ? mediaSources[src] : undefined;
-    return [src, { ...info, media: planAssetMedia(src, info.originalFilePath, mediaDir, located) }];
+    const conflict = conflictingOriginalPath(info, located);
+    if (conflict) {
+      // This lookup describes another master. Its streams, clock and proxy
+      // pairing cannot be applied to the clip's explicit original.
+      return [key, { ...info, media: { originalHref: toFileUrl(conflict) } }];
+    }
+    return [key, { ...info, streams: located?.streams, media: planAssetMedia(src, info.originalFilePath, mediaDir, located) }];
   }));
 }
 
-function assetResourceXml(src: string, asset: PlannedAsset, fps: number, formatId: string): string {
-  const hasVideo = asset.kind !== 'audio';
-  const hasAudio = asset.kind === 'audio' || asset.kind === 'video';
+function assetResourceXml(src: string, asset: PlannedAsset, fps: FcpxmlRate, formatId: string): string {
+  const hasVideo = asset.use !== 'audio' && (!asset.streams || !!asset.streams.video);
+  const audio = asset.use === 'video' ? undefined : asset.streams?.audio;
+  const hasAudio = asset.use !== 'video' && (!asset.streams || !!audio);
+  const audioAttr = audio ? [
+    ` audioSources="${audio.sources}"`,
+    audio.channels ? ` audioChannels="${audio.channels}"` : '',
+    audio.sampleRate ? ` audioRate="${audio.sampleRate}"` : '',
+  ].join('') : '';
   const name = escapeXml(asset.name || decodedBasename(src));
   const formatAttr = hasVideo ? ` format="${formatId}"` : '';
   const { originalHref, proxyHref, start } = asset.media;
@@ -205,38 +214,43 @@ function assetResourceXml(src: string, asset: PlannedAsset, fps: number, formatI
     mediaRepXml('original-media', originalHref, filename),
     ...(proxyHref ? [mediaRepXml('proxy-media', proxyHref, filename)] : []),
   ];
-  return `<asset id="${asset.id}" name="${name}" start="${mediaStartTime(start)}" duration="${rationalTime(asset.durationFrames, fps)}" hasVideo="${hasVideo ? 1 : 0}" hasAudio="${hasAudio ? 1 : 0}"${formatAttr}>\n      ${representations.join('\n      ')}\n    </asset>`;
+  return `<asset id="${asset.id}" name="${name}" start="${mediaStartTime(start)}" duration="${rationalTime(asset.durationFrames, fps)}" hasVideo="${hasVideo ? 1 : 0}" hasAudio="${hasAudio ? 1 : 0}"${audioAttr}${formatAttr}>\n      ${representations.join('\n      ')}\n    </asset>`;
 }
 
 function collectRenderedMotionGraphics(
   state: TimelineState,
   requestedKeys: readonly string[],
-): Map<string, RenderedMotionGraphicInfo> {
+) {
   const allowed = new Set(requestedKeys.map((key) => key.trim()).filter(Boolean));
-  const rendered = new Map<string, RenderedMotionGraphicInfo>();
-  if (!allowed.size) return rendered;
+  if ([...allowed].some(key => !key.startsWith('v2-'))) {
+    throw new Error('旧版动态图层标识缺少源区间，请重新导出 ProRes 后再生成 XML。');
+  }
+  const byItem = new Map<string, RenderedMotionGraphicInfo>();
+  const resources = new Map<string, RenderedMotionGraphicInfo>();
+  if (!allowed.size) return { byItem, resources };
   for (const item of state.items) {
     if (item.kind !== 'motion-graphic' || item.src) continue;
-    const key = motionGraphicRenderKey(item);
+    const key = motionGraphicRenderKey(item, state);
     if (!allowed.has(key)) continue;
-    const existing = rendered.get(key);
-    if (existing) {
-      existing.durationFrames = Math.max(existing.durationFrames, item.durationInFrames);
-      continue;
-    }
-    rendered.set(key, {
+
+    const resource = resources.get(key) ?? {
       id: sanitizeId(`mg-${key}`),
       key,
       filename: motionGraphicRenderFilename(key),
       durationFrames: item.durationInFrames,
-    });
+    };
+    resources.set(key, resource);
+    byItem.set(item.id, resource);
   }
-  return rendered;
+  if (resources.size !== allowed.size) {
+    throw new Error('动态图层或导出范围已变化，请核对隐藏轨道设置并重新生成对应的 ProRes 引用。');
+  }
+  return { byItem, resources };
 }
 
 function motionGraphicResourceXml(
   info: RenderedMotionGraphicInfo,
-  fps: number,
+  fps: FcpxmlRate,
   formatId: string,
 ): string {
   const href = `file:./${encodeURIComponent(info.filename)}`;
@@ -274,7 +288,7 @@ interface Retime {
  * been round-tripped through Final Cut or Resolve here, so the intended rate
  * is also written as a comment for the integrator to sanity-check.
  */
-function retimeOf(item: TimelineItem, fps: number, start: ExportMediaStart | undefined, sourceEndFrame?: number): Retime | null {
+function retimeOf(item: TimelineItem, fps: FcpxmlRate, start: ExportMediaStart | undefined, sourceEndFrame?: number): Retime | null {
   const rate = item.playbackRate ?? 1;
   if (!Number.isFinite(rate) || rate === 1 || rate <= 0) return null;
   const sourceFrames = retimeSourceFrames(item);
@@ -295,40 +309,48 @@ function retimeOf(item: TimelineItem, fps: number, start: ExportMediaStart | und
 
 function itemToSpineElement(
   item: TimelineItem,
-  fps: number,
+  clock: { state: TimelineState; rate: FcpxmlRate },
   lane: number,
   assets: Map<string, PlannedAsset>,
   renderedMotionGraphics: Map<string, RenderedMotionGraphicInfo>,
   backgroundFillActive: boolean,
+  muted: boolean,
   sourceEndFrame?: number,
 ): string {
-  const offset = rationalTime(item.startFrame, fps);
-  const duration = rationalTime(item.durationInFrames, fps);
+  const { state, rate } = clock;
+  const offset = rationalTime(item.startFrame, rate);
+  const duration = rationalTime(item.durationInFrames, rate);
   const name = escapeXml(item.name);
   if (item.src) {
-    const asset = assets.get(item.src);
+    const asset = assets.get(item.id);
+    const silent = exportSilent(item, muted);
+    const streamAttr = item.kind === 'audio'
+      ? ` srcEnable="audio"${silent ? ' enabled="0"' : ''}`
+      : item.kind === 'video'
+        ? ` srcEnable="${silent || (asset?.streams && !asset.streams.audio) ? 'video' : 'all'}"`
+        : '';
     const ref = asset?.id ?? '';
     // In-points count from the file's own start timecode (asset time).
     const start = asset?.media.start;
     const tcFormat = timecodeFormatAttr(start);
-    const segs = transcriptSegments(item, fps);
-    if (segs && !segs.length && itemWindow(item)?.durFrames === 0) return '';
+    const segs = interchangeSegments(item, state);
+    if (segs?.length === 0) return '';
     if (segs?.length && (item.playbackRate ?? 1) !== 1) {
       return segs.map((segment) => itemToSpineElement({
         ...item, transcript: undefined, startFrame: segment.fromFrame,
         durationInFrames: segment.durFrames, srcInFrame: segment.srcStartFrame,
         playbackRate: segment.playbackRate ?? item.playbackRate,
-      }, fps, lane, assets, renderedMotionGraphics, backgroundFillActive, segment.srcEndFrame)).join('\n        ');
+      }, clock, lane, assets, renderedMotionGraphics, backgroundFillActive, muted, segment.srcEndFrame)).join('\n        ');
     }
     if (segs?.length) {
       // One clip for each reserved segment:offset is already the absolute frame of the timeline (keptSegments passed in startFrame)
       return segs
-        .map((seg) => `<asset-clip ref="${ref}" lane="${lane}" offset="${rationalTime(seg.fromFrame, fps)}" duration="${rationalTime(seg.durFrames, fps)}" start="${mediaTime(start, seg.srcStartFrame, fps)}" name="${name}"${tcFormat}/>`)
+        .map((seg) => `<asset-clip ref="${ref}" lane="${lane}" offset="${rationalTime(seg.fromFrame, rate)}" duration="${rationalTime(seg.durFrames, rate)}" start="${mediaTime(start, seg.srcStartFrame, rate)}" name="${name}"${tcFormat}${streamAttr}/>`)
         .join('\n        ');
     }
-    const retime = retimeOf(item, fps, start, sourceEndFrame);
-    const clipStart = retime?.start ?? mediaTime(start, item.srcInFrame ?? 0, fps);
-    const attributes = `ref="${ref}" lane="${lane}" offset="${offset}" duration="${duration}" start="${clipStart}" name="${name}"${tcFormat}`;
+    const retime = retimeOf(item, rate, start, sourceEndFrame);
+    const clipStart = retime?.start ?? mediaTime(start, item.srcInFrame ?? 0, rate);
+    const attributes = `ref="${ref}" lane="${lane}" offset="${offset}" duration="${duration}" start="${clipStart}" name="${name}"${tcFormat}${streamAttr}`;
     const children = [retime?.xml ?? '', backgroundFillActive ? backgroundFillMetadataXml(item) : '']
       .filter(Boolean)
       .join('\n        ');
@@ -339,7 +361,7 @@ function itemToSpineElement(
       : `<asset-clip ${attributes}/>`;
   }
   if (item.kind === 'motion-graphic') {
-    const rendered = renderedMotionGraphics.get(motionGraphicRenderKey(item));
+    const rendered = renderedMotionGraphics.get(item.id);
     if (rendered) {
       return `<asset-clip ref="${rendered.id}" lane="${lane}" offset="${offset}" duration="${duration}" start="0s" name="${name}"/>`;
     }
@@ -355,7 +377,7 @@ function itemToSpineElement(
  * Serialize the current timeline into an FCPXML 1.10 document (Final Cut Pro / DaVinci Resolve /
  * Can be read by any Premiere converted by Resolve).
  *
- * Structure: <fcpxml> → <resources>(one <format> + one <asset> for each deduplicated src)
+ * Structure: <fcpxml> → <resources>(one <format> + one <asset> for each deduplicated source and stream use)
  * → <library><event><project><sequence><spine>. Use a spine that covers the entire length
  * Background <gap> When the main line (lane 0), each item is used as its lane child node, and offset is used
  * Timeline absolute frame conversion - because the background gap itself starts from 0 and covers the entire length, the lane child node
@@ -370,6 +392,9 @@ export interface FcpxmlExportOptions {
   nleFormat?: NleFormat;
   /** Render keys returned by export_motion_graphic_prores filenameMode=xml. */
   motionGraphicRenderKeys?: string[];
+  includeHiddenTracks?: boolean;
+  sequenceFrames?: number;
+  sequenceRate?: Exclude<FcpxmlRate, number>;
   /** The absolute disk path of the asset directory (server uploadDir()); by default, /media/uploads is output as is,
    *NLE will mark all assets as offline. The caller should fetch from the mediaDir of /api/keys. */
   mediaDir?: string;
@@ -385,29 +410,44 @@ export function fcpxmlBackgroundFillCount(state: TimelineState): number {
   return state.items.filter((item) => isBackgroundFillActive(state, item)).length;
 }
 
+export { fcpxmlExportWarnings } from './fcpxmlWarnings';
+
 export function timelineToFcpxml(
   state: TimelineState,
   opts: FcpxmlExportOptions = {},
 ): string {
   validateState(state);
   const fps = state.fps;
-  const total = timelineDuration(state);
+  const rate = opts.sequenceRate ?? fps;
+  const total = Math.ceil(Math.max(timelineDuration(state), opts.sequenceFrames ?? 0));
+  state = nleExportState(state, opts.includeHiddenTracks);
   const title = escapeXml((opts.title ?? '').trim() || 'AgentEditing Timeline');
   const nle: NleFormat = opts.nleFormat === 'fcp_xml_resolve' ? 'fcp_xml_resolve' : 'fcp_xml';
   const laneOf = buildLaneOf(state);
-  const assets = planAssets(collectAssets(state), opts.mediaDir, opts.mediaSources);
+  const { byUse, itemKeys } = collectAssets(state);
+  const assets = planAssets(byUse, opts.mediaDir, opts.mediaSources);
+  const assetsByItem = new Map(Array.from(itemKeys, ([itemId, key]) => [itemId, assets.get(key)!]));
   const renderedMotionGraphics = collectRenderedMotionGraphics(state, opts.motionGraphicRenderKeys ?? []);
 
   const formatId = 'fmt1';
   // Resolve prefers an explicit colorSpace on <format>; Premiere path keeps the
   // leaner attribute set for fcp_xml than fcp_xml_resolve.
   const formatXml = nle === 'fcp_xml_resolve'
-    ? `<format id="${formatId}" name="FFVideoFormatCustom${state.width}x${state.height}p${fps}" frameDuration="${rationalTime(1, fps)}" width="${state.width}" height="${state.height}" colorSpace="1-1-1 (Rec. 709)"/>`
-    : `<format id="${formatId}" name="FFVideoFormatCustom${state.width}x${state.height}p${fps}" frameDuration="${rationalTime(1, fps)}" width="${state.width}" height="${state.height}"/>`;
-  const assetXmls = Array.from(assets, ([src, asset]) => assetResourceXml(src, asset, fps, formatId));
-  const motionGraphicXmls = Array.from(renderedMotionGraphics.values())
-    .map((info) => motionGraphicResourceXml(info, fps, formatId));
-  const resourcesXml = [formatXml, ...assetXmls, ...motionGraphicXmls].join('\n    ');
+    ? `<format id="${formatId}" name="FFVideoFormatCustom${state.width}x${state.height}p${fps}" frameDuration="${rationalTime(1, rate)}" width="${state.width}" height="${state.height}" colorSpace="1-1-1 (Rec. 709)"/>`
+    : `<format id="${formatId}" name="FFVideoFormatCustom${state.width}x${state.height}p${fps}" frameDuration="${rationalTime(1, rate)}" width="${state.width}" height="${state.height}"/>`;
+  const sourceFormats = new Map<string, string>();
+  const assetXmls = Array.from(assets.values(), asset => {
+    const { src } = asset;
+    const video = asset.use === 'audio' ? undefined : asset.streams?.video;
+    if (!video?.rate) return assetResourceXml(src, asset, rate, formatId);
+    const { width, height, rate: sourceRate } = video;
+    const id = `src-${width}x${height}-${sourceRate.num}-${sourceRate.den}`;
+    sourceFormats.set(id, `<format id="${id}" name="FFVideoFormatCustom" frameDuration="${sourceRate.den}/${sourceRate.num}s" width="${width}" height="${height}"/>`);
+    return assetResourceXml(src, asset, rate, id);
+  });
+  const motionGraphicXmls = Array.from(renderedMotionGraphics.resources.values())
+    .map((info) => motionGraphicResourceXml(info, rate, formatId));
+  const resourcesXml = [formatXml, ...sourceFormats.values(), ...assetXmls, ...motionGraphicXmls].join('\n    ');
 
   const sortedItems = [...state.items].sort((a, b) => {
     const laneDiff = laneOf(b.track) - laneOf(a.track);
@@ -418,11 +458,12 @@ export function timelineToFcpxml(
     : '';
   const itemXml = sortedItems
     .map((item) => itemToSpineElement(
-      item, fps, laneOf(item.track), assets, renderedMotionGraphics, isBackgroundFillActive(state, item),
+      item, { state, rate }, laneOf(item.track), assetsByItem, renderedMotionGraphics.byItem, isBackgroundFillActive(state, item),
+      state.tracks?.[item.track]?.muted === true,
     ));
   const spineChildren = [backgroundFillWarning, ...itemXml].filter(Boolean).join('\n        ');
 
-  const backgroundGap = `<gap name="Background" offset="${rationalTime(0, fps)}" duration="${rationalTime(total, fps)}">\n        ${spineChildren}\n      </gap>`;
+  const backgroundGap = `<gap name="Background" offset="${rationalTime(0, rate)}" duration="${rationalTime(total, rate)}">\n        ${spineChildren}\n      </gap>`;
   const eventName = nle === 'fcp_xml_resolve' ? 'AgentEditing Export (Resolve)' : 'AgentEditing Export';
 
   return [
@@ -435,7 +476,7 @@ export function timelineToFcpxml(
     '  <library>',
     `    <event name="${eventName}">`,
     `      <project name="${title}">`,
-    `        <sequence format="${formatId}" duration="${rationalTime(total, fps)}" tcStart="${rationalTime(0, fps)}" tcFormat="NDF">`,
+    `        <sequence format="${formatId}" duration="${rationalTime(total, rate)}" tcStart="${rationalTime(0, rate)}" tcFormat="NDF">`,
     '          <spine>',
     `            ${backgroundGap}`,
     '          </spine>',

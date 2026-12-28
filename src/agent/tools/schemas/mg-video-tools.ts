@@ -42,6 +42,10 @@ export const MG_VIDEO_TOOL_SCHEMAS: AgentToolSchema[] = [
         itemIds: { type: 'array', items: { type: 'string' }, description: 'Batch: several MG item ids/prefixes.' },
         assetId: { type: 'string', description: 'MG asset id/prefix — exports its first placed timeline instance.' },
         assetIds: { type: 'array', items: { type: 'string' }, description: 'Batch: several MG asset ids/prefixes.' },
+        includeHiddenTracks: {
+          type: 'boolean',
+          description: 'Include hidden tracks as visible for this export only. Default false. Use the same setting for ProRes and XML.',
+        },
         filenameMode: {
           type: 'string',
           enum: ['asset', 'xml'],

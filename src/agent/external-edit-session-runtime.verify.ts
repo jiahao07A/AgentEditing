@@ -473,14 +473,17 @@ assert.equal(staleRecordInfo.baseRevision, staleRecordCurrent.baseRevision, 'the
   fork.draft!.commands.setAspect(1080, 1080, 'contain');
   const drafted = captureExternalToolActions(fork, 'set_aspect_ratio', { ratio: '1:1' });
   const live = makeDraft(base);
-  live.commands.setAspect(1920, 1080, 'contain');
   live.commands.setAspect(1280, 720, 'contain');
-  const rebased = rebaseExternalEditSession(drafted, live.getDoc());
+  assert.equal(rebaseExternalEditSession(drafted, live.getDoc()), null, 'the live dimensions were edited by the user');
+  const renamed = makeDraft(base);
+  renamed.commands.renameTimeline(base.activeTimelineId, 'User title');
+  const rebased = rebaseExternalEditSession(drafted, renamed.getDoc());
   assert.ok(rebased, 'a draft with replayable operations rebases');
-  assert.equal(rebased.baseRevision, revisionOf(live.getDoc()));
+  assert.equal(rebased.baseRevision, revisionOf(renamed.getDoc()));
   assert.equal(rebased.operations.length, 1, 'captured operations are kept');
   const draftTimeline = rebased.draft!.getDoc();
-  assert.notEqual(revisionOf(draftTimeline), revisionOf(live.getDoc()), 'the draft still carries its own edit');
+  assert.notEqual(revisionOf(draftTimeline), revisionOf(renamed.getDoc()), 'the draft still carries its own edit');
+  assert.equal(draftTimeline.timelines[0]!.name, 'User title');
   assert.equal(rebaseExternalEditSession({ ...drafted, status: 'cancelled' }, live.getDoc()), null,
     'terminal sessions are never revived by a rebase');
 }

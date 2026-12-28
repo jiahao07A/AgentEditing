@@ -1,5 +1,5 @@
 import type { MediaAsset, TimelineItem } from './types.js';
-import { timelineItemAssetId } from './mediaAssetUsage.js';
+import { resolveTimelineItemAsset } from './mediaAssetIdentity.js';
 import { normalizeSha256Hash } from '../../shared/content-hash.js';
 
 export type MediaSourceRevision = string;
@@ -144,10 +144,7 @@ export function sourceRevisionForTimelineItem(
   assets: readonly MediaAsset[],
 ): MediaSourceRevision {
   const src = item.src ?? '';
-  const sourceAssetId = timelineItemAssetId(item, assets);
-  const sourceAsset = sourceAssetId
-    ? assets.find((asset) => asset.id === sourceAssetId)
-    : assets.find((asset) => asset.src === src);
+  const sourceAsset = resolveTimelineItemAsset(item, assets);
   const mediaKind = item.kind === 'text' || item.kind === 'solid' || item.kind === 'sequence'
     ? undefined
     : item.kind;
@@ -169,10 +166,7 @@ export function sourceContentHashForTimelineItem(
   item: TimelineItem,
   assets: readonly MediaAsset[],
 ): string | undefined {
-  const assetId = timelineItemAssetId(item, assets);
-  const asset = assetId
-    ? assets.find((candidate) => candidate.id === assetId)
-    : assets.find((candidate) => candidate.src === item.src);
+  const asset = resolveTimelineItemAsset(item, assets);
   return normalizeSha256Hash(asset?.sourceContentHash ?? item.sourceContentHash);
 }
 

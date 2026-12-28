@@ -9,6 +9,12 @@ export interface Attribution {
   portable: boolean;
 }
 
+/** A shared selection requires explicit permission to distribute its bytes.
+ * Old records can predate the portable flag. Ordinary local media has no selection. */
+export function restrictedSelection(selection: Pick<Attribution, 'portable'> | undefined): boolean {
+  return selection !== undefined && selection?.portable !== true;
+}
+
 export interface SharedSource {
   id: string;
   asset: MediaAsset;

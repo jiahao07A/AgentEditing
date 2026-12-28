@@ -3,13 +3,14 @@
 // where `window` does not exist, so the deferred revoke threw AFTER the file had
 // already been handed to the browser — a finished export reported as failed.
 // Bare setTimeout resolves to the same function in a page and works everywhere.
-// (exportClipMov shares the pattern and is covered end-to-end by
+// (exportClipMov uses this helper and is covered end-to-end by
 // src/agent/tools/timeline-target-tools.verify.ts.)
 // npx tsx src/export/downloadBlob.verify.ts
 import assert from 'node:assert/strict';
 
 const anchors: Array<{ href: string; download: string; clicked: boolean; removed: boolean }> = [];
 let appended = 0;
+let cancelDownload: AbortController | undefined;
 
 Object.defineProperty(globalThis, 'document', {
   configurable: true,
@@ -20,7 +21,7 @@ Object.defineProperty(globalThis, 'document', {
       anchors.push(anchor);
       return anchor;
     },
-    body: { appendChild() { appended += 1; } },
+    body: { appendChild() { appended += 1; cancelDownload?.abort(); } },
   },
 });
 
@@ -51,5 +52,10 @@ assert.equal(appended, 1, 'the anchor was appended before clicking');
 assert.deepEqual(revoked, [], 'revoking is deferred, not synchronous');
 await new Promise((resolve) => setTimeout(resolve, 1_100));
 assert.deepEqual(revoked, [objectUrl], 'the object URL is revoked once the delay elapses');
+cancelDownload = new AbortController();
+assert.throws(() => downloadBlob(new Blob(['mov']), 'cancelled.mov', cancelDownload?.signal), { name: 'AbortError' });
+assert.equal(anchors[1]?.clicked, false);
+assert.equal(anchors[1]?.removed, true);
+assert.deepEqual(revoked, [objectUrl, objectUrl], 'an unclicked object URL is revoked immediately');
 
 console.log('downloadBlob.verify: downloads and defers its revoke without a window global');

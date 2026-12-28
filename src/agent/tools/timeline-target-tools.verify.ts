@@ -6,6 +6,8 @@ import type { ProjectDoc, Timeline } from '../../editor/types';
 import { execFramesTool, FRAMES_TOOL_SCHEMAS } from './frames-tool';
 import { execMarkersTool, MARKERS_TOOL_SCHEMAS } from './markers-tools';
 import { execMgVideoTool, MG_VIDEO_TOOL_SCHEMAS } from './mg-video-tools';
+import { resolveTimeline } from './timeline-target';
+import { execTimelineTool } from './timeline-tools';
 
 const current: Timeline = {
   id: 'timeline_current',
@@ -56,6 +58,56 @@ const ctx: AgentContext = {
 };
 
 const currentBefore = structuredClone(draft.getDoc().timelines[0]);
+const prefixed = { ...ctx, getDoc: () => ({ ...doc, timelines: [current, target, { ...target, id: 'timeline' }] }) };
+assert.equal(resolveTimeline(prefixed, 'timeline').id, 'timeline');
+assert.equal(resolveTimeline(prefixed).id, current.id);
+assert.throws(() => resolveTimeline(prefixed, 'timeline_'), /ambiguous timeline/);
+assert.throws(() => resolveTimeline(prefixed, '  '), /timeline not found/);
+
+{
+  const longId = { ...current, id: 'sequence-long', name: 'Shared name' };
+  const exactId = { ...target, id: 'sequence', name: 'Shared name' };
+  const nameCollision = { ...target, id: 'other', name: 'sequence-l' };
+  const revisions = makeDraft({ ...doc, timelines: [longId, exactId, nameCollision], activeTimelineId: longId.id });
+  const tools = { ...ctx, commands: revisions.commands, getDoc: revisions.getDoc, getState: revisions.getState };
+  const run = (args: Record<string, unknown>) => execTimelineTool('manage_timelines', args, tools);
+  await run({ action: 'update', timelineId: exactId.id, width: 1080, height: 1080 });
+  assert.equal(revisions.getDoc().timelines.find(t => t.id === exactId.id)?.width, 1080);
+  assert.equal(revisions.getDoc().timelines.find(t => t.id === longId.id)?.width, 1920);
+
+  const afterUpdate = revisions.getDoc();
+  for (const invalid of [
+    { action: 'create', timelines: [{ name: 'Valid' }, { ratio: 'invalid' }] },
+    { action: 'create', timelines: [{ name: 'Valid' }, { width: 1080 }] },
+    { action: 'update', name: 'Unexpected', ratio: 'invalid' },
+    { action: 'update', timelineId: '', name: 'Wrong target' },
+  ]) {
+    assert.ok((await run(invalid) as { error: string }).error);
+    assert.equal(revisions.getDoc(), afterUpdate, 'a failed timeline tool must not leave partial edits');
+  }
+  for (const query of ['Shared name', 'seq', 'sequence-l']) {
+    assert.match((await run({ action: 'switch', timelineId: query }) as { error: string }).error, /ambiguous timeline/);
+    assert.equal(revisions.getDoc(), afterUpdate);
+  }
+  assert.match((await run({ action: 'delete', timelineIds: [exactId.id, 'seq'] }) as { error: string }).error, /ambiguous timeline/);
+  assert.equal(revisions.getDoc(), afterUpdate, 'resolve the whole batch before deleting any timeline');
+  assert.deepEqual(await run({ action: 'delete', timelineIds: [exactId.id, exactId.id] }), {
+    ok: true, deleted: [exactId.name],
+  });
+  assert.deepEqual(revisions.getDoc().timelines.map(t => t.id), [longId.id, nameCollision.id]);
+  assert.equal((await run({ action: 'switch', timelineId: 'oth' }) as { ok: boolean }).ok, true);
+  assert.equal((await run({ action: 'switch', timelineId: longId.name }) as { ok: boolean }).ok, true);
+  assert.equal(revisions.getDoc().activeTimelineId, longId.id);
+
+  assert.equal((await run({ action: 'insert', timelineId: nameCollision.id }) as { ok: boolean }).ok, true);
+  const guardedDelete = await run({ action: 'delete', timelineIds: ['missing', nameCollision.id] }) as {
+    ok: boolean; kept: string[]; blocked: { timeline: string }[];
+  };
+  assert.equal(guardedDelete.ok, false);
+  assert.deepEqual(guardedDelete.kept, ['missing', nameCollision.name]);
+  assert.equal(guardedDelete.blocked[0]?.timeline, nameCollision.id);
+  assert.equal(revisions.getDoc().timelines.length, 2);
+}
 const targetList = execMarkersTool('manage_markers', { action: 'list', timelineId: 'timeline_tar' }, ctx) as {
   timeline: { id: string };
   markers: { id: string }[];
@@ -125,6 +177,14 @@ globalThis.document = {
 } as unknown as Document;
 
 try {
+  const similar = {
+    ...ctx, getState: () => ({ ...current, items: [...current.items, { ...current.items[0], id: 'current_clip_alt' }] }),
+  };
+  for (const args of [{ timelineId: 'timeline_' }, { itemIds: ['current_clip', 'cur'] }]) {
+    const result = await execMgVideoTool('export_motion_graphic_prores', args, similar) as { error: string };
+    assert.match(result.error, /ambiguous/);
+    assert.equal(exportedItemId, '', 'reject ambiguous batches before rendering any item');
+  }
   const frameResult = await execFramesTool('view_timeline_frames', {
     frames: [10], timelineId: target.id,
   }, ctx) as { frames: number[]; renderedBy: string };
@@ -139,6 +199,55 @@ try {
   assert.equal(proresResult.timeline.id, target.id);
   assert.equal(exportedItemId, 'target_clip');
   assert.deepEqual(downloads, ['Target clip.mov']);
+  const batch = await execMgVideoTool('export_motion_graphic_prores', {
+    itemIds: ['current_clip', 'current_clip_alt'],
+  }, similar) as { renders: { filename: string }[] };
+  assert.deepEqual(downloads.slice(1), ['Current clip.mov', 'Current clip (2).mov']);
+  assert.deepEqual(batch.renders.map(render => render.filename), downloads.slice(1));
+  const hidden = { ...current.items[0], id: 'hidden', templateId: 'hidden_asset', track: 'V2' };
+  const mixed = {
+    ...ctx, getState: () => ({
+      ...current, items: [...current.items, hidden],
+      tracks: { ...current.tracks, V2: { hidden: true } },
+    }),
+  };
+  const partial = await execMgVideoTool('export_motion_graphic_prores', {
+    itemIds: ['current_clip', 'hidden', 'missing', 'current_clip'],
+    assetIds: ['hidden_asset', 'missing_asset'],
+  }, mixed) as { exported: string[]; skipped: { id: string; reason: string }[] };
+  assert.deepEqual(partial.exported, ['Current clip']);
+  assert.deepEqual(partial.skipped, [
+    { id: 'hidden', reason: 'hidden_track' }, { id: 'missing', reason: 'not_found' },
+    { id: 'hidden_asset', reason: 'hidden_track' }, { id: 'missing_asset', reason: 'not_found' },
+  ]);
+  const unavailable = await execMgVideoTool('export_motion_graphic_prores', { itemId: 'hidden' }, mixed) as { error: string };
+  assert.match(unavailable.error, /hidden/);
+
+  for (const [key, stopAt] of [['signal', 1], ['lifetimeSignal', 2], ['signal', 0]] as const) {
+    const stop = new AbortController();
+    const count = downloads.length;
+    let calls = 0;
+    let requestSignal: AbortSignal | null | undefined;
+    if (!stopAt) stop.abort();
+    globalThis.fetch = async (_url, init) => {
+      requestSignal = init?.signal;
+      if (++calls === stopAt) stop.abort();
+      return new Response(new Blob(['mov']));
+    };
+    const result = await execMgVideoTool('export_motion_graphic_prores', {
+      itemIds: ['current_clip', 'current_clip_alt'],
+    }, { ...similar, externalRun: { id: 'test', [key]: stop.signal } }) as {
+      ok: boolean; status: string; exported: string[]; renders: unknown[];
+    };
+    assert.equal(calls, stopAt);
+    if (stopAt) assert.equal(requestSignal?.aborted, true);
+    assert.equal(result.ok, false);
+    assert.equal(result.status, 'cancelled');
+    const completed = Math.max(0, stopAt - 1);
+    assert.equal(downloads.length - count, completed);
+    assert.equal(result.exported.length, completed);
+    assert.equal(result.renders.length, completed);
+  }
 } finally {
   globalThis.fetch = originalFetch;
   globalThis.document = previousDocument;

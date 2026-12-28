@@ -55,6 +55,28 @@ const bad = await execMediaPoolTool(
 ) as { error?: string };
 assert.match(bad.error ?? '', /requires src/);
 
+{
+  const restricted = {
+    ...asset, sharedSource: {
+      id: 'shared', stamp: 'stamp', selection: {
+        id: 'selection', source: 'shared', name: 'Source', tags: '', purpose: '',
+        origin: 'local', author: 'Author', license: 'Local use', checked: '2025-01-01',
+        allowed: true, portable: false, inSec: 0, outSec: 3, head: 0, tail: 0,
+      },
+    },
+  };
+  const guarded = makeDraft({ ...draft.getDoc(), assets: [restricted] });
+  const before = guarded.getDoc();
+  const attempted = await execMediaPoolTool(
+    'manage_media_pool',
+    { action: 'relink_asset', assetIds: asset.id, src: asset.src, name: 'renamed' },
+    { ...ctx, ...guarded },
+  ) as { error?: string };
+  assert.match(attempted.error ?? '', /relink rejected/);
+  assert.equal(guarded.getDoc(), before);
+  assert.equal(guarded.takeActions().length, 0);
+}
+
 const result = await execMediaPoolTool(
   'manage_media_pool',
   {
@@ -116,5 +138,52 @@ const mgReject = await execMediaPoolTool(
   ctx,
 ) as { error?: string };
 assert.match(mgReject.error ?? '', /motion graphics/i);
+
+const rejected = await execMediaPoolTool('manage_media_pool', {
+  action: 'relink_asset', assetIds: 'asset_offline', src: '/media/uploads/too-short.mp4',
+}, {
+  ...ctx, commands: { ...ctx.commands, relinkMediaAsset: () => ({ ok: false, changed: false, reason: 'no-document-change' }) },
+}) as { error?: string; ok?: boolean };
+assert.match(rejected.error ?? '', /not changed/);
+assert.notEqual(rejected.ok, true);
+
+{
+  const project = docFromTimeline({
+    fps: 30, width: 1920, height: 1080, selectedId: null, assets: [asset], items: [],
+    trackOrder: ['V1'], tracks: { V1: { kind: 'video' } },
+  });
+  const hidden = {
+    ...project.timelines[0]!, id: 'hidden', hidden: true, order: 1,
+    tracks: { V1: { kind: 'video' as const, locked: true } },
+  };
+  const group = {
+    id: 'group', referenceAngleId: 'angle-a', masterAngleId: 'angle-a', syncMethod: 'audio' as const,
+    evidence: [], angles: [
+      { id: 'angle-a', itemId: clip.id, source: clip, label: 'A', offsetFrames: 0, confidence: 1 },
+      { id: 'angle-b', itemId: 'other', source: { ...clip, id: 'other', src: '/other.mp4', sourceAssetId: 'other' }, label: 'B', offsetFrames: 0, confidence: 1 },
+    ],
+  };
+  const request = { action: 'relink_asset', assetIds: asset.id, src: '/media/uploads/new.mp4' };
+  for (const other of [
+    { ...hidden, items: [clip] },
+    { ...hidden, items: [{ ...clip, sourceAssetId: undefined }] },
+    { ...hidden, multicamGroups: [group] },
+  ]) {
+    const engine = makeDraft({ ...project, timelines: [...project.timelines, other] });
+    const before = engine.getDoc();
+    const outcome = await execMediaPoolTool('manage_media_pool', request, { ...ctx, ...engine }) as { error?: string };
+    assert.match(outcome.error ?? '', /locked/);
+    assert.equal(engine.getDoc(), before, 'a locked reference rejects the entire operation');
+    assert.deepEqual(engine.takeActions(), []);
+    assert.equal(engine.commands.relinkMediaAsset(asset.id, { src: request.src }).changed, true, 'manual relink remains available');
+  }
+  const alias = { ...asset, id: 'alias', name: 'alias' };
+  const engine = makeDraft({ ...project, assets: [asset, alias], timelines: [...project.timelines, {
+    ...hidden, items: [{ ...clip, sourceAssetId: alias.id }],
+  }] });
+  const outcome = await execMediaPoolTool('manage_media_pool', request, { ...ctx, ...engine }) as { ok?: boolean };
+  assert.equal(outcome.ok, true, 'a different master sharing the URL does not block relink');
+  assert.equal(engine.getDoc().timelines[1]!.items[0]!.src, asset.src);
+}
 
 console.log('media-pool-relink.verify: ok');

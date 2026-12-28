@@ -1,5 +1,6 @@
 // TH dictionary (field fragmentation, key = Chinese original text). Data files are exempt from the upper limit of row count.
 export default {
+  '动画内嵌的声音不会写入剪辑工程。请将需要保留的声音放到独立音轨。': 'เสียงที่ฝังในแอนิเมชันจะไม่ถูกส่งไปยังโปรเจกต์ตัดต่อ โปรดแยกเสียงที่ต้องการเก็บไว้ไปยังแทร็กเสียงต่างหาก',
   '导出设置': 'ตั้งค่าการส่งออก',
   '发布工作台': 'สตูดิโอส่งมอบ',
   '关闭': 'ปิด',

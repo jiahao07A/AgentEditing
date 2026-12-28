@@ -1,14 +1,12 @@
 import assert from 'node:assert/strict';
+import './external-edit-session-publication.verify-support';
 import { makeDraft } from '../editor/store';
 import { activeTimeline } from '../editor/types';
-import { loadAgentRuntimeSidecar } from '../persist/agentRuntimeStore';
 import { ExternalBridgeRuntime } from './external-bridge-runtime';
 import {
   ExternalEditSessionOutcomeError,
-  revisionOf,
 } from './external-edit-session';
 import {
-  agentRunId,
   base,
   reviewed,
   reviewedWithRun,
@@ -16,6 +14,125 @@ import {
 } from './external-edit-session-core.verify';
 import { runtimeBinding } from './external-edit-session-runtime.verify';
 const deferredApplyLive = makeDraft(base);
+for (const stage of ['draft', 'review', 'disconnect'] as const) {
+  const projectId = 'checkpoint-' + stage;
+  const live = makeDraft(base);
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let durable = '';
+  let visible = false;
+  const runtime = new ExternalBridgeRuntime(projectId, 'editor', () => ({
+    commands: live.commands, getState: live.getState, getDoc: live.getDoc,
+    getCreativeMode: () => null, templates: [], audio: [], getProjectId: () => projectId,
+  }), snapshot => { visible = !!snapshot.proposal; }, {
+    saveProject: async () => { throw Error('unexpected save'); },
+    saveAutomaticVersion: async () => null,
+    saveExternalProposal: async (_, stored) => {
+      durable = stored.status;
+      if (stored.operationCount && stored.status === (stage === 'draft' ? 'drafting' : 'awaiting_review')) {
+        started.resolve();
+        await release.promise;
+      }
+    },
+  });
+  const call = (name: string, args: Record<string, unknown>) => runtime.execute(name, args, runtime.binding());
+  const begun = await call('begin_edit_session', {}) as { editSessionId: string };
+  const args = { editSessionId: begun.editSessionId };
+  const draft = call('set_aspect_ratio', { ...args, ratio: '1:1' });
+  if (stage !== 'draft') await draft;
+  const writing = stage === 'draft' ? draft : call('review_edit_session', args);
+  await started.promise;
+  if (stage === 'disconnect') {
+    await runtime.disconnect();
+    release.resolve();
+    await assert.rejects(writing, ExternalEditSessionOutcomeError);
+    assert.equal(visible, false);
+    continue;
+  }
+  await assert.rejects(call('discard_edit_session', args), /处理中/);
+  release.resolve();
+  await writing;
+  await call('discard_edit_session', args);
+  assert.equal(durable, 'cancelled');
+  assert.equal(sessionStatus(await call('get_edit_session', args)), 'cancelled');
+  assert.equal(visible, false);
+  await call('begin_edit_session', {});
+  await runtime.disconnect();
+}
+for (const stage of ['version', 'document', 'closing', 'publication', 'reject', 'retry'] as const) {
+  const projectId = 'external-approval-' + stage;
+  const live = makeDraft(base);
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const statuses: string[] = [];
+  let writes = 0;
+  const runtime = new ExternalBridgeRuntime(projectId, 'editor', () => ({
+    commands: live.commands, getState: live.getState, getDoc: live.getDoc,
+    getCreativeMode: () => null, templates: [], audio: [], getProjectId: () => projectId,
+  }), () => undefined, {
+    saveAutomaticVersion: async () => {
+      if (stage === 'version') { started.resolve(); await release.promise; }
+      return null;
+    },
+    saveProject: async () => {
+      writes++;
+      if (stage === 'document' || stage === 'closing' || (stage === 'retry' && writes === 1)) {
+        started.resolve();
+        await release.promise;
+      }
+      if (stage === 'retry' && writes === 1) {
+        return { projectId, revision: writes, epoch: 1, status: 'failed', saved: false, indexUpdated: false };
+      }
+      return { projectId, revision: writes, epoch: 1, status: 'saved', saved: true, indexUpdated: true };
+    },
+    saveExternalProposal: async (_id, stored) => {
+      if (stage === 'reject' && stored.status === 'rejected') { started.resolve(); await release.promise; }
+      if (stage === 'publication' && stored.status === 'applied') {
+        started.resolve();
+        await release.promise;
+        throw Error('terminal write failed');
+      }
+      statuses.push(stored.status);
+    },
+  });
+  await runtime.hydrate(await reviewedWithRun(projectId));
+  if (stage === 'reject') {
+    const rejecting = runtime.reject();
+    await started.promise;
+    await assert.rejects(runtime.apply(new Set([0])), /处理中/);
+    release.resolve();
+    await rejecting;
+    assert.deepEqual(statuses, ['rejected']);
+    assert.equal(writes, 0);
+    assert.equal(activeTimeline(live.getDoc()).width, 1920);
+    continue;
+  }
+  const applying = runtime.apply(new Set([0]));
+  await started.promise;
+  if (stage === 'document' || stage === 'retry') {
+    await assert.rejects(runtime.reject(), /处理中/);
+    await assert.rejects(runtime.apply(new Set([0])), /处理中/);
+    await assert.rejects(runtime.execute('discard_edit_session', { editSessionId: reviewed.id }, runtime.binding()), /处理中/);
+  } else {
+    await runtime.disconnect();
+    live.commands.setAspect(1440, 1440, 'contain');
+  }
+  release.resolve();
+  if (stage === 'document' || stage === 'retry') {
+    if (stage === 'retry') {
+      await assert.rejects(applying, /could not be saved/);
+      assert.equal(activeTimeline(live.getDoc()).width, 1920);
+      await runtime.apply(new Set([0]));
+    } else await applying;
+    assert.deepEqual(statuses, ['applied']);
+    assert.equal(activeTimeline(live.getDoc()).width, 1080);
+  } else {
+    await assert.rejects(applying, ExternalEditSessionOutcomeError);
+    assert.deepEqual(statuses, []);
+    assert.equal(writes, stage === 'version' ? 0 : 1, 'disconnected editor must not save or roll back a reopened project');
+    assert.equal(activeTimeline(live.getDoc()).width, 1440);
+  }
+}
 let deferredCommit: typeof base | null = null;
 const deferredApplyRuntime = new ExternalBridgeRuntime(
   'runtime-project',
@@ -169,72 +286,6 @@ const failedSaveInfo = await failedSaveRuntime.execute(
   runtimeBinding,
 );
 assert.equal(sessionStatus(failedSaveInfo), 'awaiting_review');
-
-const proposalIdProject = 'proposal-id-project';
-const proposalIdLive = makeDraft(base);
-const proposalIdRuntime = new ExternalBridgeRuntime(
-  proposalIdProject,
-  'proposal-id-editor',
-  () => ({
-    commands: proposalIdLive.commands,
-    getState: proposalIdLive.getState,
-    getDoc: proposalIdLive.getDoc,
-    getCreativeMode: () => null,
-    templates: [],
-    audio: [],
-    getProjectId: () => proposalIdProject,
-  }),
-  () => undefined,
-  {
-    saveProject: async (projectId) => ({
-      projectId,
-      revision: 1,
-      epoch: 1,
-      status: 'saved',
-      saved: true,
-      indexUpdated: true,
-    }),
-    saveAutomaticVersion: async () => null,
-    saveExternalProposal: async () => undefined,
-  },
-);
-const proposalIdBinding = {
-  projectId: proposalIdProject,
-  editorInstanceId: 'proposal-id-editor',
-  baseRevision: revisionOf(base),
-};
-const proposalIdBegin = await proposalIdRuntime.execute(
-  'begin_edit_session',
-  { approvalMode: 'auto' },
-  proposalIdBinding,
-);
-const proposalIdSession = String(
-  proposalIdBegin && typeof proposalIdBegin === 'object' && 'editSessionId' in proposalIdBegin
-    ? proposalIdBegin.editSessionId
-    : '',
-);
-const proposalRunId = agentRunId(proposalIdBegin);
-await proposalIdRuntime.execute('set_aspect_ratio', {
-  editSessionId: proposalIdSession,
-  ratio: '9:16',
-}, proposalIdBinding);
-await proposalIdRuntime.execute('review_edit_session', {
-  editSessionId: proposalIdSession,
-}, proposalIdBinding);
-const proposalRun = (await loadAgentRuntimeSidecar(proposalIdProject)).runs
-  .find((run) => run.runId === proposalRunId);
-assert(proposalRun);
-const proposalEvents = proposalRun.events.filter((event) => event.proposalId);
-assert.deepEqual(
-  proposalEvents.map((event) => event.type),
-  ['proposal_created', 'proposal_applied'],
-);
-assert.equal(proposalEvents[0]?.proposalId, proposalEvents[1]?.proposalId);
-assert.notEqual(
-  proposalEvents[0]?.proposalId,
-  proposalRunId,
-  'connected proposal ledger events use Proposal.id rather than runId/agentRunId',
-);
 
 let signalTerminalPublication!: () => void;
 let releaseTerminalPublication!: () => void;

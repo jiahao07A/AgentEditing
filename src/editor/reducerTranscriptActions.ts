@@ -54,7 +54,11 @@ export function applyTranscriptAction(s: TimelineState, a: Action): TimelineStat
           it.id === a.id
             ? {
                 ...it,
-                ...newTranscriptGeneration(a.words),
+                // Old saved actions predate stable word references. Newly
+                // captured ones must keep the draft's IDs during approval.
+                ...(a.transcriptGenerationId
+                  ? { transcript: a.words, transcriptGenerationId: a.transcriptGenerationId }
+                  : newTranscriptGeneration(a.words)),
                 agentVoiceBounds: undefined,
                 transcriptStale: false,
                 srcInFrame,

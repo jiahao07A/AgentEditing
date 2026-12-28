@@ -4,14 +4,11 @@ import type { AgentContext } from '../context';
 import type { MediaAsset, TimelineItem } from '../../editor/types';
 import { isolateVoiceOnSrc } from '../../audio/isolateVoice';
 import { captureTimelineItemSource, validateTimelineItemSourceResult } from '../../editor/mediaSourceRevision';
+import { timelineItemAssetId } from '../../editor/mediaAssetUsage';
+import { agentExportSignal } from './export-signal';
+import { AmbiguousIdError, resolveById } from './timeline-target';
 
 type Args = Record<string, unknown>;
-
-function findItem(items: TimelineItem[], id: unknown): TimelineItem | null {
-  const q = String(id ?? '');
-  if (!q) return null;
-  return items.find((it) => it.id === q || it.id.startsWith(q)) ?? null;
-}
 
 function findAsset(
   assets: MediaAsset[],
@@ -37,9 +34,17 @@ export async function execIsolateVoiceTool(
   ctx: AgentContext,
 ): Promise<unknown> {
   if (name !== 'isolate_voice') return { error: `unknown tool ${name}` };
+  const signal = agentExportSignal(ctx);
+  if (signal.aborted) return { status: 'cancelled' };
 
   const state = ctx.getState();
-  const item = findItem(state.items, args.itemId);
+  let item: TimelineItem | undefined;
+  try {
+    item = resolveById(state.items, args.itemId, 'item');
+  } catch (error) {
+    if (error instanceof AmbiguousIdError) return { error: error.message };
+    throw error;
+  }
   if (!item) {
     return {
       error: `找不到 clip ${args.itemId ?? '(缺 itemId)'}`,
@@ -51,6 +56,7 @@ export async function execIsolateVoiceTool(
   if (item.kind !== 'video' && item.kind !== 'audio') {
     return { error: `isolate_voice 只适用于 video/audio，当前 kind=${item.kind}` };
   }
+  if (state.tracks?.[item.track]?.locked) return { error: '目标片段所在轨道已锁定' };
 
   const action = String(args.action ?? 'apply').toLowerCase();
   if (action === 'clear') {
@@ -73,7 +79,7 @@ export async function execIsolateVoiceTool(
     if (sourceAsset.kind !== 'audio' && sourceAsset.kind !== 'video') {
       return { error: `sourceAssetId 必须是 video/audio，当前 kind=${sourceAsset.kind}` };
     }
-    if (!item.src || item.src !== sourceAsset.src) {
+    if (!item.src || item.src !== sourceAsset.src || timelineItemAssetId(item, assets) !== sourceAsset.id) {
       return {
         error: 'sourceAssetId 与目标片段来源不匹配',
         itemSrc: item.src ?? null,
@@ -112,10 +118,14 @@ export async function execIsolateVoiceTool(
     return { error: `unknown action ${action}（用 apply、attach 或 clear）` };
   }
 
-  if (args.sourceAssetId) {
-    const sourceMatch = findAsset(ctx.getDoc().assets ?? [], args.sourceAssetId);
+  if (args.sourceAssetId !== undefined) {
+    const assets = ctx.getDoc().assets ?? [];
+    const sourceMatch = findAsset(assets, args.sourceAssetId);
     if (!sourceMatch.asset) return { error: `sourceAssetId: ${sourceMatch.error}`, candidates: sourceMatch.candidates };
-    if (sourceMatch.asset.src !== item.src) return { error: 'sourceAssetId 与目标片段来源不匹配' };
+    if (sourceMatch.asset.src !== item.src || timelineItemAssetId(item, assets) !== sourceMatch.asset.id
+      || (sourceMatch.asset.kind !== 'audio' && sourceMatch.asset.kind !== 'video')) {
+      return { error: 'sourceAssetId 与目标片段来源不匹配' };
+    }
   }
 
   const src = item.src ?? '';
@@ -127,12 +137,20 @@ export async function execIsolateVoiceTool(
   }
 
   const sourceSnapshot = captureTimelineItemSource(item, ctx.getDoc().assets ?? []);
+  const linkedAssetId = timelineItemAssetId(item, ctx.getDoc().assets ?? []);
+  const timelineId = ctx.getDoc().activeTimelineId;
   try {
     const r = await isolateVoiceOnSrc(src, strength, {
       force: args.force === true,
       sourceRevision: sourceSnapshot.sourceRevision,
     });
+    if (signal.aborted) return { status: 'cancelled' };
     const currentItem = ctx.getState().items.find((candidate) => candidate.id === item.id);
+    if (ctx.getDoc().activeTimelineId !== timelineId) return { error: '隔离期间已切换时间线，请重试' };
+    if (currentItem && timelineItemAssetId(currentItem, ctx.getDoc().assets ?? []) !== linkedAssetId) {
+      return { error: '隔离期间源素材身份已变化，请重试' };
+    }
+    if (currentItem && ctx.getState().tracks?.[currentItem.track]?.locked) return { error: '目标片段所在轨道已锁定' };
     const validation = validateTimelineItemSourceResult(
       sourceSnapshot,
       currentItem,
@@ -166,6 +184,7 @@ export async function execIsolateVoiceTool(
       note: 'Open-box ffmpeg denoise attached; original src unchanged. action=clear to remove.',
     };
   } catch (err) {
+    if (signal.aborted) return { status: 'cancelled' };
     const msg = err instanceof Error ? err.message : 'isolate_voice 请求失败';
     return {
       error: msg,

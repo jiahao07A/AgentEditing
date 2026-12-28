@@ -171,6 +171,46 @@ const origin = `http://127.0.0.1:${address.port}`;
 const waveform = (src: string) => fetch(`${origin}/api/waveform?src=${encodeURIComponent(src)}`);
 
 try {
+  // The cold still and the exact frame endpoint have distinct selection rules.
+  // A 29.97 fps frame starts 1/30 ms after the 30 fps timeline's first tick.
+  const ntsc = join(uploads, 'verify-ntsc.mp4');
+  const fixture = spawn(ffmpegBin(), [
+    '-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc=size=160x90:rate=30000/1001',
+    '-frames:v', '2', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', ntsc,
+  ]);
+  assert.equal((await once(fixture, 'close'))[0], 0);
+  const frame = async (time: number, hold = false, name = 'verify-ntsc.mp4') => {
+    const url = new URL('/api/media-frame', origin);
+    url.searchParams.set('src', '/media/uploads/' + name);
+    url.searchParams.set('time', String(time));
+    if (hold) url.searchParams.set('frameMode', 'hold');
+    const response = await fetch(url, { headers: { Connection: 'close' } });
+    assert.equal(response.status, 200);
+    return Buffer.from(await response.arrayBuffer());
+  };
+  const frameZero = await frame(0);
+  const frameOne = await frame(1001 / 30000);
+  assert.ok(frameZero.length && frameOne.length && !frameZero.equals(frameOne));
+  assert.ok((await frame(1 / 30)).equals(frameZero), 'exact request uses the preceding PTS');
+  assert.ok((await frame(1 / 30, true)).equals(frameOne), 'hold matches WebCodecs at the fractional frame boundary');
+  assert.ok((await frame(1 / 30)).equals(frameZero), 'hold cannot replace a strict cache entry');
+  assert.ok((await frame(1001 / 30000 - 0.0011, true)).equals(frameZero), 'hold is bounded to 1ms');
+  assert.ok((await frame(2 / 30, true)).equals(frameOne), 'hold retains the last frame through EOF');
+  const variable = 'verify-variable.mp4';
+  const vfr = spawn(ffmpegBin(), [
+    '-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc=size=160x90:rate=24',
+    '-vf', "setpts='if(lt(N,2),N,N+29)'", '-fps_mode', 'vfr',
+    '-frames:v', '4', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', join(uploads, variable),
+  ]);
+  assert.equal((await once(vfr, 'close'))[0], 0);
+  const cut = 31 / 24;
+  const beforeGap = await frame(1 / 24, false, variable);
+  const afterGap = await frame(cut, false, variable);
+  assert.ok(!beforeGap.equals(afterGap));
+  assert.ok((await frame(cut - 0.0005, true, variable)).equals(afterGap));
+  assert.ok((await frame(cut - 0.0005, false, variable)).equals(beforeGap));
+  assert.ok((await frame(cut - 0.0011, true, variable)).equals(beforeGap));
+
   const first = await waveform('/media/uploads/verify-tone.wav');
   assert.equal(first.status, 200);
   const firstBody = await first.text();

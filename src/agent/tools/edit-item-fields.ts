@@ -1,3 +1,5 @@
+import { defaultTrackId, resolveTrackId, type TimelineState } from '../../editor/types';
+
 export type EditItemBucket = 'adds' | 'updates' | 'deletes';
 
 type AllowedFields = Readonly<Record<string, true>>;
@@ -213,4 +215,42 @@ export function rejectSpecializedUnknownFields(
   return allowed
     ? rejectUnknownFields(entry, allowed, type === 'effect' ? { specializedType: 'effect' } : undefined)
     : null;
+}
+
+export function validateAddStartFrame(entry: Record<string, unknown>): { startFrame?: number; error?: string } {
+  const { fromFrame, startFrame } = entry;
+  if (fromFrame !== undefined && startFrame !== undefined && fromFrame !== startFrame) {
+    return { error: 'fromFrame and startFrame must specify the same frame when both are provided' };
+  }
+  const frame = fromFrame !== undefined ? fromFrame : startFrame;
+  if (frame === undefined) return {};
+  if (typeof frame !== 'number' || !Number.isSafeInteger(frame) || frame < 0) {
+    return { error: 'fromFrame (or startFrame) must be a non-negative integer frame' };
+  }
+  return { startFrame: frame };
+}
+
+export function validateAddTrack(
+  state: TimelineState,
+  entry: Record<string, unknown>,
+  kind: 'audio' | 'video',
+): { track: string } | { error: string } {
+  let track: string | undefined;
+  for (const field of ['track', 'trackId'] as const) {
+    const value = entry[field];
+    if (value === undefined) continue;
+    if (typeof value !== 'string' || !value.trim()) {
+      return { error: `${field} must be a non-empty ${kind} track ID or alias` };
+    }
+    const resolved = resolveTrackId(state, value, kind);
+    if (!resolved) {
+      return {
+        error: `${kind} track "${value}" does not exist yet. Create it first with edit_track action=create, choose an existing ${kind} track, or omit track to use the default.`,
+      };
+    }
+    if (track && track !== resolved) return { error: 'track and trackId must identify the same track' };
+    track = resolved;
+  }
+  const selected = track ?? defaultTrackId(state, kind);
+  return selected ? { track: selected } : { error: `no ${kind} track for placement — create one with edit_track first` };
 }

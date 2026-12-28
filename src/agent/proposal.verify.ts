@@ -1,16 +1,21 @@
 import { CURRENT_PROJECT_VERSION } from '../../shared/project-version';
 import assert from 'node:assert/strict';
+import { emptyBins } from '../../shared/shared-bins';
+import { authorize, taskFor, revoke } from './broll/task';
 import { projectReduce } from '../editor/reduce';
 import { makeDraft } from '../editor/store';
+import { editCaptions } from './tools/captions-actions';
+import { applyWordOverrides, resolveCaptionProjection } from '../captions/resolve';
 import {
   parseProposal,
   parseStoredProposalRecord,
 } from '../persist/proposalStore';
 import type { ProjectDoc, Timeline } from '../editor/types';
 import { canRollbackAgentChange, rollbackAgentChange, type AgentChangeSession } from './changeLog';
-import { buildOperation, buildProposal, compactOperations, type Proposal } from './proposal';
+import { buildOperation, buildProposal, compactOperations, replayProposalSelection, type Proposal } from './proposal';
 import {
   applySelectedProposal,
+  replaceStaleProposal,
   rejectPendingProposal,
   type ProposalPersistence,
 } from './useAgentProposalActions';
@@ -23,6 +28,7 @@ import {
   type AgentTurn,
 } from './useAgentRun';
 import type { AgentHookState } from './useAgentState';
+import { cleanupAgentHydration } from './useAgentPersistence';
 import type { ProjectSaveResult } from '../persist/projectStoreCoordinators';
 
 const denoise = (src: string | null) => buildOperation(
@@ -80,6 +86,78 @@ const doc: ProjectDoc = {
   activeTimelineId: timeline.id,
 };
 
+// edit_captions stores a full style/word map in the patch. A later edit
+// cannot reintroduce an unchecked change or overwrite a newer manual one.
+{
+  const captions = { enabled: true, template: 'plain' as const, pacing: 'phrase' as const,
+    words: [{ start: 0, end: 450, text: 'hello' }, { start: 450, end: 900, text: 'world' }] };
+  const track = { kind: 'caption' as const, captions };
+  const base = { ...doc, timelines: [{ ...timeline, captions, trackOrder: ['title'], tracks: { title: track } }] };
+  const draft = makeDraft(base);
+  const ctx = { commands: draft.commands, getState: draft.getState, getDoc: draft.getDoc,
+    templates: [], audio: [], getCreativeMode: () => null };
+  const operations = [];
+  for (const json of [{ color: '#ff0000' }, { weight: 700 }]) {
+    const args = { action: 'style', json };
+    assert.equal((await editCaptions(args, ctx)).ok, true);
+    operations.push(buildOperation('edit_captions', args, draft.takeActions()));
+  }
+  const style = buildProposal(operations, '', base, draft.getState());
+  assert.equal(style.options[0].operations.length, 2);
+  assert.throws(() => replayProposalSelection(style, new Set([1]), base), /前置步骤/);
+  assert.deepEqual(replayProposalSelection(style, new Set([0, 1]), structuredClone(base)).result, draft.getDoc());
+  const changed = projectReduce(base, { type: 'updateCaptions', track: 'title', patch: { styleOverride: { color: '#abc' } } });
+  assert.throws(() => replayProposalSelection(style, new Set([0]), changed), /前置步骤/);
+  const locked = projectReduce(base, { type: 'track.update', track: 'title', patch: { locked: true } });
+  assert.throws(() => replayProposalSelection(style, new Set([0]), locked), /前置步骤/);
+  const other = projectReduce(base, { type: 'updateCaptions', track: 'title', patch: { pacing: 'word' } });
+  assert.equal(replayProposalSelection(style, new Set([0]), other).result.timelines[0]!.captions?.pacing, 'word');
+  const patch = (text: string) => buildOperation('edit_captions', { text }, [
+    { type: 'updateCaptions', track: 'title', patch: { wordOverrides: { 1: { text } } } },
+  ]);
+  const words = buildProposal([patch('someone')], '', base, draft.getState());
+  const reread = projectReduce(base, { type: 'updateCaptions', track: 'title', patch: {
+    words: [{ start: 0, end: 450, text: 'hello' }, { start: 450, end: 900, text: 'another' }],
+  } });
+  assert.throws(() => replayProposalSelection(words, new Set([0]), reread), /前置步骤/);
+  const overwrite = buildProposal([patch('first'), patch('second')], '', base, draft.getState());
+  assert.throws(() => replayProposalSelection(overwrite, new Set([1]), base), /前置步骤/);
+  const full = buildProposal([buildOperation('edit_captions', {}, [
+    { type: 'setCaptions', track: 'title', captions: { ...captions, enabled: false } },
+  ])], '', base, draft.getState());
+  assert.throws(() => replayProposalSelection(full, new Set([0]), changed), /前置步骤/);
+}
+
+// A reviewed word override names the draft's transcript generation. Replaying
+// the preceding transcription must keep that identity, including after reload.
+{
+  const clip = { id: 'voice', name: 'voice', kind: 'audio' as const, src: '/voice.wav', track: 'A1',
+    startFrame: 0, durationInFrames: 30 };
+  const captions = { enabled: true, template: 'plain' as const, pacing: 'phrase' as const, sourceItemId: clip.id };
+  const base = { ...doc, timelines: [{ ...timeline, items: [clip], captions,
+    tracks: { C1: { kind: 'caption' as const, captions }, A1: { kind: 'audio' as const } } }] };
+  const draft = makeDraft(base);
+  const words = [{ start: 0, end: 450, text: 'hello' }, { start: 450, end: 900, text: 'world' }];
+  draft.commands.setItemTranscript(clip.id, words);
+  const asr = buildOperation('transcribe_track', {}, draft.takeActions());
+  const args = { action: 'display_text', json: { overrides: [{ wordIndex: 1, text: 'everyone' }] } };
+  const ctx = { commands: draft.commands, getState: draft.getState, getDoc: draft.getDoc,
+    templates: [], audio: [], getCreativeMode: () => null };
+  assert.equal((await editCaptions(args, ctx)).ok, true);
+  const change = buildOperation('edit_captions', args, draft.takeActions());
+  const proposal = buildProposal([asr, change], '', base, draft.getState());
+  const replayed = replayProposalSelection(JSON.parse(JSON.stringify(proposal)), new Set([0, 1]), base).result;
+  const scene = replayed.timelines[0]!;
+  const projection = resolveCaptionProjection(scene.captions!, scene.items, scene.fps);
+  const shown = applyWordOverrides(projection.words, projection.indices, scene.captions!.wordOverrides, projection.wordRefs);
+  assert.equal(shown.words[1]!.text, 'everyone', 'approval lost the reviewed display text');
+  assert.equal(scene.items[0]!.transcript![1]!.text, 'world');
+  assert.throws(() => replayProposalSelection(proposal, new Set([1]), base), /前置步骤/);
+  const refreshed = makeDraft(replayed);
+  refreshed.commands.setItemTranscript(clip.id, words);
+  assert.notEqual(refreshed.getState().items[0]!.transcriptGenerationId, scene.items[0]!.transcriptGenerationId);
+}
+
 function saveResult(saved: boolean): ProjectSaveResult {
   return {
     projectId: 'proposal-persistence-verify',
@@ -109,11 +187,13 @@ function proposalState(
   proposal: Proposal,
   order: string[],
   errors: string[],
+  initial = doc,
 ): AgentHookState {
-  let currentDoc = doc;
+  let currentDoc = initial;
   const state = {
     proposalRef: { current: proposal },
     applyingProposalRef: { current: false },
+    hydrationEpochRef: { current: 1 },
     ctxRef: {
       current: {
         getDoc: () => currentDoc,
@@ -137,6 +217,106 @@ function proposalState(
   return state as unknown as AgentHookState;
 }
 
+// The canvas command is relative to the tab selected by the previous operation.
+// Unchecking that operation must not silently edit the user's original tab.
+{
+  const target = { ...timeline, id: 'alternate', name: 'Alternate', order: 1 };
+  const base = { ...doc, timelines: [timeline, target] };
+  const draft = makeDraft(base);
+  draft.commands.switchTimeline(target.id);
+  const switchTab = buildOperation('manage_timelines', { action: 'switch', timelineId: target.id }, draft.takeActions());
+  draft.commands.setAspect(1080, 1080, 'contain');
+  const resize = buildOperation('set_aspect_ratio', { ratio: '1:1' }, draft.takeActions());
+  const proposal = buildProposal([switchTab, resize], 'Resize alternate tab', base, draft.getState());
+  const order: string[] = [], errors: string[] = [];
+  const state = proposalState(proposal, order, errors, base);
+  await applySelectedProposal(state, 'proposal-persistence-verify', new Set([1]), proposalPersistence(order));
+  assert.deepEqual(order, [], 'omitting the target switch must not write to the active tab');
+  assert.match(errors[0] ?? '', /前置步骤/);
+  await applySelectedProposal(state, 'proposal-persistence-verify', new Set([0, 1]), proposalPersistence(order));
+  assert.equal(state.ctxRef.current.getDoc().timelines[0]!.width, 1920);
+  assert.equal(state.ctxRef.current.getDoc().timelines[1]!.width, 1080);
+  const rename = buildOperation('manage_timelines', { action: 'update' },
+    [{ type: 'tl.rename', id: target.id, name: 'Renamed' }]);
+  const independent = buildProposal([switchTab, rename], '', base, draft.getState());
+  const renamed = replayProposalSelection(independent, new Set([1]), base).result;
+  assert.equal(renamed.activeTimelineId, timeline.id);
+  assert.equal(renamed.timelines[1]!.name, 'Renamed', 'an explicit target needs no tab switch');
+  const newTab = buildOperation('manage_timelines', { action: 'create' },
+    [{ type: 'tl.create', timeline: target, activate: false }]);
+  const missing = buildProposal([newTab, rename], '', doc, draft.getState());
+  assert.throws(() => replayProposalSelection(missing, new Set([1]), doc), /前置步骤/);
+  const switched = { ...base, activeTimelineId: target.id };
+  const batch = buildOperation('edit_item', {}, [{ type: 'batch', actions: [
+    { type: 'setCanvas', width: 500, height: 500 }, { type: 'tl.switch', id: target.id },
+  ] }]);
+  assert.throws(() => replayProposalSelection(buildProposal([batch], '', base, draft.getState()),
+    new Set([0]), switched), /时间线/);
+  assert.throws(() => replayProposalSelection(proposal, new Set(), base), /选择/);
+}
+
+{
+  const draft = makeDraft(doc);
+  draft.commands.setAspect(1080, 1080, 'contain');
+  const resize = buildOperation('set_aspect_ratio', {}, draft.takeActions());
+  const snapshot = { ...draft.getDoc(), mediaFolders: [{ id: 'new', name: 'Agent' }] };
+  draft.commands.applyDoc(snapshot);
+  const replaceDoc = buildOperation('edit_item', {}, draft.takeActions());
+  const proposal = buildProposal([resize, replaceDoc], 'dependent snapshot', doc, draft.getState());
+  const manual = { ...doc, mediaFolders: [{ id: 'existing', name: 'Manual' }] };
+  assert.throws(() => replayProposalSelection(proposal, new Set([1]), doc), /前置步骤/);
+  assert.throws(() => replayProposalSelection(proposal, new Set([0, 1]), manual), /前置步骤/);
+  assert.deepEqual(replayProposalSelection(proposal, new Set([0, 1]), structuredClone(doc)).result, snapshot);
+  const base = { ...doc, timelines: [{ ...timeline, items: [{
+    id: 'source', name: 'Clip', kind: 'solid' as const, startFrame: 0, durationInFrames: 30, track: 'V1',
+  }] }] };
+  const edit = makeDraft(base);
+  edit.commands.duplicateItem('source');
+  const duplicate = buildOperation('duplicate_item', {}, edit.takeActions());
+  edit.commands.moveItem(edit.getState().items.find(item => item.id !== 'source')!.id, { startFrame: 300 });
+  const move = buildOperation('move_item', {}, edit.takeActions());
+  const followup = buildProposal([duplicate, move], 'move duplicate', base, edit.getState());
+  assert.throws(() => replayProposalSelection(followup, new Set([1]), base), /前置步骤/);
+  assert.equal(replayProposalSelection(followup, new Set([0, 1]), base).result.timelines[0]!.items[1]!.startFrame, 300);
+  const copy = edit.getState().items.find(item => item.id !== 'source')!;
+  for (const mutation of [
+    () => edit.commands.setItemFade(copy.id, { fadeInFrames: 10 }),
+    () => edit.commands.setItemVolume(copy.id, 0.4),
+    () => edit.commands.updateItemProps(copy.id, { label: 'Changed' }),
+  ]) {
+    mutation();
+    const change = buildOperation('edit_item', {}, edit.takeActions());
+    assert.equal(change.actions.length, 1);
+    const proposal = buildProposal([duplicate, change], 'edit duplicate', base, edit.getState());
+    assert.throws(() => replayProposalSelection(proposal, new Set([1]), base), /前置步骤/, change.actions[0]!.type);
+    assert.equal(replayProposalSelection(proposal, new Set([0, 1]), base).result.timelines[0]!.items.length, 2);
+  }
+}
+
+// Pool relationships remain valid even when the user approves only a subset.
+{
+  const asset = { id: 'photo', kind: 'image' as const, src: '/photo.png', name: 'Photo', durationInFrames: 60 };
+  const base = { ...doc, assets: [asset] };
+  const draft = makeDraft(base);
+  const parent = draft.commands.createMediaFolder('旅行');
+  const createParent = buildOperation('manage_media_pool', { name: '旅行' }, draft.takeActions());
+  const child = draft.commands.createMediaFolder('街景', parent);
+  const createChild = buildOperation('manage_media_pool', { name: '街景' }, draft.takeActions());
+  draft.commands.moveMediaAssets([asset.id], child);
+  const move = buildOperation('manage_media_pool', { action: 'move_assets' }, draft.takeActions());
+  const proposal = buildProposal([createParent, createChild, move], '', base, draft.getState());
+  assert.throws(() => replayProposalSelection(proposal, new Set([1, 2]), base), /前置步骤/);
+  assert.throws(() => replayProposalSelection(proposal, new Set([0, 2]), base), /前置步骤/);
+  const approved = replayProposalSelection(proposal, new Set([0, 1, 2]), base).result;
+  assert.deepEqual(approved, draft.getDoc());
+  const more = { ...asset, id: 'more' };
+  const moveBoth = buildOperation('manage_media_pool', { action: 'move_assets' }, [
+    { type: 'pool.moveAssets', ids: [asset.id, more.id], folderId: parent },
+  ]);
+  const all = buildProposal([createParent, moveBoth], '', { ...base, assets: [asset, more] }, draft.getState());
+  assert.throws(() => replayProposalSelection(all, new Set([0, 1]), base), /前置步骤/);
+}
+
 async function verifyProposalPersistenceFence(): Promise<void> {
   const operation = buildOperation(
     'rename_timeline',
@@ -153,7 +333,7 @@ async function verifyProposalPersistenceFence(): Promise<void> {
   await applySelectedProposal(state, 'proposal-persistence-verify', new Set([0]), persistence);
   assert.deepEqual(
     order,
-    ['version', 'applying', 'save', 'settle-applied', 'apply', 'clear', 'durable-clear'],
+    ['version', 'applying', 'save', 'apply', 'clear', 'settle-applied', 'durable-clear'],
   );
   assert.deepEqual(errors, []);
 
@@ -169,6 +349,73 @@ async function verifyProposalPersistenceFence(): Promise<void> {
   assert.equal(failedOrder.includes('apply'), false);
   assert.match(failedErrors[0] ?? '', /提案未应用/);
 }
+async function verifyApprovalDuringConcurrentEdits(): Promise<void> {
+  const project = 'proposal-persistence-verify';
+  const proposal = buildProposal(
+    [buildOperation('rename_timeline', { name: 'Approved' }, [{ type: 'tl.rename', id: timeline.id, name: 'Approved' }])],
+    'Approved', doc, { fps: 30, items: [] } as never,
+  );
+  const otherDoc = { ...doc, timelines: [{ ...timeline, name: 'Other project' }] };
+  for (const phase of ['unmount', 'save', 'settle', 'settle-error', 'switch-at-settle'] as const) {
+    const order: string[] = [];
+    const errors: string[] = [];
+    const state = proposalState(proposal, order, errors);
+    const scope = Symbol('mounted project');
+    Object.assign(state, {
+      hydrationScopeRef: { current: scope },
+      runningRef: { current: false },
+      abortRef: { current: null },
+    });
+    let sessions: AgentChangeSession[] = [];
+    state.setChangeLog = (update) => {
+      sessions = typeof update === 'function' ? update(sessions) : update;
+    };
+    state.ctxRef.current.getProjectId = () => project;
+    const switchProject = () => {
+      state.ctxRef.current = { ...state.ctxRef.current, getProjectId: () => 'other', getDoc: () => otherDoc,
+        commands: { ...state.ctxRef.current.commands, applyDoc: () => assert.fail('modified another project') } };
+      state.hydrationEpochRef.current++;
+    };
+    const writes: ProjectDoc[] = [];
+    let imported: ProjectDoc | undefined;
+    await applySelectedProposal(state, project, new Set([0]), proposalPersistence(order, {
+      saveDoc: async (id, next) => {
+        assert.equal(id, project);
+        writes.push(next);
+        if (phase === 'unmount') {
+          order.push('unmount');
+          cleanupAgentHydration(state, project, scope, async () => {});
+        } else if (phase === 'save') switchProject();
+        else await rejectPendingProposal(state, project, proposalPersistence(order));
+        return saveResult(true);
+      },
+      settle: async (_id, _proposal, outcome) => {
+        assert.equal(outcome, 'applied');
+        assert.equal(state.ctxRef.current.getDoc().timelines[0]?.name, 'Approved');
+        assert.equal(sessions.length, 1, 'a saved proposal has one rollback record before settlement');
+        assert.equal(rollbackAgentChange(sessions[0]!, state.ctxRef.current.getDoc())?.timelines[0]?.name, timeline.name);
+        if (phase === 'switch-at-settle') {
+          switchProject();
+          throw Error('lost acknowledgement');
+        }
+        imported = { ...state.ctxRef.current.getDoc(), assets: [{ id: 'imported' } as ProjectDoc['assets'][number]] };
+        state.ctxRef.current.commands.applyDoc(imported);
+        if (phase === 'settle-error') throw Error('lost acknowledgement');
+      },
+    }));
+    assert.equal(writes.length, 1, 'a project switch must not copy the new project into the old one');
+    assert.equal(state.ctxRef.current.getDoc(), phase === 'unmount' ? doc : imported ?? otherDoc);
+    assert.equal(state.applyingProposalRef.current, false);
+    if (imported) assert.equal(canRollbackAgentChange(sessions[0]!, imported), false, 'undo must protect later imports');
+    assert.equal(order.includes('settle-rejected'), false);
+    if (phase === 'settle-error') assert.match(errors[0] ?? '', /已保存到工程/);
+    else assert.deepEqual(errors, []);
+    assert.equal(order.includes('durable-clear'), phase === 'settle');
+    if (phase === 'save') assert.deepEqual(order, ['version', 'applying']);
+    if (phase === 'unmount') assert.deepEqual(order, ['version', 'applying', 'unmount']);
+  }
+}
+
 async function verifyStaleProposalBeforeWrite(): Promise<void> {
   const proposal = buildProposal(
     [buildOperation('rename_timeline', { name: 'Stale' }, [{ type: 'tl.rename', id: timeline.id, name: 'Stale' }])],
@@ -335,6 +582,17 @@ function persistentTurn(order: string[], controller = new AbortController()): Ag
 }
 
 async function verifyPersistentAutoApplyFence(): Promise<void> {
+  const switchedOrder: string[] = [];
+  const turn = persistentTurn(switchedOrder);
+  const switched = await commitPersistentOperations(turn, async () => {
+    switchedOrder.push('save');
+    turn.state.ctxRef.current = { ...turn.state.ctxRef.current, getProjectId: () => 'other',
+      getDoc: () => ({ ...doc, assets: [] }) };
+    return saveResult(true);
+  });
+  assert.equal(switched, false);
+  assert.deepEqual(switchedOrder, ['save'], 'auto apply must stop before restoring or replaying another project');
+
   const successOrder: string[] = [];
   const success = await commitPersistentOperations(persistentTurn(successOrder), async () => {
     successOrder.push('save');
@@ -371,6 +629,52 @@ async function verifyPersistentAutoApplyFence(): Promise<void> {
   assert.equal(await stopped, false);
   assert.equal(stoppedOrder.includes('apply'), false);
   assert.equal(saves, 2, 'an abort during persistence restores the pre-change project document');
+}
+
+async function verifyBrollReplacement(): Promise<void> {
+  const project = 'stale-broll-verify';
+  const request = '只用共享夹「街景」配片，第0–3秒，先看草案。';
+  const base = { ...doc, timelines: [{ ...timeline, items: [
+    { id: 'voice', kind: 'solid', track: 'V1', startFrame: 0, durationInFrames: 120, name: '口播' },
+  ] as Timeline['items'] }] };
+  const previousFetch = globalThis.fetch;
+  globalThis.fetch = async () => Response.json({});
+  try {
+    const task = await authorize({
+      project, from: 0, to: 90, external: false, use: 'project', ids: [], auto: false,
+      excluded: [], excludedSources: [], propose: true, whole: false, images: false,
+    }, base, emptyBins(), { id: 'old-run', external: false, live: () => base, request });
+    task.sealed = true;
+    task.shots.push({ plan: {} } as typeof task.shots[number]);
+    const previous: Proposal = {
+      ...buildProposal([denoise(null)], '配片', base, { fps: 30, items: [] } as never),
+      id: undefined, agentRunId: task.owner,
+    };
+    previous.options[0].operations[0].actions = [{ type: 'tl.broll', plan: {} } as never];
+    const order: string[] = [];
+    const errors: string[] = [];
+    const state = proposalState(previous, order, errors);
+    const sent: string[] = [];
+    const send = async (text: string) => {
+      assert.equal(taskFor(project), undefined, 'old sealed draft must be released before running search_media');
+      sent.push(text);
+    };
+    await replaceStaleProposal(state, project, send, proposalPersistence(order, {
+      settle: async () => { throw Error('offline'); },
+    }));
+    assert.equal(taskFor(project), task, 'failed settlement keeps the recoverable draft');
+    assert.equal(sent.length, 0);
+    await replaceStaleProposal(state, project, send, proposalPersistence(order));
+    assert.equal(task.aborted, true);
+    assert.equal(sent.length, 1);
+    assert.ok(sent[0]?.includes(request), 'send the original user scope to the next run');
+    assert.deepEqual(order, ['settle-reproposed', 'durable-clear', 'clear']);
+    await replaceStaleProposal(proposalState(previous, [], errors), project, send, proposalPersistence([]));
+    assert.equal(sent.length, 1, 'a recovered proposal with no original scope must not trigger generic edits');
+  } finally {
+    globalThis.fetch = previousFetch;
+    revoke(project);
+  }
 }
 
 async function verifyPendingProposalDurabilityFence(): Promise<void> {
@@ -448,7 +752,7 @@ assert.equal(projectReduce(doc, { type: 'tl.switch', id: timeline.id }), doc);
 
 // Pool imports land per tool call, on whatever the project is at that moment.
 async function verifyPersistentLandingFence(): Promise<void> {
-  const asset = (id: string) => ({ id, name: `${id}.mp4`, kind: 'video', src: `/media/uploads/${id}.mp4` }) as unknown as ProjectDoc['assets'][number];
+  const asset = (id: string) => ({ id, name: `${id}.mp4`, kind: 'video' as const, durationInFrames: 30, src: `/media/uploads/${id}.mp4` });
   const importOp = (id: string) => buildOperation('download_media', { url: id }, [{ type: 'addAsset', asset: asset(id) }]);
   function landingTurn(startDoc: ProjectDoc, ops: ReturnType<typeof importOp>[], order: string[]) {
     let currentDoc = startDoc;
@@ -535,6 +839,17 @@ async function verifyPersistentLandingFence(): Promise<void> {
     assert.equal(canRollbackAgentChange(twice.changeLog()[0]!, twice.doc()), true, 'the row rolls back from the latest landing');
     assert.equal(rollbackAgentChange(twice.changeLog()[0]!, twice.doc())?.assets.length, 0, 'rolling back removes every landing of the run');
   }
+  {
+    const mixed = landingTurn(doc, [importOp('a')], []);
+    assert.ok(await commitPersistentOperations(mixed.turn, async () => saveResult(true)));
+    mixed.edit({ ...mixed.doc(), assets: [...mixed.doc().assets, asset('manual')] });
+    mixed.turn.persistentOps = [importOp('b')];
+    assert.ok(await commitPersistentOperations(mixed.turn, async () => saveResult(true)));
+    const sessions = mixed.changeLog();
+    assert.equal(sessions.length, 2, 'a manual pool import splits the automatic rollback history');
+    assert.equal(canRollbackAgentChange(sessions[0]!, mixed.doc()), false);
+    assert.deepEqual(rollbackAgentChange(sessions[1]!, mixed.doc())?.assets.map(item => item.id), ['a', 'manual']);
+  }
 }
 
 // Auto-apply: timeline edits land per tool call, share the run's row with pool imports,
@@ -560,6 +875,7 @@ async function verifyLiveEditLandingFence(): Promise<void> {
       persistentSnapshot: Promise.resolve(),
       persistentSaveError: undefined,
       persistentBeforeDoc: null,
+      proposalBaseDoc: startDoc,
       runSessionId: null,
       liveEdits: true,
       persistentOps: [],
@@ -570,9 +886,76 @@ async function verifyLiveEditLandingFence(): Promise<void> {
       assistantText: '',
       completionStatus: 'completed',
     };
-    return { turn: turn as unknown as AgentTurn, doc: () => currentDoc, changeLog: () => changeLog };
+    return { turn: turn as unknown as AgentTurn, doc: () => currentDoc, changeLog: () => changeLog,
+      edit: (next: ProjectDoc) => { currentDoc = next; } };
   }
   const persistOk = async () => saveResult(true);
+  const voice = { id: 'voice', name: 'voice', kind: 'audio' as const, track: 'A1', startFrame: 0,
+    durationInFrames: 90, src: '/voice.mp3', volume: 1 };
+  const original = { ...doc, timelines: [{ ...timeline, items: [voice] }] };
+  const replacement = { ...doc, timelines: [{ ...timeline, items: [{ ...voice, src: '/replacement.mp3' }] }] };
+  for (const when of ['before', 'saving']) {
+    const order: string[] = [];
+    const live = liveTurn(original, order);
+    live.turn.ops = [buildOperation('edit_item', { action: 'remove' }, [{ type: 'remove', id: voice.id }])];
+    live.turn.toolCallCount = 1;
+    if (when === 'before') live.edit(replacement);
+    const writes: ProjectDoc[] = [];
+    await assert.rejects(landProposedOperations(live.turn, async (_id, saved) => {
+      writes.push(saved);
+      live.edit(replacement);
+      return saveResult(true);
+    }), /目标|变化/);
+    assert.equal(live.doc(), replacement, 'never delete a replacement with the same clip ID');
+    assert.deepEqual(order, []);
+    assert.equal(writes.length, when === 'before' ? 0 : 2);
+    if (when === 'saving') assert.equal(writes.at(-1), replacement, 'restore the concurrent edit before retry');
+    assert.equal(live.changeLog().length, 0);
+  }
+  for (const failure of ['returned', 'thrown']) {
+    const live = liveTurn(original, []);
+    const errors: string[] = [];
+    live.turn.state.setMessages = update => {
+      const messages = typeof update === 'function' ? update([]) : update;
+      errors.push(...messages.filter(message => message.role === 'error').map(message => message.text));
+    };
+    live.turn.ops = [buildOperation('edit_item', { action: 'remove' }, [{ type: 'remove', id: voice.id }])];
+    let writes = 0;
+    const result = await landProposedOperations(live.turn, async () => {
+      if (++writes === 1) {
+        live.edit(replacement);
+        return saveResult(true);
+      }
+      if (failure === 'thrown') throw new Error('disk unavailable');
+      return saveResult(false);
+    });
+    assert.equal(result, null);
+    assert.equal(writes, 2, 'a failed restore cannot be retried as an ordinary merge');
+    assert.equal(live.doc(), replacement);
+    assert.equal(live.turn.completionStatus, 'failed');
+    assert.equal(live.turn.liveEdits, false);
+    assert.match(errors.at(-1)!, /恢复.*存储|存储.*恢复/);
+    assert.equal(await landProposedOperations(live.turn, async () => assert.fail('terminal retry')), null);
+  }
+  {
+    const live = liveTurn(original, []);
+    const volume = (value: number) => buildOperation('edit_item', { volume: value },
+      [{ type: 'setVolume', id: voice.id, volume: value }]);
+    live.turn.ops = [volume(0.5)];
+    assert.ok(await landProposedOperations(live.turn, persistOk));
+    live.edit(projectReduce(live.doc(), { type: 'setFade', id: voice.id, fadeInFrames: 4 }));
+    live.turn.ops = [volume(0.7)];
+    assert.ok(await landProposedOperations(live.turn, persistOk));
+    const sessions = live.changeLog();
+    assert.equal(sessions.length, 2, 'a manual fade cannot become part of an Agent rollback');
+    assert.equal(canRollbackAgentChange(sessions[0]!, live.doc()), false);
+    const restored = rollbackAgentChange(sessions[1]!, live.doc())?.timelines[0]?.items[0];
+    assert.equal(restored?.volume, 0.5);
+    assert.equal(restored?.fadeInFrames, 4);
+    live.turn.assistantText = '已调整音量';
+    finalizeRunSession(live.turn);
+    assert.ok(live.changeLog().every(row => !row.summary.includes('进行中')));
+  }
 
   // Two tool calls land one after the other; each clears the pending ops and settles its call.
   {
@@ -628,12 +1011,14 @@ async function verifyLiveEditLandingFence(): Promise<void> {
   }
 }
 
+await verifyApprovalDuringConcurrentEdits();
 await verifyProposalPersistenceFence();
 await verifyStaleProposalBeforeWrite();
 await verifyConcurrentRestoreFailureFence();
 await verifyCommittedRecoveryFence();
 await verifyProposalOwnershipFence();
 await verifyPersistentAutoApplyFence();
+await verifyBrollReplacement();
 await verifyPersistentLandingFence();
 await verifyLiveEditLandingFence();
 await verifyPendingProposalDurabilityFence();

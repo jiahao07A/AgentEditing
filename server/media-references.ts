@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, statSync, type BigIntStats } from 'node:fs';
 import { mkdir, readdir, readFile, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -34,19 +34,51 @@ function parseReference(text: string): MediaReferenceRecord | null {
   };
 }
 
-// Batch inspection must not block Electron's event loop on each manifest.
-export async function resolveMediaReferenceAsync(directory: string, name: string) {
+async function readMediaReferenceAsync(directory: string, name: string): Promise<MediaReferenceRecord | null> {
   const manifest = mediaReferenceManifestPath(directory, name);
   try {
     const info = await stat(manifest);
     if (!info.isFile() || info.size > MAX_MANIFEST_BYTES) return null;
-    const record = parseReference(await readFile(manifest, 'utf8'));
+    return parseReference(await readFile(manifest, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+// Batch inspection must not block Electron's event loop on each manifest.
+export async function resolveMediaReferenceAsync(directory: string, name: string) {
+  try {
+    const record = await readMediaReferenceAsync(directory, name);
     if (!record) return null;
     const canonical = await realpath(record.sourcePath);
     return (await stat(canonical)).isFile() ? canonical : null;
   } catch {
     return null;
   }
+}
+
+/** Scan only registered media references, which may be named independently of the source. */
+export async function isReferencedMediaSource(
+  directories: readonly string[],
+  target: string,
+  identity: BigIntStats,
+): Promise<boolean> {
+  for (const directory of directories) {
+    const entries = await readdir(join(directory, MEDIA_REFERENCE_DIRECTORY)).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return [];
+      throw error;
+    });
+    for (const entry of entries) {
+      if (!entry.endsWith('.json')) continue;
+      const record = await readMediaReferenceAsync(directory, entry.slice(0, -5));
+      if (!record) continue;
+      if (record.sourcePath === target) return true;
+      if (identity.ino === 0n) continue;
+      const source = await stat(record.sourcePath, { bigint: true }).catch(() => null);
+      if (source?.isFile() && source.dev === identity.dev && source.ino === identity.ino) return true;
+    }
+  }
+  return false;
 }
 
 function readMediaReference(directory: string, name: string): MediaReferenceRecord | null {

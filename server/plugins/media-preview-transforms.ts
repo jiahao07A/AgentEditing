@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -177,11 +177,28 @@ export async function buildFilmstrip(file: string, probeResult: Probe, out: stri
 }
 
 export async function buildFrame(file: string, time: number, out: string, signal: AbortSignal): Promise<void> {
-  await run(ffmpegBin(), [
+  // Seek to the preceding keyframe and keep the preroll. Accurate input seek
+  // would drop the frame spanning the cut, even the last frame at EOF.
+  // Keep the seek offset integral so the source time base represents it exactly.
+  const seek = Math.floor(time);
+  const target = time - seek + 1e-10;
+  const input = [
     '-nostdin', '-hide_banner', '-loglevel', 'error', '-y',
     ...(await resolveHwDecodeArgs(ffmpegBin(), undefined)),
-    '-ss', String(time), '-i', file, '-frames:v', '1', '-an',
-    '-vf', 'scale=960:540:force_original_aspect_ratio=decrease',
+    '-ss', String(seek), '-noaccurate_seek', '-i', file, '-an',
+  ];
+  const ticks = `setpts='gt(T,${target})/TB'`;
+  const scale = 'scale=960:540:force_original_aspect_ratio=decrease';
+  // fps normally emits the last picture on tick zero when tick one arrives.
+  await run(ffmpegBin(), [
+    ...input, '-frames:v', '1', '-vf', `${ticks},fps=1:start_time=0:round=up:eof_action=pass,${scale}`,
     '-q:v', '3', out,
+  ], signal, 30_000);
+  if (statSync(out, { throwIfNoEntry: false })?.size) return;
+  // At EOF fps can finish without emitting a frame. Stop at the first later
+  // picture and overwrite the temporary JPEG with each eligible one in order.
+  await run(ffmpegBin(), [
+    ...input, '-vf', `${ticks},trim=end=0.5,setpts=N/TB,${scale}`,
+    '-fps_mode', 'passthrough', '-update', '1', '-q:v', '3', out,
   ], signal, 30_000);
 }

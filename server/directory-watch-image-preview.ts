@@ -1,13 +1,14 @@
 // Oversized still-image previews for the directory importer, split out of
 // directory-watch-import.ts to respect the 500-line source ceiling.
 import { createRequire } from 'node:module';
-import { basename, dirname, extname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { DirectoryImportCancelledError } from './directory-watch-import.ts';
+import { uploadFileStem } from '../shared/derived-media.ts';
 
 export const IMPORT_IMAGE_MAX_LONG_SIDE = 4096;
 
 export function imagePreviewName(storedName: string, hasAlpha: boolean): string {
-  return `${basename(storedName, extname(storedName))}.preview.${hasAlpha ? 'png' : 'jpg'}`;
+  return `${uploadFileStem(basename(storedName))}.preview.${hasAlpha ? 'png' : 'jpg'}`;
 }
 
 /** The slice of sharp's API used for previews; sharp's own typings do not

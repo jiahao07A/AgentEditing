@@ -3,6 +3,7 @@ import { readFile, realpath, stat } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { atomicWriteFile } from './plugins/project-store-durable.ts';
 import { normalizeReason, probeVideo, type ProbeMeta, type NormalizeStreamPlan } from './media-normalization.ts';
+import { normalizeSha256Hash } from '../shared/content-hash.ts';
 
 export interface NormalizeCachePlan {
   readonly meta: ProbeMeta;
@@ -49,6 +50,28 @@ export async function assertNormalizeSourceUnchanged(input: string, key: string,
 export async function writeNormalizeCacheRecord(output: string, key: string): Promise<void> {
   const info = await stat(output, { bigint: true });
   await atomicWriteFile(recordPath(output), JSON.stringify({ version: 3, key, ...fingerprint(info) }));
+}
+
+/** Byte identity survives only while this upload matches the published derivative. */
+export async function readNormalizedUploadSourceHashes(output: string, outputHash: string, signal?: AbortSignal): Promise<string[]> {
+  signal?.throwIfAborted();
+  try {
+    const record = JSON.parse(await readFile(recordPath(output), { encoding: 'utf8', signal })) as {
+      version?: unknown; outputHash?: unknown; sourceHashes?: unknown;
+    } | null;
+    if (record?.version !== 'normalized-upload-v1' || record.outputHash !== outputHash || !Array.isArray(record.sourceHashes)) {
+      return [];
+    }
+    const hashes = record.sourceHashes.map(normalizeSha256Hash);
+    return hashes.every(hash => hash !== undefined) ? hashes : [];
+  } catch {
+    signal?.throwIfAborted();
+    return [];
+  }
+}
+
+export async function writeNormalizedUploadRecord(output: string, outputHash: string, sourceHashes: string[]): Promise<void> {
+  await atomicWriteFile(recordPath(output), JSON.stringify({ version: 'normalized-upload-v1', outputHash, sourceHashes }));
 }
 
 /** Reuse only complete, compatible output for the same source and processing plan. */

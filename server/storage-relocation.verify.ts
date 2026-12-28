@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { getLoadablePath } from 'sqlite-vec';
 import { readDataDirPointer, writeDataDirPointer } from './data-dir.ts';
+import { mediaFileStamp, mediaStampLookup } from './storage/relocated-media.ts';
 import { cancelStorageRelocation, previewStorageRelocation, queueStorageRelocation, readPendingRelocation, runPendingStorageRelocation, type StorageRelocation } from './storage-relocation.ts';
 
 const fixture = await mkdtemp(join(fileURLToPath(new URL('../../', import.meta.url)), 'occ-relocation-'));
@@ -20,14 +21,30 @@ try {
   await writeDataDirPointer(source, home);
   const db = new DatabaseSync(join(source, 'project-store-v1.sqlite3'), { allowExtension: true });
   sourceDb = db;
-  db.exec('PRAGMA journal_mode=WAL; CREATE TABLE kv(k TEXT PRIMARY KEY, v TEXT); CREATE VIRTUAL TABLE search_fts USING fts5(content)');
+  db.exec('PRAGMA journal_mode=WAL; CREATE TABLE kv(k TEXT PRIMARY KEY, v TEXT); CREATE TABLE shared_bins(id INTEGER PRIMARY KEY, revision INTEGER NOT NULL, catalog TEXT NOT NULL); CREATE VIRTUAL TABLE search_fts USING fts5(content)');
   db.loadExtension(getLoadablePath());
   db.exec('CREATE VIRTUAL TABLE vectors USING\n  vec0(embedding float[2])');
   db.prepare('INSERT INTO kv VALUES (?, ?)').run('project:one', '{"name":"旅行"}');
+  const file = 'video.normalized.mp4';
+  await writeFile(join(media, file), 'fixture-video');
+  const info = await stat(join(media, file), { bigint: true });
+  const stamp = mediaFileStamp(info);
+  const catalog = {
+    revision: 1, folders: [], selects: [], sources: [{
+      id: 'old-version', stamp: 'obsolete', reference: false, fps: 30,
+      asset: { id: 'asset-1', src: '/media/uploads/' + file, name: 'video', kind: 'video', durationInFrames: 30 },
+    }, {
+      id: 'current-version', stamp, reference: false, fps: 30,
+      asset: { id: 'asset-2', src: '/media/uploads/' + file, name: 'video', kind: 'video', durationInFrames: 30 },
+    }, {
+      id: 'reference', stamp: 'unchanged', reference: true, fps: 30,
+      asset: { id: 'asset-3', src: '/media/uploads/video.mov', name: 'ref', kind: 'video', durationInFrames: 30 },
+    }],
+  };
+  db.prepare('INSERT INTO shared_bins VALUES (1, 1, ?)').run(JSON.stringify(catalog));
   db.exec("INSERT INTO search_fts(content) VALUES ('travel')");
   db.prepare('INSERT INTO vectors(rowid, embedding) VALUES (?, ?)').run(1n, JSON.stringify([0.1, 0.2]));
   await writeFile(join(media, '.references', 'video.mov.json'), JSON.stringify({ sourcePath: join(fixture, 'original.mov') }));
-  await writeFile(join(media, 'video.normalized.mp4'), 'fixture-video');
   await writeFile(config, 'UNRELATED_SETTING=preserved\n');
   const plan: StorageRelocation = { version: 1, id: randomUUID(), source, destination, sourceMedia: media,
     destinationMedia, dataDir: destination, previousDataDir: source, state: 'queued', mediaSetting: destinationMedia };
@@ -49,6 +66,16 @@ try {
   assert.equal(copied.prepare('SELECT v FROM kv').get()?.v, '{"name":"旅行"}');
   assert.equal(copied.prepare("SELECT count(*) AS n FROM search_fts WHERE search_fts MATCH 'travel'").get()?.n, 1);
   assert.equal(copied.prepare('SELECT count(*) AS n FROM vectors').get()?.n, 1);
+  assert.deepEqual(JSON.parse(String(copied.prepare('SELECT catalog FROM shared_bins WHERE id=1').get()?.catalog)),
+    catalog, 'a relocation must not authorize earlier versions or modify the shared catalog');
+  const copiedStamp = mediaFileStamp(await stat(join(destinationMedia, file), { bigint: true }));
+  const lookup = mediaStampLookup(copied);
+  assert.notEqual(copiedStamp, stamp);
+  assert.equal(lookup(file, copiedStamp), stamp, 'only the actually copied source version remains online');
+  assert.equal(lookup('different.mp4', copiedStamp), copiedStamp, 'other file names cannot inherit a stamp');
+  assert.equal(copied.prepare('SELECT count(*) AS n FROM media_relocation_stamps').get()?.n, 1,
+    'a sidecar for an external reference does not receive a mapping');
+  assert.equal(dbForOriginalHasStamps(source), false, 'the original database does not receive migration metadata');
   copied.close();
   destinationDb = undefined;
   assert.match(await readFile(config, 'utf8'), /UNRELATED_SETTING=preserved/);
@@ -74,4 +101,11 @@ try {
 } finally {
   sourceDb?.close(); destinationDb?.close();
   await rm(fixture, { recursive: true, force: true });
+}
+
+function dbForOriginalHasStamps(directory: string): boolean {
+  const original = new DatabaseSync(join(directory, 'project-store-v1.sqlite3'), { readOnly: true });
+  try {
+    return !!original.prepare("SELECT 1 FROM sqlite_schema WHERE name='media_relocation_stamps'").get();
+  } finally { original.close(); }
 }

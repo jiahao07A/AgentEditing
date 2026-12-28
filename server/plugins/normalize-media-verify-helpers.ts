@@ -49,8 +49,16 @@ export function probeVideoFixture(path: string): VideoFixtureProbe {
   return { duration, frameCount, avgFrameRate, nominalFrameRate };
 }
 
+export function normalizeTestFetch(url: string, init: RequestInit = {}): Promise<Response> {
+  // Synchronous FFmpeg probes can stall the in-process server. Avoid reusing
+  // an idle socket that the server may close as the next request starts.
+  const headers = new Headers(init.headers);
+  headers.set('connection', 'close');
+  return fetch(url, { ...init, headers });
+}
+
 export function postNormalize(origin: string, src: string, body: Record<string, unknown> = {}): Promise<Response> {
-  return fetch(`${origin}/api/normalize-media`, {
+  return normalizeTestFetch(`${origin}/api/normalize-media`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ src: `/media/uploads/${src}`, ...body }),

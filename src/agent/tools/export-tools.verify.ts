@@ -9,6 +9,7 @@ import { subscribeAgentExportSubmissions } from '../../export/agentExportTrackin
 import type { AgentContext } from '../context';
 import { execExportTool, fetchRenderJob, EXPORT_TOOL_NAMES, EXPORT_TOOL_SCHEMAS, __resetExportSessionJobs } from './export-tools';
 import { executeGenerateCommand } from './generate-tool-handlers';
+import { listExportHistory } from '../../persist/exportHistoryStore';
 
 const draft = makeDraft(docFromTimeline({ fps: 30, width: 1920, height: 1080, items: [], selectedId: null, assets: [] }));
 const ctx: AgentContext = { commands: draft.commands, getState: draft.getState, getDoc: draft.getDoc, getCreativeMode: () => null, templates: [], audio: [] };
@@ -182,8 +183,9 @@ assert.strictEqual(postedAsyncNested.project?.assets[0]?.src, BLOB_B);
 const syncNested = nestedExportContext();
 let syncNestedBody: CapturedExportSubmission | undefined;
 const previousDocument = globalThis.document;
+const downloads: string[] = [];
 globalThis.document = {
-  createElement: () => ({ href: '', download: '', click() {}, remove() {} }),
+  createElement: () => ({ href: '', download: '', click() { downloads.push(this.download); }, remove() {} }),
   body: { appendChild() {} },
 } as unknown as Document;
 try {
@@ -207,6 +209,50 @@ try {
   ) as Promise<{ ok?: boolean }>;
   syncNested.doc.timelines[1]!.items[0]!.src = BLOB_B;
   assert.strictEqual((await syncNestedPromise).ok, true);
+  const xmlContext = contextWithBlobSources([{ id: 'xml', name: 'picture.png', src: '/media/uploads/picture.png' }]);
+  const historyBefore = await listExportHistory();
+  const downloadsBefore = downloads.length;
+  let requests = 0;
+  globalThis.fetch = async () => { requests++; return Response.json({}); };
+  for (const nleFormat of ['fcp_xml', 'fcp_xml_resolve']) {
+    for (const range of [{ startFrame: 0, endFrameExclusive: 24 }, { startFrame: 0 }, { endFrameExclusive: 24 },
+      { startSeconds: 0 }, { endSeconds: 1 }]) {
+      const result = await executeGenerateCommand('submit_export',
+        { format: 'xml', nleFormat, ...range }, xmlContext) as { error?: string };
+      assert.match(result.error ?? '', /整条时间线/, 'XML cannot silently include clips outside the requested range');
+    }
+  }
+  assert.equal(requests, 0, 'range rejection precedes font and media probes');
+  assert.equal(downloads.length, downloadsBefore);
+  assert.deepEqual(await listExportHistory(), historyBefore);
+  for (const key of ['signal', 'lifetimeSignal'] as const) {
+    const stop = new AbortController();
+    let probe: AbortSignal | null | undefined;
+    const before = downloads.length;
+    globalThis.fetch = async (url, init) => {
+      if (String(url) === '/api/export-media-sources') {
+        probe = init?.signal;
+        stop.abort();
+        throw stop.signal.reason;
+      }
+      return Response.json({});
+    };
+    const result = await executeGenerateCommand('submit_export', { format: 'xml', nleFormat: 'fcp_xml_resolve' }, {
+      ...xmlContext, externalRun: { id: 'xml', [key]: stop.signal },
+    }) as { ok: boolean; status: string };
+    assert.equal(downloads.length, before);
+    assert.equal(probe?.aborted, true);
+    assert.equal(result.ok, false);
+    assert.equal(result.status, 'cancelled');
+  }
+  assert.deepEqual(await listExportHistory(), historyBefore);
+  globalThis.fetch = async () => Response.json({});
+  const xml = await executeGenerateCommand('submit_export', {
+    format: 'xml', nleFormat: 'fcp_xml_resolve', name: 'usable',
+  }, xmlContext) as { ok: boolean };
+  assert.equal(xml.ok, true);
+  assert.equal(downloads.at(-1), 'usable.fcpxml');
+  assert.equal((await listExportHistory())[0]?.name, 'usable.fcpxml');
 } finally {
   globalThis.document = previousDocument;
 }

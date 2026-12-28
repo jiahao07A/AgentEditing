@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
+  audibleAudioItemAt,
   audioMediaTimeToTimelineFrame,
   type AudibleAudioItem,
 } from './usePlayheadPaint';
+import type { TimelineState } from '../../editor/types';
 
 // Media time -> timeline frame mapping (marking-mode audio clock).
 // The audible media element reports SOURCE seconds; the timeline frame of the
@@ -45,6 +47,22 @@ assert.equal(
 // stays exact.
 assert.equal(audioMediaTimeToTimelineFrame(0.5, { ...base, srcInFrame: 30 }, 30), -15);
 
+const voice = { ...base, id: 'voice', kind: 'audio', track: 'a', durationInFrames: 30 };
+const select = (items: unknown[], frame: number, tracks = {}) =>
+  audibleAudioItemAt({ items, tracks } as TimelineState, frame);
+assert.deepEqual(select([voice], 12), base);
+assert.equal(select([voice], 30), null);
+assert.equal(select([voice], 12, { a: { muted: true } }), null);
+assert.equal(select([voice], 12, { a: { hidden: true } }), null);
+assert.equal(select([{ ...voice, volume: 0 }], 12), null);
+assert.equal(select([{ ...voice, keyframes: { volume: [{ frame: 0, value: 0 }] } }], 12), null);
+assert.equal(select([{ ...voice, fadeInFrames: 5 }], 0), null);
+assert.equal(select([{ ...voice, deletedWordIdx: [0] }], 12), null);
+assert.equal(select([{ ...voice, denoisedSrc: '/wet.wav' }], 12), null);
+const second = { ...voice, id: 'second', track: 'b', startFrame: 30, srcInFrame: 90, playbackRate: 0.5 };
+assert.equal(select([voice, { ...second, startFrame: 10 }], 12), null);
+assert.deepEqual(select([voice, second], 30), { ...base, startFrame: 30, srcInFrame: 90, playbackRate: 0.5 });
+
 // Wiring assertions: the controller must expose the audible audio item and the
 // paint hook must actually run the audio-clock loop while playing.
 const controllerSource = readFileSync(new URL('./useTimelineController.ts', import.meta.url), 'utf8');
@@ -55,7 +73,7 @@ assert.match(
 );
 assert.match(
   controllerSource,
-  /it\.kind === 'audio' && !!it\.src/,
+  /audibleAudioItemAt\(liveStateRef\.current, playheadFrame\)/,
   'only audio items qualify for the audio clock',
 );
 

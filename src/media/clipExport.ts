@@ -1,6 +1,8 @@
 import type { TimelineItem, TimelineState } from '../editor/types';
+import { standaloneMotionGraphicState } from '../export/nleExportPlan';
 import { t } from '../i18n/locale';
 import { sanitizeFileName } from './fileName';
+import { downloadBlob } from '../export/exportFiles';
 
 // Single-clip render helpers for exporting MG animation or baking it to video. Build a one-item
 // sub-timeline (the clip at frame 0, on the project's canvas) and POST it to
@@ -19,6 +21,7 @@ async function fail(res: Response, verb: string, signal?: AbortSignal): Promise<
 }
 
 export interface ClipMovExportOptions {
+  onFrames?: (done: number, total: number) => void;
   /** Download filename or basename. A trailing .mov is normalized automatically. */
   filename?: string;
   signal?: AbortSignal;
@@ -39,17 +42,37 @@ export async function renderClipMovBlob(
   signal?.throwIfAborted();
   const requestedName = options.filename?.replace(/\.mov$/i, '') ?? item.name;
   const filename = sanitizeFileName(requestedName, 'clip');
-  const res = await fetch('/render-clip', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      state: clipState(state, item),
-      codec: 'prores',
-      transparent: true,
-      mode: 'download',
-      filename,
-    }),
-    signal,
-  });
+  const progressId = options.onFrames && globalThis.crypto?.randomUUID?.();
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const poll = async () => {
+    try {
+      const response = await fetch('/render-clip?progress=' + progressId, { signal: controller.signal });
+      if (response.ok) {
+        const { done, total } = await response.json();
+        if (!controller.signal.aborted && total > 0 && done >= 0 && done <= total) options.onFrames?.(done, total);
+      }
+    } catch { /* Rendering remains independent of progress support and network errors. */ }
+    if (!controller.signal.aborted) timer = setTimeout(poll, 800);
+  };
+  if (progressId) timer = setTimeout(poll, 800);
+  let res: Response;
+  try {
+    res = await fetch('/render-clip', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        state: standaloneMotionGraphicState(state, item),
+        codec: 'prores',
+        transparent: true,
+        mode: 'download',
+        filename, progressId,
+      }),
+      signal,
+    });
+  } finally {
+    clearTimeout(timer);
+    controller.abort();
+  }
   signal?.throwIfAborted();
   if (!res.ok) await fail(res, '导出', signal);
   signal?.throwIfAborted();
@@ -65,54 +88,54 @@ export async function exportClipMov(
   options: ClipMovExportOptions = {},
 ): Promise<void> {
   const rendered = await renderClipMovBlob(state, item, options);
-  const url = URL.createObjectURL(rendered.blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = rendered.filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  // Revoking synchronously can cut off a download the browser has not started
-  // reading yet (observed historically in Firefox). Match downloadBlob in
-  // src/export/exportFiles.ts, which defers by a second. Bare setTimeout, not
-  // window.setTimeout — the agent's export tools call this from a runtime with
-  // no `window`, where the throw turned a completed export into a failure.
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  downloadBlob(rendered.blob, rendered.filename, options.signal);
 }
 
 /** Convert to video → opaque h264 mp4 saved under uploads; returns its path (alpha is
  * flattened — this env's ffmpeg can't encode alpha webm/vp9). */
-export async function bakeClipToVideo(state: TimelineState, item: TimelineItem): Promise<string> {
+export async function bakeClipToVideo(state: TimelineState, item: TimelineItem, signal?: AbortSignal): Promise<string> {
+  signal?.throwIfAborted();
   const res = await fetch('/render-clip', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ state: clipState(state, item), codec: 'h264', transparent: false, mode: 'bake' }),
+    signal,
   });
-  if (!res.ok) await fail(res, '转换');
-  return (await res.json() as { path: string }).path;
+  return bakedPath(res, '转换', signal);
 }
 
 /** Bake a clip to a transparent ProRes 4444 .mov under uploads; returns its path. The
  *  local renderer CAN encode ProRes alpha (unlike alpha webm), so this is the intermediate
  *  the e2b transcode reads. */
-async function bakeClipToProres(state: TimelineState, item: TimelineItem): Promise<string> {
+async function bakeClipToProres(state: TimelineState, item: TimelineItem, signal?: AbortSignal): Promise<string> {
+  signal?.throwIfAborted();
   const res = await fetch('/render-clip', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ state: clipState(state, item), codec: 'prores', transparent: true, mode: 'bake' }),
+    signal,
   });
-  if (!res.ok) await fail(res, '转换');
-  return (await res.json() as { path: string }).path;
+  return bakedPath(res, '转换', signal);
 }
 
 /** Render to video (transparent) → VP9 alpha WebM under uploads; returns its path. Renders a transparent
  *  ProRes .mov locally, then transcodes it to alpha webm in the e2b sandbox (whose ffmpeg
  *  can do vp9-alpha, which the local build cannot). This is the true " to video =
  *  alpha webm". Throws if the sandbox is unavailable — the caller falls back to opaque h264. */
-export async function bakeClipToAlphaWebm(state: TimelineState, item: TimelineItem): Promise<string> {
-  const source = await bakeClipToProres(state, item);
+export async function bakeClipToAlphaWebm(state: TimelineState, item: TimelineItem, signal?: AbortSignal): Promise<string> {
+  const source = await bakeClipToProres(state, item, signal);
+  signal?.throwIfAborted();
   const res = await fetch('/e2b/transcode-alpha', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ source }),
+    signal,
   });
-  if (!res.ok) await fail(res, '透明编码');
-  return (await res.json() as { path: string }).path;
+  return bakedPath(res, '透明编码', signal);
+}
+
+async function bakedPath(res: Response, verb: string, signal?: AbortSignal): Promise<string> {
+  signal?.throwIfAborted();
+  if (!res.ok) await fail(res, verb, signal);
+  const { path } = await res.json() as { path: string };
+  signal?.throwIfAborted();
+  if (typeof path !== 'string' || !path.trim()) throw new Error('Render returned no media path');
+  return path;
 }

@@ -63,10 +63,9 @@ export interface EditorCommands {
   setMediaAssetsFavorite: (ids: string[], favorite: boolean) => void;
   /** Edit library metadata, code defaults, or exact ingest clocks. */
   editMediaAsset: (id: string, patch: Partial<Pick<MediaAsset, 'name' | 'code' | 'props' | 'favorite' | 'sourceTimecode' | 'captureClock'>>) => void;
-  /** Remove a library asset from the media pool. */
-  removeMediaAsset: (id: string) => void;
-  /** Remove selected assets and all linked timeline references as one undoable action. */
-  removeMediaAssets: (ids: string[]) => void;
+  /** Editor deletion cascades to linked clips. Agent pool-only operations preserve them. */
+  removeMediaAsset: (id: string, options?: { poolOnly: true }) => void;
+  removeMediaAssets: (ids: string[], options?: { poolOnly: true }) => void;
   canonicalizeMediaAsset: (duplicateId: string, canonicalId: string) => void;
   /**
    * Relink missing or offline media.
@@ -99,7 +98,7 @@ export interface EditorCommands {
   }) => string;
   updateItemProps: (id: string, patch: Record<string, unknown>) => void;
   moveItem: (id: string, to: { track?: TrackId; startFrame?: number }) => void;
-  setItemTiming: (id: string, timing: { startFrame?: number; durationInFrames?: number; srcInFrame?: number; ripple?: boolean }) => void;
+  setItemTiming: (id: string, timing: { startFrame?: number; durationInFrames?: number; srcInFrame?: number; playbackRate?: number; ripple?: boolean }) => void;
   slipItem: (id: string, deltaInFrames: number) => SlipResult;
   setItemVolume: (id: string, volume: number) => void;
   setItemFade: (id: string, fade: { fadeInFrames?: number; fadeOutFrames?: number }) => void;
@@ -179,6 +178,14 @@ export interface EditorCommands {
   applyState: (state: TimelineState) => void;
   /** atomically replace the whole project (project-level proposal apply → one undo step) */
   applyDoc: (doc: ProjectDoc) => void;
+  /** Real editor only. Wait for queued reducer updates before reading a commit baseline. */
+  waitForPendingEdits?: () => Promise<void> | undefined;
+  getCommittedDoc?: () => ProjectDoc;
+  /** Real editor only. Publish only from the committed baseline, with synchronous readback. */
+  publishDoc?: (before: ProjectDoc, after: ProjectDoc) => boolean;
+  /** Publish an undoable edit and return its rollback, guarded by the committed history. */
+  publishDocWithRollback?: (before: ProjectDoc, after: ProjectDoc) => (() => boolean) | null;
+  isMounted?: () => boolean;
   placeBroll: (plan: import('./sharedPlacement').Placement) => void;
   /** Execute multiple reducer operations as one undo/redo history entry. */
   batch: (actions: AtomicAction[], label?: string, requireAll?: boolean) => void;

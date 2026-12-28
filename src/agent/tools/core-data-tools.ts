@@ -1,13 +1,18 @@
 import type { AgentContext } from '../context';
+import { projectReduce, type Action } from '../../editor/reduce';
 import {
   ASPECT_PRESETS,
+  activeTimeline,
+  hasLockedClips,
   resolveTrackId,
   timelineTrackIds,
   trackAlias,
   trackKind,
   type AspectFit,
+  type TimelineItem,
 } from '../../editor/types';
 import { projectTimelineItem } from './timeline-item-projection';
+import { AmbiguousIdError, resolveById } from './timeline-target';
 
 type Args = Record<string, unknown>;
 
@@ -24,9 +29,7 @@ export const CORE_DATA_TOOL_NAMES = new Set([
 ]);
 
 function findItem(ctx: AgentContext, itemId: unknown) {
-  const id = String(itemId ?? '');
-  if (!id) return null;
-  return ctx.getState().items.find((item) => item.id === id || item.id.startsWith(id)) ?? null;
+  return resolveById(ctx.getState().items, itemId, 'item') ?? null;
 }
 
 function readTimeline(ctx: AgentContext): unknown {
@@ -60,11 +63,11 @@ function readTimeline(ctx: AgentContext): unknown {
   };
 }
 
-function setItemTiming(args: Args, ctx: AgentContext): unknown {
-  const item = findItem(ctx, args.itemId);
-  if (!item) return { error: `no item ${args.itemId}` };
+function setItemTiming(args: Args, ctx: AgentContext, item: TimelineItem): unknown {
+  const actions: Action[] = [];
   if (args.startFrame !== undefined || args.durationInFrames !== undefined) {
-    ctx.commands.setItemTiming(item.id, {
+    actions.push({
+      type: 'retime', id: item.id,
       startFrame: args.startFrame as number,
       durationInFrames: args.durationInFrames as number,
       ripple: args.ripple === true,
@@ -77,21 +80,35 @@ function setItemTiming(args: Args, ctx: AgentContext): unknown {
   const fadeInFrames = toFrames(args.fadeInSeconds);
   const fadeOutFrames = toFrames(args.fadeOutSeconds);
   if (fadeInFrames !== undefined || fadeOutFrames !== undefined) {
-    ctx.commands.setItemFade(item.id, { fadeInFrames, fadeOutFrames });
+    actions.push({ type: 'setFade', id: item.id, fadeInFrames, fadeOutFrames });
   }
+  if (!actions.length) return { error: 'Provide a start, duration or fade' };
+  // Retime can be blocked by a linked track or collision. Never apply the
+  // fade by itself when the requested timing could not be achieved.
+  const doc = ctx.getDoc();
+  const next = projectReduce(doc, { type: 'batch', actions, requireAll: true });
+  const placed = activeTimeline(next).items.find(candidate => candidate.id === item.id);
+  if (next === doc || !placed
+      || (args.startFrame !== undefined && placed.startFrame !== Math.round(Number(args.startFrame)))
+      || (args.durationInFrames !== undefined && placed.durationInFrames !== Math.round(Number(args.durationInFrames)))) {
+    return { error: 'Timing was not applied. Check source duration, neighboring clips and linked track locks.' };
+  }
+  ctx.commands.batch(actions, 'Set clip timing', true);
   return {
     ok: true,
     itemId: item.id,
     ripple: args.ripple === true,
-    ...(fadeInFrames !== undefined ? { fadeInFrames } : {}),
-    ...(fadeOutFrames !== undefined ? { fadeOutFrames } : {}),
+    ...(fadeInFrames !== undefined ? { fadeInFrames: placed.fadeInFrames ?? 0 } : {}),
+    ...(fadeOutFrames !== undefined ? { fadeOutFrames: placed.fadeOutFrames ?? 0 } : {}),
   };
 }
 
 function mutateItem(name: string, args: Args, ctx: AgentContext): unknown {
-  if (name === 'set_item_timing') return setItemTiming(args, ctx);
   const item = findItem(ctx, args.itemId);
   if (!item) return { error: `no item ${args.itemId}` };
+  const state = ctx.getState();
+  if (state.tracks?.[item.track]?.locked) return { error: `track ${item.track} is locked` };
+  if (name === 'set_item_timing') return setItemTiming(args, ctx, item);
   if (name === 'update_item_props') {
     ctx.commands.updateItemProps(item.id, (args.props ?? {}) as Args);
     return { ok: true, itemId: item.id, updated: Object.keys((args.props ?? {}) as Args) };
@@ -100,13 +117,32 @@ function mutateItem(name: string, args: Args, ctx: AgentContext): unknown {
     const kind = item.kind === 'audio' ? 'audio' : 'video';
     const track = args.track === undefined ? undefined : resolveTrackId(ctx.getState(), args.track, kind);
     if (args.track !== undefined && !track) return { error: `no compatible track ${args.track}` };
-    ctx.commands.moveItem(item.id, { track: track ?? undefined, startFrame: args.startFrame as number });
+    if (track && state.tracks?.[track]?.locked) return { error: `track ${track} is locked` };
+    const startFrame = args.startFrame === undefined ? item.startFrame : Math.round(Number(args.startFrame));
+    const next = projectReduce(ctx.getDoc(), { type: 'move', id: item.id, track: track ?? undefined, startFrame });
+    const moved = activeTimeline(next).items.find(candidate => candidate.id === item.id);
+    if (!moved || moved.startFrame !== startFrame || moved.track !== (track ?? item.track)) {
+      return { error: 'Cannot move the clip to that position. Check collisions and linked track locks.' };
+    }
+    ctx.commands.moveItem(item.id, { track: track ?? undefined, startFrame });
     return { ok: true, itemId: item.id };
   }
   if (name === 'duplicate_item') ctx.commands.duplicateItem(item.id);
-  else if (name === 'remove_item' && args.ripple === true) ctx.commands.rippleDeleteItem(item.id);
-  else if (name === 'remove_item') ctx.commands.removeItem(item.id);
-  else if (name === 'split_item') ctx.commands.splitItem(item.id, Number(args.atFrame));
+  else if (name === 'remove_item') {
+    const doc = ctx.getDoc();
+    const ripple = args.ripple === true;
+    if (projectReduce(doc, { type: 'remove', id: item.id, ripple }) === doc) {
+      return { error: 'Cannot remove the clip. Check linked track locks and ripple conflicts.' };
+    }
+    if (ripple) ctx.commands.rippleDeleteItem(item.id);
+    else ctx.commands.removeItem(item.id);
+  } else if (name === 'split_item') {
+    const at = Math.round(Number(args.atFrame));
+    if (!Number.isFinite(at) || at <= item.startFrame || at >= item.startFrame + item.durationInFrames) {
+      return { error: 'atFrame must be inside the clip' };
+    }
+    ctx.commands.splitItem(item.id, at);
+  }
   if (name === 'duplicate_item') return { ok: true, duplicated: item.name };
   if (name === 'remove_item') return { ok: true, removed: item.name, ripple: args.ripple === true };
   return { ok: true, itemId: item.id };
@@ -114,6 +150,7 @@ function mutateItem(name: string, args: Args, ctx: AgentContext): unknown {
 
 function mutateProject(name: string, args: Args, ctx: AgentContext): unknown {
   if (name === 'clear_timeline') {
+    if (hasLockedClips(ctx.getState())) return { error: 'Cannot clear clips on locked tracks' };
     ctx.commands.clearTimeline();
     return { ok: true };
   }
@@ -134,6 +171,13 @@ export function execCoreDataTool(name: string, args: Args, ctx: AgentContext): u
     'duplicate_item',
     'remove_item',
     'split_item',
-  ].includes(name)) return mutateItem(name, args, ctx);
+  ].includes(name)) {
+    try {
+      return mutateItem(name, args, ctx);
+    } catch (error) {
+      if (error instanceof AmbiguousIdError) return { error: error.message };
+      throw error;
+    }
+  }
   return undefined;
 }

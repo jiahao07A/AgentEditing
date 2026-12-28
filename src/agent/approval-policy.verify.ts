@@ -206,6 +206,36 @@ async function verifyExternalApprovalBinding(): Promise<void> {
   assert.match(render.summary, /添加到素材库=否/);
   const track = formatToolApprovalDetails('track_export', { action: 'wait', renderIds: 'job-a', timeoutSeconds: 20 });
   assert.match(track.summary, /导出任务=job-a/);
+  for (const format of ['video', 'audio', 'subtitles']) {
+    const params = { format, startFrame: 0, endFrameExclusive: 30 };
+    const a = formatToolApprovalDetails('submit_export', { ...params, timelineId: 'tl-a' });
+    const b = formatToolApprovalDetails('submit_export', { ...params, timelineId: 'tl-b' });
+    assert.match(a.summary, /时间线=tl-a/);
+    assert.match(b.summary, /时间线=tl-b/);
+    assert.doesNotMatch(a.summary, /包含隐藏轨道/);
+    if (format !== 'subtitles') assert.doesNotMatch(a.summary, /字幕轨道/);
+  }
+  const subtitles = formatToolApprovalDetails('submit_export', { format: 'subtitles' });
+  assert.match(subtitles.summary, /时间线=当前时间线.*字幕轨道=C1/);
+  const second = formatToolApprovalDetails('submit_export', {
+    format: 'subtitles', timelineId: 'tl-b', captionTrackId: 'C2', subtitleFormat: 'txt',
+  });
+  assert.match(second.summary, /时间线=tl-b.*字幕轨道=C2.*字幕格式=txt/);
+  const handoff = { format: 'xml', motionGraphicsMode: 'direct', nleFormat: 'fcp_xml_resolve' };
+  const full = formatToolApprovalDetails('submit_export', {
+    ...handoff, timelineId: 'tl-final', includeHiddenTracks: true, fallbackMode: 'prores', openInResolve: true,
+  });
+  for (const key of ['时间线=tl-final', '包含隐藏轨道=是', '允许 ProRes 回退=是', '新建达芬奇工程=是']) {
+    assert.ok(full.summary.includes(key), key);
+  }
+  const check = formatToolApprovalDetails('submit_export', { ...handoff, resolveAction: 'check' });
+  assert.match(check.summary, /预检.*时间线=当前时间线.*包含隐藏轨道=否/);
+  assert.doesNotMatch(check.summary, /新建达芬奇工程/);
+  for (const resolveAction of ['status', 'cancel']) {
+    const target = formatToolApprovalDetails('submit_export', { ...handoff, resolveAction, resolveJobId: 'job-d' });
+    assert.match(target.summary, /交接任务=job-d/);
+    assert.doesNotMatch(target.summary, /新建达芬奇工程|当前时间线/);
+  }
   const gate = new ExternalApprovalGate();
   const args = { command: 'rm -rf /workspace/output', outputs: ['/workspace/output'] };
   const argsDigest = await digestAgentToolArgs(args);

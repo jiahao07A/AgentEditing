@@ -110,7 +110,8 @@ export function mcpStatus(session: McpSession, projectId: string | null = null):
       targetMatchesBinding: matches,
       needsExplicitTarget: !!session.needsExplicitTarget,
       bindingValid: valid,
-      manualReviewAvailable: manualReviewAvailable && !session.instanceConflict && matches && valid !== false && !session.offline && session.builtinApprovalMode !== 'auto',
+      manualReviewAvailable: manualReviewAvailable && !session.instanceConflict && !session.needsExplicitTarget
+        && !session.targeting && matches && valid !== false && !session.offline && session.builtinApprovalMode !== 'auto',
       requestedToolExposureMode: session.exposure.mode,
       toolExposureMode: effective,
       exposureFallback: effective !== session.exposure.mode ? 'no_discovery_tools' : null,

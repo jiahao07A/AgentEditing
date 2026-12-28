@@ -13,6 +13,9 @@ const outgoing = { id: 'out', kind: 'video', track: 'v1', src: '/x.mp4', startFr
 const incoming = { id: 'in', kind: 'video', track: 'v1', src: '/x.mp4', startFrame: 30, durationInFrames: 30, srcInFrame: 30 } as unknown as TimelineItem;
 assert.deepEqual(continuousVideoAudioGroups([incoming, outgoing]).map((group) => group.map((item) => item.id)), [['out', 'in']]);
 assert.deepEqual(continuousVideoAudioGroups([outgoing, { ...incoming, srcInFrame: 31 }]), []);
+assert.deepEqual(continuousVideoAudioGroups([outgoing, { ...incoming, durationInFrames: 1784, playbackRate: 1.009 }]), [],
+  'nearly equal rates still diverge by over half a second during a one-minute run');
+assert.equal(continuousVideoAudioGroups([outgoing, { ...incoming, playbackRate: 1 }]).length, 1);
 assert.deepEqual(continuousVideoAudioGroups([outgoing, incoming], [{
   type: 'audio-cross-fade', outgoingItemId: 'out', incomingItemId: 'in', durationInFrames: 5,
 }] as never), []);

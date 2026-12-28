@@ -334,12 +334,16 @@ try {
   assert.equal(pendingEditorCallsForTest().length, 0, 'wrong-project calls never reach another editor queue');
   const failedSwitch = await boundA.client.callTool({ name: 'target_project', arguments: { projectId: projectB, requireBrowser: true } });
   assert.equal(toolFields(failedSwitch).code, 'PROJECT_MISMATCH');
+  const needsTarget = toolFields(await boundA.client.callTool({ name: 'openchatcut_status', arguments: {} }));
+  assert.equal(needsTarget.needsExplicitTarget, true);
+  assert.equal(needsTarget.manualReviewAvailable, false, 'A cannot accept a review after a failed switch to B');
   const blocked = await boundA.client.callTool({ name: 'begin_edit_session', arguments: {} });
   assert.equal(toolFields(blocked).code, 'TARGET_REQUIRED');
   const blockedReview = await boundA.client.callTool({ name: 'review_edit_session', arguments: { editSessionId: 'previous' } });
   assert.equal(toolFields(blockedReview).code, 'TARGET_REQUIRED');
   assert.equal(pendingEditorCallsForTest().length, 0);
   await boundA.client.callTool({ name: 'target_project', arguments: { projectId: projectA, requireBrowser: true } });
+  assert.equal(toolFields(await boundA.client.callTool({ name: 'openchatcut_status', arguments: {} })).manualReviewAvailable, true);
 
   const beginPending = boundA.client.callTool({ name: 'begin_edit_session', arguments: {} });
   const begin = await nextEditorCall(projectA, editorA, revisionA, AbortSignal.timeout(1_000));

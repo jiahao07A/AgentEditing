@@ -26,6 +26,7 @@ import {
   sanitizeJsonForArtifact,
 } from './runtime-artifact';
 import { compactToolResultForModel } from './tool-result-compaction';
+import { isFailedToolResult, isHandoffCancelledBeforeStart, toolFailureReason } from './toolFailure';
 import type { ExternalApprovalBinding } from './external-approval-gate';
 
 export type ExternalToolExecutor = (
@@ -78,14 +79,13 @@ export function externalToolResultFailure(
   invocation: ExternalRecordedInvocation,
   result: unknown,
 ): AgentToolOutcome | null {
-  if (!result || typeof result !== 'object' || Array.isArray(result)
-      || !('error' in result) || typeof result.error !== 'string') return null;
+  if (!isFailedToolResult(result)) return null;
   return {
-    kind: invocation.policy.recovery === 'outcome_unknown'
-      ? 'outcome_unknown'
-      : 'terminal_failure',
+    kind: isHandoffCancelledBeforeStart(invocation.toolName, result)
+      ? 'aborted_before_side_effect'
+      : invocation.policy.recovery === 'outcome_unknown' ? 'outcome_unknown' : 'terminal_failure',
     operationId: invocation.operationId,
-    summary: result.error,
+    summary: redactTextForAgentRuntime(toolFailureReason(result)).slice(0, 1_200),
   };
 }
 function boundedExternalToolError(error: unknown): ExternalEditSessionOutcomeError {
@@ -364,7 +364,10 @@ export class ExternalSessionRunLedger {
       await this.captureToolOutcome(invocation, externalToolFailureOutcome(invocation, error, started));
       throw boundedExternalToolError(error);
     }
-    let session = captureExternalToolActions(candidate, input.name, input.args);
+    // A tool may report failure as data after changing its private draft.
+    // Keep earlier successful operations, never checkpoint the failed prefix.
+    const failure = externalToolResultFailure(invocation, result);
+    let session = failure ? base : captureExternalToolActions(candidate, input.name, input.args);
     if (isExternalEditSessionStale(base, input.context.getDoc())) {
       const rebased = rebaseExternalEditSession(session, input.context.getDoc());
       if (!rebased) {
@@ -378,7 +381,6 @@ export class ExternalSessionRunLedger {
       }
       session = rebased;
     }
-    const failure = externalToolResultFailure(invocation, result);
     const projected = await this.captureToolOutcome(
       invocation,
       failure ?? { kind: 'success' },
@@ -399,7 +401,9 @@ export class ExternalSessionRunLedger {
       throwIfExternalCallCancelled(signal);
       await this.started(invocation);
       started = true;
-      result = await this.requiredToolExecutor()(invocation.toolName, args, context);
+      result = await this.requiredToolExecutor()(invocation.toolName, args, {
+        ...context, externalRun: { id: this.runId, signal, lifetimeSignal: this.recorder.lifetimeSignal },
+      });
     } catch (error) {
       await this.captureToolOutcome(
         invocation,
@@ -425,6 +429,10 @@ export class ExternalSessionRunLedger {
       throw new ExternalEditSessionOutcomeError('stale',
         'This editor no longer owns the draft. Keep one editor open, reload it, then list and recover the original session.');
     }
+  }
+
+  cancelBackgroundWork(): void {
+    this.recorder.cancelBackgroundWork();
   }
 
   cancelPendingApprovalsOnHydration(): Promise<void> {

@@ -2,20 +2,24 @@
 // validated once, then each media blob is encoded/decoded in bounded chunks.
 // Legacy openchatcut-project@1 JSON remains readable for cross-version transfer.
 import type { ProjectDoc } from '../editor/types';
+import { mediaAddressKey } from '../editor/mediaRelinkIdentity';
+import { revisionOf } from '../agent/external-edit-session';
+import { isProposalStale } from '../agent/proposal';
 import {
   createProject, isPersistedChat, loadChat, loadCreativeMode, loadProject,
   migrateProjectDoc, purgeProject, saveChat, saveCreativeMode,
   type PersistedChat, type ProjectMigrationOptions,
 } from './projectStore';
 import type { ProjectMeta } from './projectStoreCoordinators';
-import { initializeImportedAgentSession, persistImportedChat, sanitizePortableChat } from './projectChatTransfer';
+import { initializeImportedAgentSession, persistImportedChat, prepareRollbackDocuments, rollbackDocuments, sanitizePortableChat, transferChangeLog } from './projectChatTransfer';
 import {
   createMediaBlobImportNamespace, discardMediaBlobImport, stageMediaBlobImport,
   type StagedMediaBlobImportEntry,
 } from './mediaBlobStore';
 import { sanitizeFileName } from '../media/fileName';
-import { bindCarriedSources, pinPortableSources } from './sharedSourceTransfer';
-import { restrictedSources, sanitizePortableProjectDoc } from './portableProject';
+import { bindCarriedAssets, bindCarriedSources, pinPortableAssets, pinPortableSources } from './sharedSourceTransfer';
+import { collectUploadSrcs, restrictedSources, rollbackMediaWasCarried, sanitizePortableProjectDoc } from './portableProject';
+export { collectUploadSrcs } from './portableProject';
 import {
   loadAgentRuntimeTransfer, publishTransferredAgentRuntime,
   validateProposalRuntimeTransfer,
@@ -23,7 +27,8 @@ import {
 import { purgeAgentRuntime, type AgentRuntimeSnapshot } from './agentRuntimeStore';
 import { clearProposal, type StoredProposalRecord } from './proposalStore';
 import {
-  includeProposalUploadSrcs, loadPortableProposal, portableProposalRecord, publishTransferredProposal,
+  guardProposalFreshness, includeProposalUploadSrcs, loadPortableProposal, portableProposalRecord,
+  proposalSharedAssets, publishTransferredProposal,
 } from './projectProposalTransfer';
 import {
   arrayBufferBlobPart, base64ToBytes, commitMediaBlobImport, MAX_MEDIA_ENTRY_BYTES,
@@ -31,7 +36,6 @@ import {
   streamFrom,
 } from './projectTransferStream';
 export type { ProjectMediaManifestEntry } from './projectTransferStream';
-
 export const PROJECT_EXPORT_FORMAT = 'openchatcut-project@1';
 export const PROJECT_STREAM_FORMAT = 'openchatcut-project@2';
 const MEDIA_PREFIX = '/media/uploads/';
@@ -95,28 +99,6 @@ export interface ProjectImportOptions {
   migrationOptions?: ProjectMigrationOptions;
   /** Test/host seam for the single publish step after all validation succeeds. */
   publish?: (staged: Pick<StagedProjectImport, 'name' | 'doc' | 'chat' | 'creativeMode'>) => Promise<ProjectMeta>;
-}
-
-/** The complete set of /media/uploads src referenced by doc (asset pool + each timeline items), without duplication and order preservation. */
-export function collectUploadSrcs(doc: ProjectDoc): string[] {
-  const out: string[] = [];
-  const seen = new Set<string>();
-  const push = (src: unknown): void => {
-    if (typeof src === 'string' && src.startsWith(MEDIA_PREFIX) && !seen.has(src)) {
-      seen.add(src);
-      out.push(src);
-    }
-  };
-  for (const asset of doc.assets) push(asset.src);
-  for (const timeline of doc.timelines) {
-    for (const item of timeline.items) {
-      push((item as { src?: unknown }).src);
-      // The apply path of isolate_voice directly links the /media/uploads path to denoisedSrc without creating assets.
-      // If you miss it, the separated audio track being played will be deleted as an orphan.
-      push((item as { denoisedSrc?: unknown }).denoisedSrc);
-    }
-  }
-  return out;
 }
 
 /**
@@ -238,13 +220,23 @@ export async function buildProjectExport(id: string, name: string): Promise<Proj
   if (!doc) throw new Error('工程不存在或已损坏');
   const exportDoc = sanitizePortableProjectDoc(doc);
   const loadedChat = await loadChat(id);
-  const chat = loadedChat ? sanitizePortableChat(loadedChat) : undefined;
+  const history = rollbackDocuments(loadedChat ?? undefined);
   const proposal = await loadPortableProposal(id);
-  const runtime = await loadAgentRuntimeTransfer(id, chat, proposal);
   const creativeMode = await loadCreativeMode(id);
-  const restricted = restrictedSources(exportDoc);
+  const restricted = restrictedSources(exportDoc, proposal, history);
+  const proposalWasStale = !!proposal && isProposalStale(proposal.proposal, exportDoc);
   await pinPortableSources(exportDoc, restricted);
-  const srcs = includeProposalUploadSrcs(collectUploadSrcs(exportDoc), proposal).filter(src=>!restricted.has(src));
+  await pinPortableAssets(proposalSharedAssets(proposal), restricted);
+  guardProposalFreshness(proposal, proposalWasStale, exportDoc);
+  const restrictedKeys = new Set(Array.from(restricted.keys(), mediaAddressKey));
+  const prepared = await prepareRollbackDocuments(loadedChat ?? undefined, snapshot => pinPortableSources(snapshot, restricted));
+  const chat = loadedChat ? sanitizePortableChat(transferChangeLog(loadedChat, doc, exportDoc,
+    snapshot => prepared.get(revisionOf(snapshot)) ?? sanitizePortableProjectDoc(snapshot),
+    snapshot => prepared.has(revisionOf(snapshot))
+      && !collectUploadSrcs(snapshot).some(src => restrictedKeys.has(mediaAddressKey(src))))) : undefined;
+  const runtime = await loadAgentRuntimeTransfer(id, chat, proposal);
+  const srcs = includeProposalUploadSrcs([...collectUploadSrcs(exportDoc), ...history.flatMap(collectUploadSrcs)], proposal)
+    .filter(src => !restrictedKeys.has(mediaAddressKey(src)));
   const mediaMissing: string[] = [];
   const manifest: ProjectStreamManifest = {
     format: PROJECT_STREAM_FORMAT,
@@ -333,7 +325,7 @@ async function publishStagedProject(
 
 function importResult(staged: StagedProjectImport, meta: ProjectMeta): ProjectImportResult {
   const carried = new Set(staged.carriedSrcs);
-  const docSrcs = collectUploadSrcs(staged.doc);
+  const docSrcs = [...new Set([staged.doc, ...rollbackDocuments(staged.chat)].flatMap(collectUploadSrcs))];
   return {
     meta,
     mediaTotal: new Set([...docSrcs, ...carried]).size,
@@ -341,7 +333,6 @@ function importResult(staged: StagedProjectImport, meta: ProjectMeta): ProjectIm
     mediaMissing: docSrcs.filter((src) => !carried.has(src)),
   };
 }
-
 async function stageLegacyEnvelope(envelope: ProjectEnvelope): Promise<StagedProjectImport> {
   const namespace = createMediaBlobImportNamespace();
   const stagedEntries: StagedMediaBlobImportEntry[] = [];
@@ -376,7 +367,9 @@ async function stageLegacyEnvelope(envelope: ProjectEnvelope): Promise<StagedPro
     return {
       name: envelope.name,
       doc: sanitizePortableProjectDoc(rewriteProjectMediaSrcs(envelope.doc, replacements)),
-      ...(envelope.chat ? { chat: sanitizePortableChat(envelope.chat) } : {}),
+      ...(envelope.chat ? { chat: transferChangeLog(envelope.chat, envelope.doc,
+        rewriteProjectMediaSrcs(envelope.doc, replacements), snapshot => rewriteProjectMediaSrcs(snapshot, replacements),
+        snapshot => rollbackMediaWasCarried(snapshot, replacements)) } : {}),
       ...(envelope.creativeMode ? { creativeMode: envelope.creativeMode } : {}),
       carriedSrcs,
       mediaRestored,
@@ -391,7 +384,6 @@ async function stageLegacyEnvelope(envelope: ProjectEnvelope): Promise<StagedPro
     throw error;
   }
 }
-
 function streamManifest(
   value: unknown,
   migrationOptions?: ProjectMigrationOptions,
@@ -420,7 +412,6 @@ function streamManifest(
       : {}),
   };
 }
-
 async function stageStreamPackage(
   file: Blob,
   options: ProjectImportOptions,
@@ -432,7 +423,6 @@ async function stageStreamPackage(
     (proposal, replacements) => portableProposalRecord(proposal, replacements)!,
   );
 }
-
 /**
  * Legacy envelope import is kept for old .ccproj.json files, but publication now
  * happens only after every carried media entry has decoded and staged.
@@ -450,7 +440,6 @@ export async function applyProjectImport(
   });
   return enqueueStreamPublication(() => publishStreamProjectImport(staged, options));
 }
-
 /** Serialize the publication boundary; package parsing and temporary staging remain parallel. */
 async function publishStreamProjectImport(
   staged: StagedProjectImport,
@@ -461,7 +450,16 @@ async function publishStreamProjectImport(
   const mediaPublication = await publishMediaBlobImport(mediaImport.namespace, mediaImport.entries);
   let meta: ProjectMeta;
   try {
+    const beforeBinding = staged.chat ? structuredClone(staged.doc) : staged.doc;
+    const proposalWasStale = !!staged.proposal && isProposalStale(staged.proposal.proposal, staged.doc);
     await bindCarriedSources(staged.doc, mediaImport.entries);
+    await bindCarriedAssets(proposalSharedAssets(staged.proposal), mediaImport.entries);
+    guardProposalFreshness(staged.proposal, proposalWasStale, staged.doc);
+    if (staged.chat) {
+      const prepared = await prepareRollbackDocuments(staged.chat, snapshot => bindCarriedSources(snapshot, mediaImport.entries));
+      staged.chat = transferChangeLog(staged.chat, beforeBinding, staged.doc,
+        snapshot => prepared.get(revisionOf(snapshot)) ?? snapshot, snapshot => prepared.has(revisionOf(snapshot)));
+    }
     meta = await publishStagedProject(staged, options.publish);
   } catch (error) {
     try {
@@ -479,7 +477,6 @@ async function publishStreamProjectImport(
   }
   return importResult(staged, meta);
 }
-
 /** Stream v2 packages without materializing every base64 asset in one object. */
 export async function importProjectPackage(
   file: Blob,

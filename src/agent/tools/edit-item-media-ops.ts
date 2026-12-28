@@ -1,4 +1,5 @@
-import type { TimelineItem, TimelineState } from '../../editor/types';
+import type { TimelineState } from '../../editor/types';
+import { resolveById } from './timeline-target';
 import { rejectUnknownFields } from './edit-item-fields';
 
 type OpResult = Record<string, unknown>;
@@ -19,12 +20,6 @@ const MEDIA_OP_UPDATE_KEYS: Record<string, true> = {
   sourceFilename: true,
 };
 
-function findItem(items: TimelineItem[], id: unknown): TimelineItem | null {
-  const q = String(id ?? '');
-  if (!q) return null;
-  return items.find((it) => it.id === q || it.id.startsWith(q)) ?? null;
-}
-
 /** Clip-level replace_media (bake shell) or relink_media (file-backed only). */
 export function validateMediaSourceUpdate(state: TimelineState, entry: Record<string, unknown>): OpResult {
   const op = String(entry.operation ?? '');
@@ -39,7 +34,7 @@ export function validateMediaSourceUpdate(state: TimelineState, entry: Record<st
   const unknown = rejectUnknownFields(entry, MEDIA_OP_UPDATE_KEYS);
   if (unknown) return { error: unknown, code: 'unknown-field' };
   const itemRef = entry.itemId ?? entry.id;
-  const item = findItem(state.items, itemRef);
+  const item = resolveById(state.items, itemRef, 'item');
   if (!item) {
     return { ok: false, error: `item not found: ${String(itemRef ?? '')}`, code: 'unknown-item' };
   }

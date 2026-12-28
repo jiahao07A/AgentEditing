@@ -1,6 +1,7 @@
 import { useContext, type ReactNode } from 'react';
 import { AbsoluteFill, Internals } from 'remotion';
-import { getCompiledTemplate } from '../template-host';
+import { getCompiledTemplate, type MgComponent } from '../template-host';
+import { TemplateTrackMuted } from '../template-react';
 import type { AspectFit, TimelineItem, Watermark } from './types';
 import { VisualClipSurface } from './TimelineMediaLayer';
 import { fontFamilyCss } from '../fonts/googleFontCatalog';
@@ -150,8 +151,9 @@ function MotionGraphicWindow({ item, children }: { item: TimelineItem; children:
   );
 }
 
-export function ItemLayer({ item, canvasW, canvasH, fit, borderRadius }: {
+export function ItemLayer({ item, canvasW, canvasH, fit, borderRadius, muted }: {
   item: TimelineItem;
+  muted: boolean;
   canvasW: number;
   canvasH: number;
   fit: AspectFit;
@@ -160,19 +162,9 @@ export function ItemLayer({ item, canvasW, canvasH, fit, borderRadius }: {
   const dw = item.width ?? 1920;
   const dh = item.height ?? 1080;
   const scale = fit === 'cover' ? Math.max(canvasW / dw, canvasH / dh) : Math.min(canvasW / dw, canvasH / dh);
+  let Template: MgComponent;
   try {
-    const Template = getCompiledTemplate(item.code ?? '');
-    return (
-      <VisualClipSurface item={item} fit={fit} canvasW={canvasW} canvasH={canvasH} borderRadius={borderRadius}>
-        <div style={{ position: 'absolute', inset: 0, display: 'flex', justifyContent: 'center', alignItems: 'center' }}>
-          <div style={{ width: dw, height: dh, position: 'relative', flexShrink: 0, transform: `scale(${scale})` }}>
-            <MotionGraphicWindow item={item}>
-              <Template item={{ props: item.props ?? {}, width: dw, height: dh }} />
-            </MotionGraphicWindow>
-          </div>
-        </div>
-      </VisualClipSurface>
-    );
+    Template = getCompiledTemplate(item.code ?? '');
   } catch (error) {
     return (
       <AbsoluteFill style={{ color: '#f88', fontFamily: 'monospace', fontSize: 20, padding: 40, whiteSpace: 'pre-wrap' }}>
@@ -180,4 +172,17 @@ export function ItemLayer({ item, canvasW, canvasH, fit, borderRadius }: {
       </AbsoluteFill>
     );
   }
+  return (
+    <VisualClipSurface item={item} fit={fit} canvasW={canvasW} canvasH={canvasH} borderRadius={borderRadius}>
+      <div style={{ position: 'absolute', inset: 0, display: 'flex', justifyContent: 'center', alignItems: 'center' }}>
+        <div style={{ width: dw, height: dh, position: 'relative', flexShrink: 0, transform: `scale(${scale})` }}>
+          <MotionGraphicWindow item={item}>
+            <TemplateTrackMuted.Provider value={muted}>
+              <Template item={{ props: item.props ?? {}, width: dw, height: dh }} />
+            </TemplateTrackMuted.Provider>
+          </MotionGraphicWindow>
+        </div>
+      </div>
+    </VisualClipSurface>
+  );
 }

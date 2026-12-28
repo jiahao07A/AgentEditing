@@ -1,5 +1,6 @@
 // KO dictionary (field fragmentation mirroring dict/en, key = Chinese original text).
 export default {
+  '动画内嵌的声音不会写入剪辑工程。请将需要保留的声音放到独立音轨。': '애니메이션에 포함된 소리는 편집 프로젝트에 저장되지 않습니다. 보존할 소리를 별도 오디오 트랙에 배치하세요.',
   '导出设置': '내보내기 설정',
   '发布工作台': '딜리버리 스튜디오',
   '关闭': '닫기',

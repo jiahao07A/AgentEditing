@@ -3,6 +3,7 @@ import type { MediaAsset, ProjectDoc, TimelineItem } from './types.js';
 import { activeTimeline } from './projectTypes.js';
 import { timelineDuration, timelineTrackIds, trackKind } from './timelineTypes.js';
 import { sourceRevisionOf } from './mediaSourceRevision.js';
+import { appendPoolAsset } from './mediaAssetUsage.js';
 
 export interface Placement {
   task: string;
@@ -52,7 +53,7 @@ export function registerSource(doc: ProjectDoc, source: SharedSource, selection:
     sharedSource: { id: source.id, stamp: source.stamp, selection },
   };
   if (doc.assets.some((a) => a.id === asset.id)) throw Error('工程素材版本已改变，请先核对');
-  return { doc: { ...doc, assets: [...doc.assets, asset] }, asset };
+  return { doc: appendPoolAsset(doc, asset), asset };
 }
 
 /** Edit a project-local usage record, never publish an asset into shared bins. */
@@ -128,10 +129,10 @@ export function reviewClip(doc: ProjectDoc, id: string, action: 'lock' | 'remove
 /** Rebuild each selected intent from its own dependencies. Never replay a cumulative document. */
 export function placeShared(doc: ProjectDoc, plan: Placement, manualTrack?: string): ProjectDoc {
   const { source, select, from, to, sourceIn, itemId, replace } = plan;
-  const t = activeTimeline(doc);
+  const { asset, doc: registered } = registerSource(doc, source, select);
+  const t = activeTimeline(registered);
   const { fps } = t;
   const duration = to - from;
-  const { asset, doc: registered } = registerSource(doc, source, select);
   const image = asset.kind === 'image';
   const agent = manualTrack === undefined;
   if (
@@ -224,5 +225,5 @@ export function placeShared(doc: ProjectDoc, plan: Placement, manualTrack?: stri
     items: old ? t.items.map((i) => (i === old ? item : i)) : [...t.items, item],
   };
   if (agent && timelineDuration(next) !== timelineDuration(t)) throw Error('不能改变口播总长');
-  return { ...registered, timelines: doc.timelines.map((timeline) => (timeline === t ? next : timeline)) };
+  return { ...registered, timelines: registered.timelines.map((timeline) => (timeline === t ? next : timeline)) };
 }

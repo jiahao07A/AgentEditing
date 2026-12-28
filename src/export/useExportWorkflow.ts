@@ -1,3 +1,4 @@
+import { workflowMediaSnapshot, nleMotionGraphics } from './nleExportPlan';
 import { useRef, useState, useSyncExternalStore } from 'react';
 import { useT } from '../i18n/locale';
 import { loadExportAutoQaPreference, saveExportAutoQaPreference } from './autoQa';
@@ -17,6 +18,7 @@ import {
 import type { ExportDestination } from './exportDestination';
 import { immutableExportSnapshot } from './exportMediaPlan';
 import { exportMediaExtension } from './exportMediaExtension';
+import { fitExportFilename } from '../media/fileName';
 import { materializeBlobMedia } from './materializeBlobMedia';
 import {
   createServerExporter,
@@ -94,25 +96,41 @@ function createWorkflowOperations(
   };
 }
 
-export function suggestedExportFilename(options: UseExportWorkflowOptions): string | undefined {
-  if (options.tab === 'video') return `${options.base}.${exportMediaExtension('video', options.codec)}`;
-  if (options.tab === 'audio') return `${options.base}.mp3`;
-  if (options.tab === 'subtitles') return `${options.base}.${options.subtitleFormat}`;
-  if (options.tab === 'xml' && !effectiveIncludeMg(options.includeMg, options.mgItems)) {
-    const suffix = options.nleFormat === 'fcp_xml_resolve' ? 'resolve' : 'premiere';
-    return `${options.base}-${suffix}.fcpxml`;
+export function exportFilePlan(options: UseExportWorkflowOptions) {
+  let suffix: string | undefined;
+  switch (options.tab) {
+    case 'video': suffix = `.${exportMediaExtension('video', options.codec)}`; break;
+    case 'audio': suffix = '.mp3'; break;
+    case 'subtitles': suffix = `.${options.subtitleFormat}`; break;
+    case 'xml':
+      if (!options.resolve) {
+        suffix = options.nleFormat === 'fcp_xml_resolve' ? '-resolve.fcpxml' : '-premiere.fcpxml';
+      }
+      break;
   }
-  return undefined;
+  const outputName = suffix && fitExportFilename(options.base, suffix);
+  const base = outputName && suffix ? outputName.slice(0, -suffix.length) : options.base;
+  const isXmlPackage = options.tab === 'xml' && effectiveIncludeMg(options.includeMg, options.mgItems);
+  const suggestedFilename = isXmlPackage ? undefined : outputName;
+  return { base, outputName, suggestedFilename, label: suggestedFilename ?? fitExportFilename(options.base, `-${options.tab}`) };
+}
+
+export function suggestedExportFilename(options: UseExportWorkflowOptions): string | undefined {
+  return exportFilePlan(options).suggestedFilename;
 }
 
 function snapshotWorkflowOptions(options: UseExportWorkflowOptions): UseExportWorkflowOptions {
+  const state = immutableExportSnapshot(options.state);
+  const mgItems = options.tab === 'xml' || options.tab === 'mg'
+    ? nleMotionGraphics(state, options.includeHiddenTracks)
+    : [];
   return Object.freeze({
     ...options,
-    includeMg: effectiveIncludeMg(options.includeMg, options.mgItems),
-    state: immutableExportSnapshot(options.state),
+    includeMg: effectiveIncludeMg(options.includeMg, mgItems),
+    state,
     ...(options.project ? { project: immutableExportSnapshot(options.project) } : {}),
     subtitleCaptions: immutableExportSnapshot(options.subtitleCaptions),
-    mgItems: immutableExportSnapshot(options.mgItems),
+    mgItems,
   });
 }
 
@@ -161,7 +179,8 @@ export function useExportWorkflow(options: UseExportWorkflowOptions, exportJobs:
   const [setupError, setSetupError] = useState<string | null>(null);
   const browserAbortRef = useRef<AbortController | null>(null);
   const [autoQaEnabled, setAutoQaEnabled] = useState(() => loadExportAutoQaPreference().enabled);
-  const destinationState = useExportDestination(suggestedExportFilename(options));
+  const files = exportFilePlan(options);
+  const destinationState = useExportDestination(files.suggestedFilename);
   const jobSnapshot = useSyncExternalStore(exportJobs.subscribe, exportJobs.getSnapshot, exportJobs.getSnapshot);
   const viewedJob = viewedJobId ? jobSnapshot.jobs.find((job) => job.id === viewedJobId) : undefined;
   const state = viewedJob ?? EMPTY_WORKFLOW;
@@ -185,22 +204,27 @@ export function useExportWorkflow(options: UseExportWorkflowOptions, exportJobs:
         return;
       }
     }
-    const filename = suggestedExportFilename(options) ?? `${options.base}-${options.tab}`;
+    let capturedDestination = destinationState.destination;
+    if (options.resolve && capturedDestination.type !== 'desktop-directory') {
+      try {
+        const selected = await destinationState.chooseDestination();
+        if (!selected) return;
+        capturedDestination = selected;
+      } catch (error) {
+        setSetupError(exportDestinationErrorMessage(error, t));
+        return;
+      }
+    }
     let targetPath: string;
     try {
-      targetPath = exportDestinationTargetPath(destinationState.destination, filename);
+      targetPath = exportDestinationTargetPath(capturedDestination, files.label);
     } catch (error) {
       setSetupError(exportDestinationErrorMessage(error, t));
       return;
     }
     setSetupError(null);
-    let capturedOptions = snapshotWorkflowOptions(options);
-    const mediaPlanSnapshot = capturedOptions.project
-      ? {
-          ...capturedOptions.project,
-          activeTimelineId: capturedOptions.timelineId ?? capturedOptions.project.activeTimelineId,
-        }
-      : capturedOptions.state;
+    let capturedOptions = snapshotWorkflowOptions({ ...options, base: files.base });
+    const mediaPlanSnapshot = workflowMediaSnapshot(capturedOptions);
     // The shared materialization preflight returns only a fully renderable
     // selected-timeline closure; any failed reachable blob rejects before a job.
     try {
@@ -209,9 +233,8 @@ export function useExportWorkflow(options: UseExportWorkflowOptions, exportJobs:
       setSetupError(exportDestinationErrorMessage(error, t));
       return;
     }
-    const capturedDestination = destinationState.destination;
     const jobId = exportJobs.start({
-      label: filename,
+      label: files.label,
       targetPath,
       async execute({ signal, setters }) {
         const operations = createWorkflowOperations(
@@ -280,6 +303,7 @@ export function useExportWorkflow(options: UseExportWorkflowOptions, exportJobs:
     error: state.error ?? setupError,
     failure: state.failure,
     jobs: jobSnapshot.jobs,
+    outputName: files.outputName,
     progress: state.progress,
     qa: state.qa,
     renderEngine: state.renderEngine,

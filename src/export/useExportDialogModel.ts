@@ -1,3 +1,4 @@
+import { nleMotionGraphics } from './nleExportPlan';
 import { useEffect, useMemo, useState, useSyncExternalStore, type Dispatch, type SetStateAction } from 'react';
 import type { CaptionsData } from '../captions/types';
 import type { IconName } from '../components/icons';
@@ -34,7 +35,6 @@ import {
   type QualityMode,
 } from '../media/qualityPolicy';
 import type { ExportDestination } from './exportDestination';
-import { exportMediaExtension } from './exportMediaExtension';
 import type { ExportEngineInfo, ExportEngineReason } from './exportWorkflowTypes';
 import {
   effectiveIncludeMg,
@@ -126,6 +126,9 @@ export interface ExportDialogModel {
   nleFormat: 'fcp_xml' | 'fcp_xml_resolve';
   setNleFormat: Dispatch<SetStateAction<'fcp_xml' | 'fcp_xml_resolve'>>;
   includeMg: boolean;
+  resolve: import('./ResolveOptions').ResolveControls;
+  includeHiddenTracks: boolean;
+  setIncludeHiddenTracks: Dispatch<SetStateAction<boolean>>;
   setIncludeMg: Dispatch<SetStateAction<boolean>>;
   mgItems: TimelineItem[];
   base: string;
@@ -180,17 +183,6 @@ function useSubtitleSettings(state: TimelineState): ExportSubtitleSettings {
   };
 }
 
-function outputName(base: string, tab: ExportTab, video: ExportVideoSettings, subtitles: ExportSubtitleSettings, nleFormat: 'fcp_xml' | 'fcp_xml_resolve', mgOutput: string): string {
-  if (tab === 'video') {
-    return `${base}.${exportMediaExtension('video', video.codec)}`;
-  }
-  if (tab === 'audio') return `${base}.mp3`;
-  if (tab === 'subtitles') return `${base}.${subtitles.format}`;
-  if (tab === 'xml') return `${base}-${nleFormat === 'fcp_xml_resolve' ? 'resolve' : 'premiere'}.fcpxml`;
-  if (tab === 'jianying') return `${base}-jianying`;
-  return mgOutput;
-}
-
 export function useExportDialogModel({ state, project, projectId, projectName, exportJobs, onClose }: {
   state: TimelineState;
   project: ProjectDoc;
@@ -206,16 +198,25 @@ export function useExportDialogModel({ state, project, projectId, projectName, e
   const subtitles = useSubtitleSettings(state);
   const [nleFormat, setNleFormat] = useState<'fcp_xml' | 'fcp_xml_resolve'>('fcp_xml');
   const [includeMg, setIncludeMg] = useState(DEFAULT_INCLUDE_MG);
-  const mgItems = useMemo(() => state.items.filter((item) => item.kind === 'motion-graphic'), [state.items]);
+  const [mode, setMode] = useState<import('./ResolveOptions').HandoffMode>(null);
+  const [fallback, setFallback] = useState(true);
+  const [open, setOpen] = useState(false);
+  const [ready, setReady] = useState(false);
+  const handoff = tab === 'xml' && nleFormat === 'fcp_xml_resolve' ? mode : null;
+  const [includeHiddenTracks, setIncludeHiddenTracks] = useState(false);
+  const includeHidden = tab === 'xml' && includeHiddenTracks;
+  const mgItems = useMemo(() => nleMotionGraphics(state, includeHidden), [state, includeHidden]);
   const includeAvailableMg = effectiveIncludeMg(includeMg, mgItems);
   const base = sanitizeFileName(projectName, 'export');
   const workflow = useExportWorkflow({
     state, project, timelineId: project.activeTimelineId, projectId, projectName, base, tab, codec: video.codec, resolution: video.resolution,
     fps: video.fps, requestedVideoBitrate: video.requestedBitrate,
     subtitleFormat: subtitles.format, subtitleCaptions: subtitles.captions,
-    nleFormat, includeMg: includeAvailableMg, mgItems, onClose,
+    resolve: handoff ? { fallback, direct: handoff === 'direct', openInResolve: open } : undefined,
+    nleFormat, includeHiddenTracks: includeHidden, includeMg: includeAvailableMg, mgItems, onClose,
   }, exportJobs);
-  const name = outputName(base, tab, video, subtitles, nleFormat, t('{n} 个透明 MOV 文件', { n: mgItems.length }));
+  const name = handoff ? t('{base}-Resolve（交接目录）', { base })
+    : workflow.outputName ?? (tab === 'jianying' ? `${base}-jianying` : t('{n} 个透明 MOV 文件', { n: mgItems.length }));
   const qualityTag = qualityMode === 'master' ? ` · ${t('画质优先')}` : '';
   const codecLabel = video.codec === 'prores'
     ? 'MOV · ProRes 422 HQ'
@@ -224,11 +225,12 @@ export function useExportDialogModel({ state, project, projectId, projectName, e
     ? t('母带')
     : `${(video.resolvedBitrate / 1_000_000).toFixed(1)} Mbps`;
   const videoSummary = `${codecLabel} · ${video.dimensions.width}×${video.dimensions.height} · ${video.fps} fps · ${rateLabel}${qualityTag}`;
-  const disabled = !!workflow.busy
+  const disabled = !!workflow.busy || (!!handoff && !ready)
     || (tab === 'subtitles' && !subtitles.captions)
     || (tab === 'mg' && mgItems.length === 0);
   return {
-    tab, setTab, video, subtitles, nleFormat, setNleFormat, includeMg, setIncludeMg,
+    tab, setTab, video, subtitles, nleFormat, setNleFormat, includeMg, setIncludeMg, includeHiddenTracks, setIncludeHiddenTracks,
+    resolve: { mode: handoff, busy: !!workflow.busy, setReady, setMode, open, setOpen, fallback, setFallback },
     mgItems, base, outputName: name, videoSummary, workflow, disabled,
     qualityMode, setQualityMode,
   };

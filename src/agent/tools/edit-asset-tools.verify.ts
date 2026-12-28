@@ -17,7 +17,7 @@ function makeCtx(assets: MediaAsset[], items: TimelineItem[]): { ctx: AgentConte
     editMediaAsset: (...args: unknown[]) => { calls.push({ fn: 'editMediaAsset', args }); },
     removeMediaAsset: (...args: unknown[]) => { calls.push({ fn: 'removeMediaAsset', args }); },
   };
-  const ctx = { getDoc: () => ({ assets }), getState: () => ({ items }), commands } as unknown as AgentContext;
+  const ctx = { getDoc: () => ({ assets, timelines: [{ items }] }), getState: () => ({ items }), commands } as unknown as AgentContext;
   return { ctx, calls };
 }
 

@@ -183,6 +183,7 @@ jobs:
         env:
           CC_SMOKE: '1'
           CC_SMOKE_RENDER: '1'
+          CC_SMOKE_OGRAF: '1'
           CC_SMOKE_MCP_RECOVERY: '1'
           CC_SMOKE_RENDERER_RECOVERY: '1'
         run: |

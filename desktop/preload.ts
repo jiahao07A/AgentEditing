@@ -65,6 +65,7 @@ export interface DesktopExportDirectoryGrant {
 
 export interface DesktopExportFileGrant extends DesktopExportDirectoryGrant {
   readonly filename: string;
+  readonly directoryId: string;
 }
 
 export interface DesktopUpdateApi {
@@ -88,6 +89,7 @@ export interface DesktopInferenceApi {
 
 
 export interface OpenChatCutDesktopApi {
+  resolveHandoff: import('../shared/resolve-handoff.ts').ResolveDesktopApi;
   getPathForFile(file: File): string | undefined;
   platform: NodeJS.Platform;
   detectCodex(): Promise<boolean>;
@@ -145,7 +147,27 @@ async function invokeDesktopUpdate(
   return state;
 }
 
+async function invokeResolveJob<T>(channel: string, id: string,
+  listener: (update: import('../shared/resolve-handoff.ts').HandoffProgress) => void, ...args: unknown[]): Promise<T> {
+  const progress = (_event: IpcRendererEvent, job: string, update: import('../shared/resolve-handoff.ts').HandoffProgress) => {
+    if (job === id) listener(update);
+  };
+  ipcRenderer.on('ae:resolve-progress', progress);
+  try {
+    return await ipcRenderer.invoke(channel, id, ...args);
+  } finally {
+    ipcRenderer.removeListener('ae:resolve-progress', progress);
+  }
+}
+
 const api: OpenChatCutDesktopApi = {
+  resolveHandoff: {
+    deliver: (id, listener) => invokeResolveJob('ae:resolve-deliver', id, listener),
+    importPackage: (id, listener) => invokeResolveJob('ae:resolve-import', id, listener),
+    check: (request, id) => ipcRenderer.invoke('ae:resolve-check', request, id),
+    cancel: id => ipcRenderer.invoke('ae:resolve-cancel', id),
+    run: (id, request, listener) => invokeResolveJob('ae:resolve-handoff', id, listener, request),
+  },
   getPathForFile: (file) => webUtils.getPathForFile(file) || undefined,
   platform: process.platform,
   detectCodex: () => ipcRenderer.invoke('openchatcut:codex', 'detect'),

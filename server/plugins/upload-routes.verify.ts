@@ -4,6 +4,7 @@ import { link, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/p
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { Readable } from 'node:stream';
+import { DatabaseSync } from 'node:sqlite';
 import {
   DeleteObjectCommand,
   GetObjectCommand,
@@ -222,6 +223,117 @@ try {
   await jsonResponse(await editorFetch(deleteUrl, { method: 'DELETE' }));
   await assertMissing(managed, 'deleting a managed hardlink removes only the library name');
   assert.equal(await readFile(original, 'utf8'), 'original');
+
+  // A project document or snapshot may only retain the live derivative.
+  const projectStore = await import('../storage/sqlite-store.ts');
+  // Another tab may save references after the cleanup dialog listed a file.
+  // The deleting client is not the authority, even if its snapshot was fresh.
+  const direct = 'direct-source.mp4';
+  const snapshotFile = 'sound edit.wav';
+  const proxy = 'active-take.alpha.webm';
+  const remote = new DatabaseSync(projectStore.storePath());
+  try {
+    await writeFile(join(directory, direct), 'original video');
+    await writeFile(join(directory, snapshotFile), 'isolated voice');
+    await writeFile(join(directory, proxy), 'active proxy');
+    const remove = (name: string) => editorFetch(`${origin}/upload?name=${encodeURIComponent(name)}`, { method: 'DELETE' });
+    const assertProtected = async (name: string, contents: string) => {
+      const result = await remove(name);
+      assert.equal(result.status, 409, 'protected direct upload ' + name);
+      assert.match(await result.text(), /仍在使用/);
+      assert.equal(await readFile(join(directory, name), 'utf8'), contents);
+    };
+    await projectStore.sqliteWriteEntry('project:direct', {
+      version: 999, items: [{ src: '/media/uploads/direct-source.mp4?version=1#t=0' }],
+    });
+    await assertProtected(direct, 'original video');
+    // Write from another SQLite connection after the first ownership check.
+    remote.prepare('INSERT INTO kv(k,v) VALUES (?,?)').run('versions:remote', JSON.stringify([{
+      doc: { items: [{ denoisedSrc: '/media/uploads/sound%20edit.wav' }] },
+    }]));
+    await assertProtected(snapshotFile, 'isolated voice');
+    await projectStore.sqliteWriteEntry('project:direct', { items: [
+      { src: '/media/uploads/active-take.alpha.webm' },
+    ] });
+    await assertProtected(proxy, 'active proxy');
+    if (process.platform === 'win32') {
+      const alias = await remove('ACTIVE-TAKE.ALPHA.WEBM');
+      assert.equal(alias.ok, false);
+    }
+    const draftDoc = { assets: [{ src: '/media/uploads/direct-source.mp4' }] };
+    for (const [key, value] of [
+      ['external-proposal:draft', { status: 'drafting', draftCheckpoint: { draftDoc } }],
+      ['external-proposal:draft', { status: 'awaiting_review', proposal: { resultState: draftDoc } }],
+      ['proposal:draft', { phase: 'prepared', proposal: { baseDoc: draftDoc } }],
+      ['agent-session-proposal:draft:v2', { phase: 'applying', application: { resultDoc: draftDoc } }],
+      ['offline-edit-session:draft', { draftDoc }],
+      ['chat:draft', { changeLog: [{ beforeDoc: draftDoc }] }],
+      ['agent-session-chat:draft:v2', { changeLog: [{ rollbackable: true, beforeDoc: draftDoc }] }],
+    ] as const) {
+      await projectStore.sqliteWriteEntry(key, value);
+      await assertProtected(direct, 'original video');
+      await projectStore.sqliteDeleteEntry(key);
+    }
+    await projectStore.sqliteWriteEntry('external-proposal:draft', { status: 'cancelled', proposal: { baseDoc: draftDoc } });
+    await projectStore.sqliteWriteEntry('proposal:draft', { phase: 'settled', proposal: { baseDoc: draftDoc } });
+    await projectStore.sqliteWriteEntry('chat:draft', {
+      messages: [{ text: draftDoc.assets[0]!.src }], changeLog: [{ rollbackable: false, beforeDoc: draftDoc }],
+    });
+    const runtimeKey = 'agent-session-runtime:draft:session2';
+    const indexes = [];
+    for (const [artifactId, draftBody] of [
+      ['base', { version: 1, kind: 'base', text: '', content: '', askOnly: false, references: [], baseDoc: {
+        assets: [], timelines: [{ items: [{ id: 'speech', src: '/media/uploads/unrelated-source.mp4' }] }],
+      } }],
+      ['tool', { version: 1, kind: 'tool', name: 'isolate_voice', toolCallId: 'voice', argsDigest: 'digest',
+        args: {}, result: { src: draftDoc.assets[0]!.src },
+        actions: [{ type: 'setItemDenoise', id: 'speech', denoisedSrc: '/media/uploads/sound%20edit.wav' }] }],
+    ] as const) {
+      const body = JSON.stringify(draftBody);
+      const record = { projectId: 'draft', artifactId, runId: 'run', kind: 'server-run-draft',
+        bodySha256: createHash('sha256').update(body).digest('hex'), createdAt: 1, originalBytes: Buffer.byteLength(body),
+        originalChars: body.length, binaryOmitted: false, redacted: false };
+      indexes.push(record);
+      await projectStore.sqliteWriteEntry('agent-session-artifact:draft:session2:' + artifactId, { ...record, body, version: 1 });
+    }
+    const runtime = { version: 1, durability: 'local-sidecar', projectId: 'draft', sessionGeneration: 'session2',
+      updatedAt: 1, revision: 1, approvals: [], checkpoints: [], artifacts: indexes,
+      runs: [{ projectId: 'draft', runId: 'run', status: 'running', artifactIds: ['base', 'tool'] }] };
+    await projectStore.sqliteWriteEntry('agent-session-generation:draft', { version: 1, generation: 'session2', clearedAt: 1 });
+    await projectStore.sqliteWriteEntry(runtimeKey, runtime);
+    assert.equal((await remove(direct)).ok, true, 'tool output cannot protect an unrelated file');
+    remote.prepare('DELETE FROM kv WHERE k=?').run('versions:remote');
+    await assertProtected(snapshotFile, 'isolated voice');
+    await projectStore.sqliteWriteEntry('agent-session-generation:draft', { version: 1, generation: 'session3', clearedAt: 2 });
+    const { assertUploadNotReferenced } = await import('../upload-derived-ownership.ts');
+    assert.doesNotThrow(() => assertUploadNotReferenced(snapshotFile), 'cleared session artifacts no longer own files');
+    await projectStore.sqliteWriteEntry('agent-session-generation:draft', { version: 1, generation: 'session2', clearedAt: 3 });
+    await assertProtected(snapshotFile, 'isolated voice');
+    await projectStore.sqliteWriteEntry(runtimeKey, { ...runtime, runs: [{ ...runtime.runs[0], status: 'completed' }] });
+    assert.equal((await remove(snapshotFile)).ok, true, 'another connection can release an obsolete reference');
+  } finally {
+    remote.close();
+    await projectStore.sqliteDeleteEntry('project:direct');
+    await projectStore.sqliteDeleteEntry('versions:remote');
+    await projectStore.sqliteDeleteProjectEntries('draft');
+  }
+  const camera = join(directory, 'active-camera.jpg');
+  const alphaMaster = join(directory, 'snapshot-transparent.mov');
+  await writeFile(camera, 'original still');
+  await writeFile(alphaMaster, 'original movie');
+  await projectStore.sqliteWriteEntry('project:derived-safety', { version: 999, assets: [{ src: '/media/uploads/active-camera.preview.jpg' }] });
+  await projectStore.sqliteWriteEntry('versions:derived-safety', [{ doc: { items: [{ src: '/media/uploads/snapshot-transparent.alpha.webm' }] } }]);
+  try {
+    for (const name of ['active-camera.jpg', 'snapshot-transparent.mov']) {
+      const protectedResult = await editorFetch(`${origin}/upload?name=${name}`, { method: 'DELETE' });
+      assert.equal(protectedResult.status, 409);
+      assert.match(await protectedResult.text(), /仍通过预览使用/);
+      assert.ok((await stat(join(directory, name))).size > 0);
+    }
+  } finally {
+    await projectStore.sqliteDeleteEntry('project:derived-safety');
+    await projectStore.sqliteDeleteEntry('versions:derived-safety');
+  }
 
   const handoffScope: ImportTokenScope = {
     sessionId: 'sess-upload-route',

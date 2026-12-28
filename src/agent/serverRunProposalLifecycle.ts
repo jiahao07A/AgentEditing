@@ -178,6 +178,7 @@ async function persistToolAction(
   if (!turn || turn.runId !== input.runId) {
     throw new Error('Server run proposal state is unavailable.');
   }
+  if (turn.landingConflict) throw new Error(turn.landingConflict);
   if (ref.current.seenToolCalls.has(input.toolCallId)) return 'none';
   if (input.error === undefined && !isFailedToolResult(input.result) && input.actions.length) {
     replayActions(turn.draft.getDoc(), input.actions);
@@ -197,9 +198,11 @@ async function persistToolAction(
   // Pool imports land now, not when the run ends: the file is already on disk and the
   // model reads the pool back on its next step, so the user sees it at the same time.
   if (turn.persistentOps.length) await commitPersistentOperations(turn);
+  if (turn.landingConflict) throw new Error(turn.landingConflict);
   if (turn.liveEdits && turn.ops.length) {
     try {
       await landLiveEdits(turn, input, projectId);
+      if (turn.landingConflict) throw new Error(turn.landingConflict);
       if (!turn.liveEdits && turn.ops.length && input.actions.some((a) => a.type === 'tl.broll'))
         return 'queued';
     } catch (error) {
@@ -271,14 +274,24 @@ async function finalizeCompletedTurn(
   if (!committed) {
     await settleServerRun(turn.projectId, input.runId, {
       status: 'failed',
-      summary: 'server run persistent operations failed',
+      summary: turn.landingConflict ?? 'server run persistent operations failed',
     });
     return 'finalized';
   }
   turn.persistentOps = [];
   turn.persistentBeforeDoc = null;
-  if (turn.liveEdits && turn.ops.length) await landProposedOperations(turn);
+  if (turn.liveEdits && turn.ops.length) {
+    try {
+      await landProposedOperations(turn);
+    } catch (error) {
+      if (!turn.landingConflict) throw error;
+    }
+  }
   finalizeRunSession(turn);
+  if (turn.landingConflict) {
+    await settleServerRun(turn.projectId, input.runId, { status: 'failed', summary: turn.landingConflict });
+    return 'finalized';
+  }
   if (!turn.ops.length) {
     // A run may legitimately end with no proposed edits (pure reads, or only
     // pool imports committed above). toolCallCount counts only tools that

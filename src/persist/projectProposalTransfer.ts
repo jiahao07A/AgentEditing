@@ -1,4 +1,6 @@
 import { isProjectStoreRecord } from '../../shared/project-store-validation';
+import { isProposalStale } from '../agent/proposal';
+import type { MediaAsset, ProjectDoc } from '../editor/types';
 import {
   loadProposalRecord,
   parseStoredProposalRecord,
@@ -45,6 +47,33 @@ export function includeProposalUploadSrcs(
   return [...srcs];
 }
 
+/** Pins may live in timeline results, application snapshots or nested actions. */
+export function proposalSharedAssets(record?: StoredProposalRecord): MediaAsset[] {
+  if (!record) return [];
+  const found: MediaAsset[] = [];
+  const pending: unknown[] = [record];
+  while (pending.length) {
+    const value = pending.pop();
+    if (Array.isArray(value)) { pending.push(...value); continue; }
+    if (!isProjectStoreRecord(value)) continue;
+    if (typeof value.src === 'string' && typeof value.id === 'string'
+        && isProjectStoreRecord(value.sharedSource) && typeof value.sharedSource.stamp === 'string') {
+      found.push(value as unknown as MediaAsset);
+    }
+    for (const entry of Object.values(value)) pending.push(entry);
+  }
+  return found;
+}
+
+export function guardProposalFreshness(
+  record: StoredProposalRecord | undefined,
+  wasStale: boolean,
+  doc: ProjectDoc,
+): void {
+  if (record && wasStale && !isProposalStale(record.proposal, doc)) {
+    throw Error('草案基线在媒体迁移前已过期，请先处理草案再迁移工程');
+  }
+}
 
 export function portableProposalRecord(
   raw: unknown,

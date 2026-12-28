@@ -8,7 +8,7 @@ import { executeTool } from '../tools';
 import { saveAgentSettings, DEFAULT_AGENT_SETTINGS, type SharedMediaAccess } from '../settings/agentSettings';
 import { validateExternalInvocation } from '../external-tool-schemas';
 import { requestedTarget, requestedSelects, requestedRange, requestedSource } from './intent';
-import { folderSelects } from './session';
+import { folderSelects, sessionTask } from './session';
 import { commitProposalDocument } from '../proposal-commit';
 import { applyToolActions } from '../serverRunProposalRecovery';
 import { landProposedOperations, type AgentTurn } from '../useAgentRun';
@@ -21,8 +21,9 @@ import {
   reviewExternalEditSession,
 } from '../external-edit-session';
 import { commitExternalProposal } from '../external-proposal-apply';
+import { storedExternalSession } from '../external-bridge-session';
 import { restoreRound } from './commit';
-import { taskFor, revoke, backgroundGaps } from './task';
+import { taskFor, revoke, backgroundGaps, brollRestartRequired, canPlace } from './task';
 import { projectServerRunToolResult } from '../serverRunToolResult';
 import { batches, points, evidence } from './workflow';
 import { shotOperations } from '../proposal';
@@ -65,19 +66,131 @@ assert.throws(() => requestedSelects('精选「夜景」另行处理'));
 const protectedSpan = requestedRange('只配第4-12秒，第7-9秒保持原样', 30)!;
 assert.equal(protectedSpan.spans[0]?.keep, false);
 assert.equal(protectedSpan.spans[1]?.keep, true);
+for (const text of [
+  '只配第4-12秒，保留第7-9秒原画', '只配第4-12秒，跳过第7-9秒', '只配第4-12秒，保留第7-9秒',
+  '只配第4-12秒，但请保留第7-9秒', '只配第4-12秒，别动第7-9秒', '只配第4-12秒，避免改动第7-9秒',
+]) {
+  assert.deepEqual(requestedRange(text, 30), protectedSpan, text);
+}
+assert.equal(requestedRange('只配第4-7秒，保留本人；第9-12秒配远景', 30)?.spans[0]?.keep, true);
 assert.equal(requestedRange('只配第4-12秒，保留原声、字幕和总长', 30)?.spans[0]?.keep, false);
+for (const request of [
+  '只配 4-12 秒，保留原声，5 秒这帧不要覆盖', '只配 4-12 秒，跳过第 150 帧',
+  '只配 4-12 秒，00:05 保留原画', '只配 4-12 秒，从 8 秒开始不要覆盖', '保留 5 秒处的画面',
+]) assert.throws(() => requestedRange(request, 30), /完整剪辑范围/, request);
+assert.equal(requestedRange('只配 4-12 秒，每段 3 秒，第 5 秒对准动作', 30)?.spans[0]?.keep, false);
+assert.equal(requestedRange('制作 9:16 竖屏口播，只配 4-12 秒', 30)?.spans[0]?.keep, false);
 assert.equal(requestedRange('第4–7秒不需要补画面，第9–12秒配远景', 30)?.spans[0]?.keep, true);
 assert.equal(requestedRange('只配第4–12秒，第7–9秒暂待确认', 30)?.spans[1]?.keep, true);
 assert.deepEqual(requestedSelects('不要用精选雨夜。').excluded, ['雨夜']);
 for (const text of ['第4–7秒，保留本人；第9–12秒配远景', '第4–7秒不要配画面', '跳过第4–7秒', '第4–7秒留白']) {
   assert.equal(requestedRange(text, 30)?.spans[0]?.keep, true, text);
 }
+const firstTenRequests = [
+  '只给口播前十秒配片，十秒以后保留原画，自动应用',
+  'Only add B-roll to the first 10 seconds. Automatically apply.',
+  '只配最初的10秒',
+  '只给开头的十秒配片',
+  '起始十秒配画面',
+  '只在头10秒配片',
+  '只在最开始的 10 秒配片',
+];
+for (const request of firstTenRequests) {
+  const requested = requestedRange(request, 30);
+  assert.equal(requested?.from, 0, request);
+  assert.equal(requested?.to, 300, request);
+  assert.ok(requested?.spans.some(span => !span.keep && span.from === 0 && span.to === 300), request);
+}
+assert.deepEqual(requestedRange('Only add B-roll between 2 and 12 seconds. Keep 4 to 6 seconds unchanged.', 30), {
+  from: 60, to: 360, spans: [{ from: 60, to: 360, keep: false }, { from: 120, to: 180, keep: true }],
+});
+assert.deepEqual(requestedRange('只配第四至第十二秒，保留第七至第九秒原画。', 30), protectedSpan);
+const ambiguousTimes = [
+  '只配口播前半段，后半段原样保留',
+  '只配开头十几秒，后面保留原画',
+  '只配前一两秒',
+  '只配前十来秒',
+  '只配前10多秒',
+  'Only edit the first few seconds and leave the rest untouched.',
+  'Add B-roll from 2 to 12 seconds, but skip the frame at 5 seconds.',
+  'Add B-roll only before 00:10.',
+  'Add B-roll from 00:02 to 00:10.',
+  'Add B-roll from 00:02 to 10 seconds.',
+  'Cover the opening fifteen seconds.',
+  'Add B-roll at 5s.',
+  '只配第一分钟至第二分钟',
+  '只配10秒',
+  '仅配片十秒',
+  '请只用五秒补画面',
+  '尾部的10秒配片',
+  '只配最后十秒',
+  '最初几秒配片',
+  '头十来秒配画面',
+  '请在0-12秒配片，末尾的三秒保留',
+  '只在00:05补画面，剩余部分维持原样',
+  '仅在00:05处加个镜头',
+  '只在00:05:00配片',
+  '在 ０１：０９ 处补配画面',
+  '只在开场处配片，其余镜头不动',
+  '给9:16竖屏视频的00:05补一个画面',
+  '制作9:16竖屏视频只在9:16处补画面',
+  '只在9:16处给竖屏口播配片',
+  '在9:16的地方给竖屏视频加个镜头',
+  '只在9:16配片，原画幅9:16',
+  '0–10秒配片，3:45原样保留',
+];
+for (const request of ambiguousTimes) {
+  assert.throws(() => requestedRange(request, 30), /完整剪辑范围/, request);
+}
+assert.equal(requestedRange('全程给口播配片，保留原声和字幕，每段约三秒，自动应用', 30), undefined);
+assert.equal(requestedRange('每个镜头只用三秒，给整个口播配片', 30), undefined);
+assert.equal(requestedRange('只换最后一个镜头，先看草案', 30), undefined);
+assert.equal(requestedRange('保持 9:16 竖屏，给整条口播配片', 30), undefined);
+assert.equal(requestedRange('给宽高比为 9:16 的口播配片', 30), undefined);
+assert.equal(requestedRange('Add B-roll throughout. Keep the original audio. Use 3-second clips.', 30), undefined);
 const kv = new Map<string, string>();
 Object.defineProperty(globalThis, 'localStorage', {
   configurable: true,
   value: { getItem: (k: string) => kv.get(k) ?? null, setItem: (k: string, v: string) => kv.set(k, v) },
 });
 const policy = (sharedMedia: SharedMediaAccess) => saveAgentSettings({ ...DEFAULT_AGENT_SETTINGS, sharedMedia });
+async function verifyRequestedRangeSession() {
+  policy('off');
+  const doc = docFromTimeline({
+    fps: 30, width: 320, height: 180, selectedId: null,
+    items: [{ id: 'voice', track: 'V1', startFrame: 0, durationInFrames: 600, kind: 'solid', name: '本人' }],
+  });
+  const context = (request: string) => ({
+    ...makeDraft(doc), getProjectId: () => projectId, templates: [], audio: [], getCreativeMode: () => null,
+    getApprovalMode: () => 'auto' as const,
+    brollOwner: { id: crypto.randomUUID(), live: () => doc, external: false, request },
+  });
+  const projectId = crypto.randomUUID();
+  for (const request of firstTenRequests) {
+    const ctx = context(request);
+    await assert.rejects(sessionTask(ctx, 'search_media', { from: 0, to: 600, timedByUser: true }), /用户指定的时间范围/);
+    assert.equal(taskFor(projectId), undefined);
+    const task = await sessionTask(ctx, 'search_media', { timedByUser: true });
+    assert.equal(task.scope.auto, true);
+    assert.equal(canPlace(task.scope, 299, 300), true);
+    assert.equal(canPlace(task.scope, 299, 301), false);
+    assert.equal(canPlace(task.scope, 360, 390), false);
+    const result = await executeTool('search_media', {
+      query: '口播', broll: { shots: [{ id: 'outside', from: 360, to: 390, line: '口播', query: '口播' }] },
+    }, ctx) as { error?: string };
+    assert.match(result.error ?? '', /授权范围无效/);
+    assert.equal(task.shots.length, 0);
+    revoke(projectId);
+  }
+  for (const request of ambiguousTimes) {
+    await assert.rejects(sessionTask(context(request), 'search_media', { from: 0, to: 600 }), /完整剪辑范围/);
+    assert.equal(taskFor(projectId), undefined);
+  }
+  const unrestricted = await sessionTask(context('给整个口播配片，保留原声和字幕'), 'search_media', {});
+  assert.equal(canPlace(unrestricted.scope, 360, 390), true);
+  assert.equal(canPlace(unrestricted.scope, 599, 600), true);
+  revoke(projectId);
+}
 const bins = emptyBins();
 bins.folders.push(
   { id: 'city', name: '城市' },
@@ -132,6 +245,7 @@ globalThis.fetch = async (url, init) => {
   assert.equal(url, '/render-still');
   return Response.json({ frames: data.frames.map((frame: number) => ({ frame, base64: huge ? 'x'.repeat(90 * 1024) : 'fixture' })) });
 };
+await verifyRequestedRangeSession();
 for (const fps of [30, 25]) {
   const base = docFromTimeline({
     fps,
@@ -205,7 +319,8 @@ for (const fps of [30, 25]) {
       assert.equal(placed().sharedSelect?.id, bins.selects[0]!.id);
       const copied = structuredClone(manual.getDoc());
       const imported = copied.assets[0]!;
-      const sha256 = 'a'.repeat(64);
+      const fresh = new Blob(['online footage'], { type: 'video/mp4' });
+      const sha256 = await sha256Blob(fresh);
       imported.sharedSource!.transferHash = sha256;
       const entries = [{ src: imported.src, sha256 }];
       await bindCarriedSources(copied, entries, async () => ({ stamp: 'copy', hash: sha256 }));
@@ -225,8 +340,7 @@ for (const fps of [30, 25]) {
       };
       await pinPortableSources(copied, new Map(), async () => { throw Error('offline'); });
       await exportCopy(false);
-      const fresh = new Blob(['online footage'], { type: 'video/mp4' });
-      await pinPortableSources(copied, new Map(), async () => ({ stamp: 'copy', hash: await sha256Blob(fresh) }));
+      await pinPortableSources(copied, new Map(), async () => ({ stamp: 'copy', hash: sha256 }));
       const original = globalThis.fetch;
       try {
         globalThis.fetch = async (src) => {
@@ -234,11 +348,58 @@ for (const fps of [30, 25]) {
           return new Response(fresh);
         };
         await exportCopy(true);
+        // Reusing the same address cannot replace an already verified source.
+        await pinPortableSources(copied, new Map(), async () => ({ stamp: 'copy', hash: await sha256Blob(blob) }));
+        assert.equal(imported.sharedSource!.transferHash, sha256);
+        globalThis.fetch = async () => new Response(blob);
+        await exportCopy(false);
+        await putMediaBlob(imported.src, fresh, { name: imported.name });
+        await exportCopy(true);
       } finally {
         globalThis.fetch = original;
       }
-      await pinPortableSources(copied, new Map(), async () => ({ stamp: 'copy', hash: await sha256Blob(blob) }));
-      await exportCopy(true);
+      const restricted = { ...bins.selects[0]!, portable: false };
+      const restrictedCopy = structuredClone(manual.getDoc());
+      const restrictedAsset = restrictedCopy.assets[0]!;
+      restrictedAsset.sourceContentHash = sha256;
+      restrictedAsset.sharedSource = { ...restrictedAsset.sharedSource!, selection: restricted, transferHash: sha256 };
+      const restrictedClip = activeTimeline(restrictedCopy).items.find(i => i.id === id)!;
+      delete restrictedClip.sharedSelect;
+      delete restrictedClip.sourceContentHash;
+      const movedSrc = '/media/uploads/relinked-restricted.mp4';
+      for (const src of [restrictedAsset.src, restrictedAsset.src + '?copy=1#v']) {
+        const edit = makeDraft(structuredClone(restrictedCopy));
+        const patch = { src, sourceContentHash: undefined, name: 'renamed' };
+        const change = reuse ? edit.commands.relinkTimelineItem(id, patch)
+          : edit.commands.relinkMediaAsset(restrictedAsset.id, patch);
+        assert.equal(change.changed, false, 'unverified relink to the same restricted address must be rejected');
+        assert.equal(restrictedSources(edit.getDoc()).has(restrictedAsset.src), true);
+      }
+      const detached = makeDraft(structuredClone(restrictedCopy));
+      detached.commands.batch([{ type: 'pool.removeAsset', id: restrictedAsset.id, poolOnly: true }]);
+      const beforeReplace = detached.getDoc();
+      detached.commands.replaceItemMedia(id, restrictedAsset.src + '#preview');
+      assert.equal(detached.getDoc(), beforeReplace, 'a clip-only license cannot be removed by replacing the same source');
+      assert.equal(detached.commands.relinkTimelineItem(id, { src: restrictedAsset.src }).changed, false);
+      const relink = (src: string, hash: string) => {
+        const edit = makeDraft(structuredClone(restrictedCopy));
+        const patch = { src, sourceContentHash: hash };
+        if (reuse) edit.commands.relinkTimelineItem(id, patch);
+        else edit.commands.relinkMediaAsset(restrictedAsset.id, patch);
+        return edit.getDoc();
+      };
+      const moved = relink(movedSrc, sha256);
+      assert.equal(activeTimeline(moved).items.find(i => i.id === id)!.sharedSelect?.portable, false);
+      assert.equal(restrictedSources(moved).has(movedSrc), true);
+      if (!reuse) {
+        assert.equal(moved.assets[0]!.sharedSource?.stamp, restrictedAsset.sharedSource!.stamp);
+        assert.equal(moved.assets[0]!.sharedSource?.transferHash, undefined);
+      }
+      for (const src of [movedSrc, restrictedAsset.src]) {
+        const changed = relink(src, 'b'.repeat(64));
+        assert.equal(activeTimeline(changed).items.find(i => i.id === id)!.sharedSelect, undefined);
+        if (!reuse || src !== restrictedAsset.src) assert.equal(restrictedSources(changed).has(src), false);
+      }
       if (reuse) manual.commands.relinkTimelineItem(id, { src: '/media/uploads/new.mp4' });
       else manual.commands.relinkMediaAsset(registered.asset.id, { src: '/media/uploads/new.mp4' });
       assert.equal(placed().sharedSelect, undefined);
@@ -454,6 +615,10 @@ for (const fps of [30, 25]) {
     ? pending.operations
     : shotOperations('edit_item', {}, (ctx as unknown as typeof live).takeActions());
   assert.equal(ops.length, 2);
+  if (pending) {
+    assert.equal(brollRestartRequired(project, pending.proposal!, pending.id), false, 'matching verified shots survive a reconnect');
+    assert.equal(brollRestartRequired(project, pending.proposal!, 'another-session'), true);
+  }
   assert.equal(rebaseExternalEditSession({ ...session, operations: ops }, base), null);
   const all = replayActions(
     base,
@@ -485,6 +650,16 @@ for (const fps of [30, 25]) {
     sourceIn: 2 * fps,
   };
   const revised = placeShared(revision, replacement);
+  const aliasProject = structuredClone(revision);
+  const alias = { ...replacement.source.asset, id: 'other-master', sourceRevision: 'other-source-revision' };
+  aliasProject.assets.push(alias);
+  const legacy = activeTimeline(aliasProject).items[0]!;
+  legacy.src = alias.src;
+  legacy.sourceAssetId = undefined;
+  legacy.name = 'Edited legacy clip';
+  const aliasResult = placeShared(aliasProject, replacement);
+  assert.equal(activeTimeline(aliasResult).items[0]!.sourceAssetId, alias.id);
+  assert.equal(activeTimeline(aliasResult).items.at(-1)!.sourceAssetId, 'shared-' + replacement.source.id);
   const revisedClip = activeTimeline(revised).items.at(-1)!;
   assert.deepEqual(activeTimeline(revised).items.slice(0, -1), items.slice(0, -1));
   assert.equal(revisedClip.volume, 0);
@@ -573,6 +748,7 @@ for (const fps of [30, 25]) {
       markTerminal: async () => assert.fail(),
       persistence: {
         saveAutomaticVersion: async () => assert.fail(),
+        readExternalProposal: async () => storedExternalSession(pending),
         saveExternalProposal: async (_id, value) => {
           if (failPublication) throw Error('test publication failure');
           published.push(String(value.status));

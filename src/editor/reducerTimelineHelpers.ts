@@ -139,7 +139,7 @@ export function contiguousFollowers(
 
 type RetimeAction = Extract<Action, { type: 'retime' }>;
 export type OverwriteLaneAction = Extract<Action, { type: 'add' | 'retime' | 'remove' | 'split' }>;
-type RetimePatch = Pick<TimelineItem, 'startFrame' | 'durationInFrames' | 'srcInFrame'>;
+type RetimePatch = Pick<TimelineItem, 'startFrame' | 'durationInFrames' | 'srcInFrame' | 'playbackRate' | 'speedSpan'>;
 
 export function retimePatchForItem(s: TimelineState, target: TimelineItem, action: RetimeAction): RetimePatch {
   // Timeline-domain values are integral frames; round action inputs so a
@@ -163,7 +163,13 @@ export function retimePatchForItem(s: TimelineState, target: TimelineItem, actio
     srcInFrame = Math.min(srcInFrame ?? 0, Math.max(0, total - 1));
     durationInFrames = Math.min(durationInFrames, Math.max(1, Math.round((total - srcInFrame) / rate)));
   }
-  const sourceLimit = remainingSourceFrames(target, srcInFrame ?? 0, s.assets);
+  // An explicit source window and rate form a single trim. Applying a separate
+  // speed change would stretch the old window and ripple neighbouring clips.
+  const rate = action.playbackRate;
+  const changeRate = rate !== undefined && Number.isFinite(rate) && rate >= 0.1 && rate <= 8
+    && (target.kind === 'video' || (target.kind === 'audio' && !hasOperationalTranscript(target)));
+  const timing = changeRate ? { playbackRate: rate, speedSpan: undefined } : undefined;
+  const sourceLimit = remainingSourceFrames(timing ? { ...target, ...timing } : target, srcInFrame ?? 0, s.assets);
   if (sourceLimit !== null) durationInFrames = Math.min(durationInFrames, sourceLimit);
   return {
     startFrame: Math.max(0, action.startFrame === undefined
@@ -171,5 +177,6 @@ export function retimePatchForItem(s: TimelineState, target: TimelineItem, actio
       : Math.round(action.startFrame)),
     durationInFrames,
     srcInFrame,
+    ...timing,
   };
 }

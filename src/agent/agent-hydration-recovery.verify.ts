@@ -193,6 +193,23 @@ const repeated = await loadAgentRuntimeSidecar(projectId);
 assert.equal(repeated.approvals.find((item) => item.approvalId === expiredApproval.approvalId)?.decidedAt, decidedAt,
   'repeated production hydration does not settle an approval twice');
 const resultDoc = proposalDraft.getDoc();
+// The durable operation survives restart, but its in-memory shot proofs do not.
+const oldBrollId = 'broll-reopen-' + crypto.randomUUID();
+const expired = buildProposal([buildOperation('edit_item', {}, [
+  { type: 'tl.broll', plan: { project: oldBrollId, task: 'expired' } } as never,
+])], 'old shots', base, proposalDraft.getState());
+await saveProposal(oldBrollId, expired);
+let restoredId: string | undefined;
+let restoredStale = false;
+await hydrateAgentSession({
+  ctxRef: { current: { getDoc: () => base } }, llmRef: {}, llmProviderRef: {}, hydratedRef: {},
+  setMessages: () => {}, setChangeLog: () => {}, toolFailuresRef: { current: { restore: () => {} } },
+  setHydrated: () => {}, refreshEstimatedContextUsage: () => {},
+  setProposal: (pending: { id?: string }) => { restoredId = pending.id; },
+  setProposalStale: (stale: boolean) => { restoredStale = stale; },
+} as unknown as AgentHookState, oldBrollId, () => true);
+assert.equal(restoredId, expired.id, 'the user can still inspect an expired B-roll proposal');
+assert.equal(restoredStale, true, 'missing shot evidence must prevent approval after restart');
 await markProposalApplying(projectId, proposal, resultDoc, 1);
 const recoveredBeforeCommit = await loadRecoveredAgentSession(
   projectId, () => true, undefined, base,
@@ -275,23 +292,38 @@ assert.equal(
 const cleanupEvents: string[] = [];
 const activeAbort = new AbortController();
 activeAbort.signal.addEventListener('abort', () => cleanupEvents.push('abort'));
+const activeScope = Symbol('active');
 const activeCleanupState = {
   runningRef: { current: true },
   abortRef: { current: activeAbort },
+  hydrationScopeRef: { current: activeScope },
+  hydrationEpochRef: { current: 2 },
 } as unknown as AgentHookState;
 let stoppedActiveLeases = 0;
-cleanupAgentHydration(activeCleanupState, projectId, async () => { stoppedActiveLeases += 1; });
+const staleScope = Symbol('unmounted');
+cleanupAgentHydration(activeCleanupState, projectId, staleScope, async () => { stoppedActiveLeases += 1; });
+assert.equal(activeCleanupState.hydrationScopeRef.current, activeScope, 'old cleanup preserves the new mount');
+assert.equal(activeCleanupState.hydrationEpochRef.current, 2, 'old cleanup preserves the new hydration epoch');
+assert.equal(activeAbort.signal.aborted, false, 'old cleanup does not abort the new project');
+assert.equal(stoppedActiveLeases, 0, 'old cleanup does not release leases');
+
+activeCleanupState.hydrationEpochRef.current++;
+cleanupAgentHydration(activeCleanupState, projectId, activeScope, async () => { stoppedActiveLeases += 1; });
+assert.equal(activeCleanupState.hydrationEpochRef.current, 4, 'unmount invalidates work even after a history reset advanced the epoch');
 assert.deepEqual(cleanupEvents, ['abort'],
   'unmount synchronously aborts the active turn');
 assert.equal(stoppedActiveLeases, 0,
   'the active execution lease remains owned until runtime finally/finalize');
 
+const idleScope = Symbol('idle');
 const idleCleanupState = {
   runningRef: { current: false },
   abortRef: { current: null },
+  hydrationScopeRef: { current: idleScope },
+  hydrationEpochRef: { current: 2 },
 } as unknown as AgentHookState;
 let stoppedIdleLeases = 0;
-cleanupAgentHydration(idleCleanupState, projectId, async () => { stoppedIdleLeases += 1; });
+cleanupAgentHydration(idleCleanupState, projectId, idleScope, async () => { stoppedIdleLeases += 1; });
 assert.equal(stoppedIdleLeases, 1, 'idle/hydration recorders release immediately on cleanup');
 
 // A proposal whose run is still leased by another editor must hydrate

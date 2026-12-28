@@ -82,6 +82,70 @@ assert.equal(activeTimeline(history.present).items[0]?.denoisedSrc, '/media/uplo
 assert.equal(activeTimeline(history.present).items[0]?.denoiseStrength, 80);
 assert.equal(history.past.length, 1);
 
+{
+  const oldHistory = history;
+  const previousWrites = denoiseWrites;
+  const source = history.present.assets[0]!;
+  const timeline = activeTimeline(history.present);
+  const clip = timeline.items[0]!;
+  function reset(locked: boolean, sourceAssetId?: string) {
+    history = { ...oldHistory, present: { ...oldHistory.present,
+      assets: [...oldHistory.present.assets, { ...source, id: 'other_master', name: 'Other master' }],
+      timelines: [{ ...timeline, tracks: { track_video: { kind: 'video', locked } },
+        items: [{ ...clip, name: source.name, sourceAssetId }] }],
+    } };
+  }
+  try {
+    for (const explicit of [source.id, undefined]) {
+      reset(false, explicit);
+      const before = history.present;
+      const result = await execIsolateVoiceTool('isolate_voice', { action: 'attach', itemId: clip.id,
+        sourceAssetId: 'other_master', denoisedAssetId: 'asset_isolated_voice_004' }, ctx) as { error?: string };
+      assert.match(result.error ?? '', /来源不匹配/);
+      assert.equal(history.present, before);
+    }
+    reset(true, source.id);
+    const before = history.present;
+    const result = await execIsolateVoiceTool('isolate_voice', { action: 'clear', itemId: clip.id }, ctx) as { error?: string };
+    assert.match(result.error ?? '', /锁定|locked/);
+    assert.equal(history.present, before);
+    reset(false);
+    history = { ...history, present: { ...history.present, timelines: [{
+      ...activeTimeline(history.present), items: [{ ...clip, sourceAssetId: undefined, name: 'No matching name' }],
+    }] } };
+    const ambiguous = await execIsolateVoiceTool('isolate_voice', {
+      action: 'attach', itemId: clip.id, sourceAssetId: source.id, denoisedAssetId: 'asset_isolated_voice_004',
+    }, ctx) as { error?: string };
+    assert.match(ambiguous.error ?? '', /来源不匹配/);
+  } finally { history = oldHistory; denoiseWrites = previousWrites; }
+}
+
+{
+  const oldHistory = history;
+  const oldWrites = denoiseWrites;
+  const timeline = activeTimeline(history.present);
+  const clip = timeline.items[0]!;
+  history = { ...history, present: { ...history.present, timelines: [{
+    ...timeline, items: [{ ...clip, id: clip.id + '_long' }, clip],
+  }] } };
+  try {
+    const before = history.present;
+    const ambiguous = await execIsolateVoiceTool('isolate_voice', {
+      action: 'clear', itemId: 'item_interview',
+    }, ctx) as { error?: string };
+    assert.match(String(ambiguous.error), /ambiguous item/);
+    assert.equal(history.present, before);
+    const cleared = await execIsolateVoiceTool('isolate_voice', {
+      action: 'clear', itemId: clip.id,
+    }, ctx) as { itemId: string };
+    assert.equal(cleared.itemId, clip.id);
+    assert.deepEqual(activeTimeline(history.present).items.map(item => Boolean(item.denoisedSrc)), [true, false]);
+  } finally {
+    history = oldHistory;
+    denoiseWrites = oldWrites;
+  }
+}
+
 const duplicate = await execIsolateVoiceTool('isolate_voice', {
   action: 'attach', itemId: 'item_interview', sourceAssetId: 'asset_source_voice',
   denoisedAssetId: 'asset_isolated_voice_003', strength: 80,

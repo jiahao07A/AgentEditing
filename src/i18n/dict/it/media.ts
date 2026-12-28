@@ -1,5 +1,6 @@
 // Italian translations for the primary media-pool and directory-import flows.
 export default {
+  '已保留 {n} 个正在使用的文件': 'Conservati {n} file ancora in uso',
   '搜索素材': 'Cerca media',
   '搜索': 'Cerca',
   '上传素材': 'Carica media',

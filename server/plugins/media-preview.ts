@@ -3,6 +3,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, readdir, rename, stat, unlink, utimes, writeFile } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
+import { WEBCODECS_FRAME_TOLERANCE_SECONDS } from '../../shared/media-frame.ts';
 import { extname, join } from 'node:path';
 import { isSafeUploadName, resolveUploadFile, serveDiskFile, uploadDir, uploadReadDirs } from '../media-dir.ts';
 import { derivativeQueue, type DerivativeWork } from '../derivative-queue.ts';
@@ -82,7 +83,7 @@ function previewMaxBytes(): number {
 }
 
 function isPreviewDerivative(name: string): boolean {
-  return /\.(?:peaks\.json|strip\.jpg|frame-\d+\.jpg|poster\.jpg|proxy\.mp4|proxy-status\.json)$/.test(name);
+  return /\.(?:peaks\.json|strip\.jpg|frame-(?:(?:pts|hold)-)?\d+\.jpg|poster\.jpg|proxy\.mp4|proxy-status\.json)$/.test(name);
 }
 
 async function previewEntries(): Promise<PreviewCacheEntry[]> {
@@ -305,19 +306,24 @@ async function handleMediaFrame(req: IncomingMessage, res: ServerResponse, logEr
   try {
     const hit = await resolveReq(req, res);
     if (!hit) return;
-    const rawTime = new URL(req.url ?? '/', 'http://localhost').searchParams.get('time');
+    const params = new URL(req.url ?? '/', 'http://localhost').searchParams;
+    const rawTime = params.get('time');
     const requested = rawTime === null ? Number.NaN : Number(rawTime);
     if (!Number.isFinite(requested) || requested < 0) {
       sendJson(res, 400, { error: 'time must be a non-negative number' });
       return;
     }
-    const cache = previewCachePath(hit.name, hit.source, `frame-${Math.round(requested * 1000)}`, 'jpg');
+    // A millisecond-rounded key can alias requests on opposite sides of a PTS.
+    const hold = params.get('frameMode') === 'hold';
+    const mode = hold ? 'hold' : 'pts';
+    const cache = previewCachePath(hit.name, hit.source, `frame-${mode}-${Math.round(requested * 1_000_000_000)}`, 'jpg');
     if (!existsSync(cache)) {
       await runDerivative(req, res, cache, async (signal) => {
         if (existsSync(cache)) return;
         const probeResult = await probe(hit.file, signal);
         if (!probeResult.width || !probeResult.height) throw new Error('not a video');
-        const time = Math.min(requested, Math.max(0, probeResult.durationMs / 1000 - 0.001));
+        const sample = requested + (hold ? WEBCODECS_FRAME_TOLERANCE_SECONDS : 0);
+        const time = Math.min(sample, Math.max(0, probeResult.durationMs / 1000 - 0.001));
         await atomicPreviewBuild(cache, (tmp) => buildFrame(hit.file, time, tmp, signal));
       });
     }

@@ -16,8 +16,12 @@ import {
   type RuntimeProfile,
 } from './runtime-profile.ts';
 import { mediaReferenceManifestPath, resolveMediaReference, resolveMediaReferenceAsync } from './media-references.ts';
+import { uploadMutationKey } from './storage/relocated-media.ts';
+export { uploadMutationKey };
 
 export const DEFAULT_UPLOAD_DIR = join(process.cwd(), 'public', 'media', 'uploads');
+
+export class UploadInUseError extends Error {}
 
 /** Security judgment of uploaded file name (shared by all readers and writers): single paragraph (no path separation), not starting with a dot (exclude
  * Traversal and .part/.sync intermediate state), no control characters. Allows Chinese and other Unicode names (actually existing in the asset library,
@@ -147,11 +151,6 @@ const defaultUploadHydrationDependencies: UploadHydrationDependencies = {
 };
 const uploadHydrations = new Map<string, Promise<ResolvedUploadFile | null>>();
 const uploadMutationQueues = new Map<string, Promise<void>>();
-
-/** Shared reference checks and queue keys must agree on Windows aliases. */
-export function uploadMutationKey(name: string): string {
-  return process.platform === 'win32' ? name.replace(/[. ]+$/u, '').toUpperCase() : name;
-}
 
 /** Serialize every local/cloud publication for one upload object identity. */
 export function enqueueUploadMutation<T>(name: string, work: () => Promise<T>): Promise<T> {

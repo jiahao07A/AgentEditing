@@ -1,6 +1,7 @@
 import { editedStreamFrames, itemEditOpts } from '../transcript/edit';
 import { hasOperationalTranscript } from '../transcript/types';
 import { hasVoiceEdits } from '../transcript/voiceTiming';
+import { resolveTimelineItemAsset } from './mediaAssetIdentity';
 import {
   sourceFramesToTimelineFrames,
   sourceWindowForTimelineRange,
@@ -94,9 +95,7 @@ export function planSlip(
       return failure(itemId, 'no-source-handles', 'clip has no usable edited transcript stream');
     }
   } else {
-    const asset = item.sourceAssetId
-      ? state.assets?.find((candidate) => candidate.id === item.sourceAssetId)
-      : state.assets?.find((candidate) => candidate.src === item.src);
+    const asset = resolveTimelineItemAsset(item, state.assets ?? []);
     if (!asset || !(asset.durationInFrames > 0)) {
       return failure(itemId, 'source-unavailable', 'source duration is unavailable');
     }

@@ -3,7 +3,7 @@ import { chromium } from 'playwright-core';
 import { build } from 'esbuild';
 import { execFileSync } from 'node:child_process';
 import ffmpeg from 'ffmpeg-static';
-import { verifyPreviewClockAndPicture } from './previewClock.browser.mjs';
+import { verifyGraphicTrackMute, verifyPreviewClockAndPicture } from './previewClock.browser.mjs';
 
 const sources = ['/media/uploads/one.mp4'];
 const fixture = await build({
@@ -16,13 +16,14 @@ const fixture = await build({
     import { flushSync } from 'react-dom';
     import { Player } from '@remotion/player';
     import { TimelineComposition as Composition } from './src/editor/TimelineComposition';
+    import { MgThumb } from './src/media/MgThumb';
     import { historyReduce as history } from './src/editor/reduce';
     import { usePreviewProjectDoc, usePreviewMediaSource, requestPreviewProxy, failedPreviewSource } from './src/media/previewMedia';
     import { setPreviewSourceMode } from './src/media/qualityPolicy';
     import { usePlayheadPaint } from './src/components/timeline/usePlayheadPaint';
     import { useCallback, useRef } from 'react';
     window.fixture={createRoot,h,Player,Composition,history,flushSync,usePreviewProjectDoc,usePreviewMediaSource,requestPreviewProxy,failedPreviewSource,setPreviewSourceMode};
-    Object.assign(window.fixture, { usePlayheadPaint, useCallback, useRef });
+    Object.assign(window.fixture, { usePlayheadPaint, useCallback, useRef, MgThumb });
   `,
   },
   bundle: true,
@@ -263,6 +264,7 @@ async function testPlayer() {
   const audio = sample('sine=frequency=440:duration=6', '-f', 'wav');
   const browser = await chromium.launch({ channel: 'chrome' });
   try {
+    await verifyGraphicTrackMute(browser, fixture.outputFiles[0].text, sample, audio);
     const page = await browser.newPage();
     const errors = [];
     page.setDefaultTimeout(12000);

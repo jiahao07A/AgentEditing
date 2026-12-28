@@ -113,31 +113,112 @@ export interface RequestedSpan {
   keep: boolean;
 }
 
-export function requestedRange(text: string, fps: number) {
-  const range = /(?:第|从)?\s*(\d+(?:\.\d+)?)\s*(秒|帧|s)?\s*(?:–|—|-|~|～|至|到)\s*第?\s*(\d+(?:\.\d+)?)\s*(秒|帧|s\b)/giu;
-  const matches = [...text.matchAll(range)];
-  if (!matches.length) {
-    if (/(?:第|从|前|后)\s*\d+(?:\.\d+)?\s*(?:秒|帧|s\b)|\d+:\d{2}\s*[-–至到]|\d+\s*[-–至到]\s*\d+\s*秒/u.test(text))
-      throw Error('无法确定完整剪辑范围，请明确起止秒或帧');
-    return;
+const protect = /保留|保持|保护|避开|原样|原画|回到本人|留白|跳过|排除|原封|维持|勿|禁|别|不|无需|无须|避免|除外|静置|\b(?:keep|preserve|protect|leave|skip|exclude|avoid|unchanged|untouched|do not|don't|never)\b/iu;
+const clauseBreak = /[，,。；;!?！？\n]|(?<!\d)\.|\.(?!\d)/u;
+const chineseDigits = '零一二三四五六七八九';
+
+function normalizeTimeNumbers(text: string) {
+  return text.replace(/[零一二两三四五六七八九十百千]+(?=\s*(?:秒|帧|[-–—~～至到]))/gu, (value) => {
+    const digits = value.replace(/两/g, '二');
+    if (/^[零一二三四五六七八九]$/u.test(digits)) {
+      return String(chineseDigits.indexOf(digits));
+    }
+    if (!/^(?:[一二三四五六七八九]千)?(?:[零一二三四五六七八九]?百)?(?:[零一二三四五六七八九]?十)?[零一二三四五六七八九]?$/u.test(digits)) return value;
+    let total = 0, digit: number | undefined;
+    for (const char of digits) {
+      const scale = ({ 十: 10, 百: 100, 千: 1000 } as Record<string, number>)[char];
+      if (scale) {
+        total += (digit ?? 1) * scale;
+        digit = undefined;
+      } else digit = chineseDigits.indexOf(char);
+    }
+    return String(total + (digit ?? 0));
+  });
+}
+
+function normalizeLeadingRange(text: string) {
+  const first = /(?:最开始|最初|开头|片头|起始|前|头)\s*的?\s*(\d+(?:\.\d+)?)\s*(秒|帧)|\bfirst\s+(\d+(?:\.\d+)?)\s*(seconds?|secs?|frames?)\b/iu;
+  const match = first.exec(text);
+  if (!match) return text;
+  const [, zhNumber, zhUnit, enNumber, enUnit] = match;
+  // A complementary, exactly matching preserve-to-end instruction is
+  // already enforced by the exclusive end of the leading interval.
+  if (zhNumber && zhUnit) {
+    const complement = new RegExp(`[，,。；;]\\s*${zhNumber.replace('.', '\\.')}\\s*${zhUnit}\\s*(?:之后|以后|以外|后)\\s*(?:的)?(?:画面|原画)?\\s*(?:保留|保持)(?:原画|原样|不变)(?=[，,。；;！!]|$)`, 'u');
+    text = text.replace(complement, '');
   }
+  return text.replace(first, `0-${zhNumber ?? enNumber}${zhUnit ?? enUnit}`);
+}
+
+// A recognized parent range must not swallow an unsupported exception such
+// as "只配 4-12 秒，5 秒这帧不要覆盖". Alignment cues and clip lengths do not
+// grant permission to place footage outside the explicit ranges.
+function hasUnparsedTimeLimit(remaining: string) {
+  return remaining.split(clauseBreak).some((clause) => {
+    if (/(?:前半|后半|开头|开场|开篇|前段|后段|片头|片尾|结尾|中间|后面|之前|之后|以前|以后|末尾|尾部|最初|起始|最开始)/u.test(clause) &&
+        /(?:只|仅|范围|保留|保持|不动|不改|不要|配片|补画面|配画面)/u.test(clause)) return true;
+    if (/\b(?:first|last|opening|closing|beginning|end|half|rest|remainder)\b/iu.test(clause) &&
+        /\b(?:only|keep|preserve|leave|skip|edit|add|cover|insert|b-roll|untouched)\b/iu.test(clause)) return true;
+    // An unparsed timestamp is never permission for the whole timeline.
+    // Remove only the aspect ratio itself, not other timecodes in the same clause.
+    const withoutRatio = clause.replace(/(?<![\d:：])(?:9[:：]16|16[:：]9|4[:：]3|3[:：]4|1[:：]1)(?![\d:：])/gu,
+      (match, index: number) => {
+        const before = clause.slice(0, index).trimEnd();
+        const after = clause.slice(index + match.length).trimStart();
+        if (/(?:在|于|从|到|第|时码|\bat|\bfrom|\buntil)$/iu.test(before)
+          || /^(?:处|时|秒|帧|的地方|附近|开始|之后|以前|前|后)/u.test(after)) return match;
+        return /(?:竖屏|横屏|画幅|宽高比|比例|\baspect ratio)\s*(?:为|是|[:：=])?$/iu.test(before)
+          || /^(?:的\s*)?(?:竖屏|横屏|画幅|宽高比|比例|aspect ratio\b)/iu.test(after) ? '' : match;
+      });
+    if (/\d+\s*[:：]\s*\d{2}/u.test(withoutRatio)) return true;
+    const englishTiming = /\b(?:first|last|before|after|from|until|between|through|at|only)\b/iu.test(clause);
+    if ((/\b(?:seconds?|secs?|minutes?|mins?|hours?|frames?)\b/iu.test(clause) ||
+        /\d+(?:\.\d+)?\s*(?:s|ms|min|h)\b/iu.test(clause)) && (englishTiming || protect.test(clause))) return true;
+    if (/(?:[零一二两三四五六七八九十百千万几半]+\s*(?:来|多|余|左右|几)?|\d+\s*(?:来|多|余|左右|几))\s*(?:秒|分(?:钟)?|小时|帧)/u.test(clause) &&
+        /(?:前|后|头|尾|第|从|到|限于|只|仅|保留|保持|原样|原画|避开|跳过)/u.test(clause)) return true;
+    if (!/\d+(?:\.\d+)?\s*(?:秒|帧|分(?:钟)?|小时|s\b)/iu.test(clause)) return false;
+    if (/(?:最后|尾部|末尾|尾声|片尾|末段|尾)\s*的?\s*\d/u.test(clause)) return true;
+    if (protect.test(clause)) return true;
+    // A duration alone is not an authorized start/end. A per-shot duration
+    // does not limit the portion of the timeline to be edited.
+    if (/(?:只|仅|限于|限定|最多|至多)/u.test(clause) &&
+        !/(?:每(?:个镜头|段|条|镜|个片段)|单(?:个镜头|段|条|镜))/u.test(clause)) return true;
+    const rest = clause.replace(/第?\s*\d+(?:\.\d+)?\s*(?:秒|帧|s\b)\s*(?:对准|对齐|卡准|同步)/giu, '');
+    return /(?:第|从|前|后|到|限于)\s*\d+(?:\.\d+)?\s*(?:秒|帧|分(?:钟)?|小时|s\b)|\d+(?:\.\d+)?\s*(?:秒|帧|分(?:钟)?|小时|s\b)\s*(?:前|后|处|这|开始|截止|为止)|\d+\s*[-–至到]\s*\d+\s*(?:秒|分(?:钟)?|小时|帧)/iu.test(rest);
+  });
+}
+
+export function requestedRange(text: string, fps: number) {
+  text = normalizeLeadingRange(normalizeTimeNumbers(text.replace(/[０-９]/gu, d => String(d.charCodeAt(0) - 0xff10))));
+  const range = /(?<![\d:：.-])(?:第|从)?\s*(\d+(?:\.\d+)?)\s*(秒|帧|seconds?\b|secs?\b|frames?\b|s\b)?\s*(?:–|—|-|~|～|至|到|\bto\b|\band\b)\s*第?\s*(\d+(?:\.\d+)?)\s*(秒|帧|seconds?\b|secs?\b|frames?\b|s\b)/giu;
+  const matches = [...text.matchAll(range)];
+  if (hasUnparsedTimeLimit(text.replace(range, '，')))
+    throw Error('无法确定完整剪辑范围，请明确起止秒或帧');
+  if (!matches.length) return;
   const spans = matches.map((match, index) => {
     const [, left, unit, right, endUnit] = match;
-    const factor = endUnit === '帧' ? 1 : fps;
+    const frameUnit = (value: string) => /^(?:帧|frames?)$/iu.test(value);
+    const factor = frameUnit(endUnit!) ? 1 : fps;
     const from = Math.round(Number(left) * factor), to = Math.round(Number(right) * factor);
-    if ((unit && (unit === '帧') !== (endUnit === '帧')) || from >= to || ![from, to].every(Number.isSafeInteger))
+    if ((unit && frameUnit(unit) !== frameUnit(endUnit!)) || from >= to || ![from, to].every(Number.isSafeInteger))
       throw Error('时间范围无效');
-    const raw = text.slice(match.index + match[0].length, matches[index + 1]?.index);
-    const detail = raw.replace(/^[，,、：:\s]+/u, '').split(/[，,。；;\n]/u)[0]!.trim();
-    const prefix = text.slice(0, match.index).split(/[，,。；;\n]/u).at(-1)!.trim();
+    const next = matches[index + 1];
+    const raw = text.slice(match.index + match[0].length, next?.index);
+    // In "只配 4-12 秒，保留 7-9 秒", the bare verb governs the next range.
+    // Keep a complete trailing instruction such as "保留本人" with this range.
+    const nextInstruction = /[，,。；;.\n]\s*(?:(?:请|并|但|再|同时|务必|\bbut\b|\band\b)\s*)*(?:保留|保持|跳过|排除|避开|保护|(?:别|不要|勿|避免|不得|禁止|不许)(?:动|改|改动|修改|编辑|覆盖|配片|配画面|补画面)|\b(?:keep|preserve|protect|leave|skip|exclude|avoid)\b)\s*$/iu;
+    const own = next ? raw.replace(nextInstruction, '') : raw;
+    const detail = own.replace(/^[，,、：:\s]+/u, '').split(clauseBreak)[0]!.trim();
+    const prefix = text.slice(0, match.index).split(clauseBreak).at(-1)!.trim();
     // Default to protecting subranges unless the associated clause positively
     // requests an edit. Unknown wording must not silently widen a parent range.
-    const protect = /保留|保持|原样|原画|回到本人|留白|跳过|排除|原封|维持|勿|禁|别|不|无需|无须|避免|除外|静置/u;
     const positive = /^(?:请|仅|只|自动|需要|用来|要|给我|帮我|直接|继续|重新|先|再)*(?:配|补|用|使用|插入|加|放|展示|显示|铺|换|替换|剪|覆盖|安排|切至|切到|选|上|做|添加|呈现)/u;
-    const beforeAction = /(?:配|配片|配画面|剪辑|覆盖|补画面|插入|替换|只在|仅在|范围|从|给|限于)$/u.test(prefix);
+    const beforeAction = /(?:配|配片|配画面|剪辑|覆盖|补画面|插入|替换|只在|仅在|范围|从|给|限于)$/u.test(prefix) ||
+      /\b(?:add|edit|insert|place|cover|apply)\b/iu.test(prefix);
     const isObject = /^(?:只用|优先|仅用|排除|禁止使用|不要用|不得使用).*(?:共享|精选|素材夹)/u.test(detail);
     const preserveOtherTracks = /^(?:保留|保持|别动|不要动|不要改)(?:原声|音频|字幕|箭头|主轨|总长)(?:[、和及与](?:原声|音频|字幕|箭头|主轨|总长))*(?:不变)?$/.test(detail);
-    const separate = isObject || preserveOtherTracks;
+    const clipLength = /^(?:每段|每个镜头|每条|每镜|时长)\s*\d+(?:\.\d+)?\s*(?:秒|帧|s)$/iu.test(detail);
+    const separate = isObject || preserveOtherTracks || clipLength;
     const explicit = positive.test(detail) || ((!detail || separate) && (matches.length === 1 || beforeAction));
     const keep = protect.test(prefix) || (!separate && protect.test(detail)) || !explicit;
     return { from, to, keep };

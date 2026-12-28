@@ -9,6 +9,7 @@ import { ASK_MODE_TOOL_SCHEMAS } from '../ask-mode-tools';
 import { policyForTool } from '../execution-policy';
 import { isFailedToolResult } from '../toolFailure';
 import { ToolActivation } from '../tool-activation';
+import { resolveMusicTarget } from './music-intelligence-plan';
 import { TOOL_SCHEMAS } from '../tools';
 import {
   buildMusicEditPlan,
@@ -105,6 +106,18 @@ function state(items: TimelineItem[], tracks: TimelineState['tracks'] = {}): Tim
     tracks,
     selectedId: null,
   };
+}
+
+{
+  const asset = { id: 'alias', name: 'Alias', kind: 'audio' as const, src: '/shared.wav', durationInFrames: 120 };
+  for (const identity of [{ sourceAssetId: 'removed' }, { sourceAssetDetached: true as const }]) {
+    const clip = item('detached', 'audio', 'A1', 0, 30, { src: asset.src, ...identity });
+    const ctx = { getState: () => state([clip]), getDoc: () => ({ assets: [asset] }) } as unknown as AgentContext;
+    assert.throws(() => resolveMusicTarget({ itemId: clip.id }, ctx), /not linked to a unique media-pool asset/);
+  }
+  const clip = item('reconnected', 'audio', 'A1', 0, 30, { src: asset.src, sourceAssetDetached: true, sourceAssetId: asset.id });
+  const ctx = { getState: () => state([clip]), getDoc: () => ({ assets: [asset] }) } as unknown as AgentContext;
+  assert.equal(resolveMusicTarget({ itemId: clip.id }, ctx).asset.id, asset.id, 'explicitly assigning a pool ID reconnects the clip');
 }
 
 {

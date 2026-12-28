@@ -1,7 +1,7 @@
 // Version history (/api/versions): List of named snapshots saved by project, reused during recovery
 // migrateProjectDoc verification. Share native server KV with projectStore.
 import { completedImportSnapshot, hasTemporaryMedia, migrateProjectDoc } from './projectStore';
-import { kvGet as idbGet, kvSet as idbSet } from './sharedKv';
+import { kvReadVersionList, kvMutateVersionList } from './sharedKv';
 import { partitionRecords, withPreservedRecords } from './recordPartition';
 import type { ProjectDoc } from '../editor/types';
 
@@ -40,7 +40,7 @@ function toValidVersion(v: unknown): ProjectVersion | null {
  * written by a NEWER build reads as unparsable here, and the 30s automatic
  * save would otherwise erase it within minutes. */
 async function readPartitioned(projectId: string) {
-  return partitionRecords(await idbGet<unknown>(versionsKey(projectId)), toValidVersion);
+  return partitionRecords(await kvReadVersionList(versionsKey(projectId)), toValidVersion);
 }
 
 async function readAll(projectId: string): Promise<ProjectVersion[]> {
@@ -50,7 +50,7 @@ async function readAll(projectId: string): Promise<ProjectVersion[]> {
 /** Raw snapshots for conservative media-reference collection, including unreadable versions.
  * Unlike the display list, this read does not swallow storage errors. */
 export function loadRawVersions(projectId: string): Promise<unknown> {
-  return idbGet<unknown>(versionsKey(projectId));
+  return kvReadVersionList(versionsKey(projectId));
 }
 
 /** All snapshots of the project, latest first. An empty array is returned on any failure (persistent data is not trusted).*/
@@ -83,15 +83,14 @@ function serializeMutation<T>(projectId: string, operation: () => Promise<T>): P
   });
 }
 
-async function persistVersion(
-  projectId: string,
+function createVersion(
   name: string,
   doc: ProjectDoc,
   automatic: boolean,
   broll?: ProjectVersion['broll'],
-): Promise<ProjectVersion> {
+): ProjectVersion {
   if (hasTemporaryMedia(doc)) throw new Error('素材尚未导入完成，请稍后重试。');
-  const version: ProjectVersion = {
+  return {
     id: newId(),
     name: name.trim() || (automatic ? '自动保存' : '未命名版本'),
     createdAt: Date.now(),
@@ -99,21 +98,26 @@ async function persistVersion(
     ...(broll ? { broll } : {}),
     doc,
   };
-  const { valid, opaque } = await readPartitioned(projectId);
+}
+
+function appendVersion(raw: unknown, version: ProjectVersion) {
+  const { valid, opaque } = partitionRecords(raw, toValidVersion);
   const next = [version, ...valid];
   const retainedAutomaticIds = new Set(
-    next.filter((item) => item.automatic).slice(0, MAX_AUTOMATIC_VERSIONS).map((item) => item.id),
+    next.filter((item) => item.automatic).sort((a, b) => b.createdAt - a.createdAt)
+      .slice(0, MAX_AUTOMATIC_VERSIONS).map((item) => item.id),
   );
-  await idbSet(versionsKey(projectId), withPreservedRecords(
-    next.filter((item) => !item.automatic || retainedAutomaticIds.has(item.id)),
-    opaque,
-  ));
-  return version;
+  return { result: version, next: withPreservedRecords(
+    next.filter((item) => !item.automatic || retainedAutomaticIds.has(item.id)), opaque,
+  ) };
 }
 
 /** Save the current project document as a named snapshot (pre-insert, latest first).*/
 export function saveVersion(projectId: string, name: string, doc: ProjectDoc): Promise<ProjectVersion> {
-  return serializeMutation(projectId, () => persistVersion(projectId, name, doc, false));
+  return serializeMutation(projectId, () => {
+    const version = createVersion(name, doc, false);
+    return kvMutateVersionList(versionsKey(projectId), (raw) => appendVersion(raw, version));
+  });
 }
 
 /** The receipt and undo snapshot share a single durable write. */
@@ -121,21 +125,21 @@ export function prepareBrollVersion(
   projectId: string, doc: ProjectDoc, record: NonNullable<ProjectVersion['broll']>, retryVersion?: string,
 ) {
   return serializeMutation(projectId, async () => {
-    const { valid, opaque } = await readPartitioned(projectId);
-    const prior = valid.find(v => v.broll?.task === record.task);
-    if (prior) {
+    const name = '口播配片前 · ' + record.shots.join('、');
+    return kvMutateVersionList(versionsKey(projectId), (raw) => {
+      const { valid, opaque } = partitionRecords(raw, toValidVersion);
+      const prior = valid.find(v => v.broll?.task === record.task);
+      if (!prior) return appendVersion(raw, createVersion(name, doc, true, record));
       if (prior.broll?.before !== record.before) throw Error('本次任务的回撤基线已改变');
-      if (prior.broll.after === record.after) return prior;
+      if (prior.broll.after === record.after) return { result: prior };
       if (prior.id !== retryVersion || !sameDocument(prior.doc, doc))
         throw Error('本次任务已有其他提交记录，请核对工程');
       // Only a verified no-write can re-use a checkpoint with a different selection.
-      const updated = { ...prior, broll: record, name: '口播配片前 · ' + record.shots.join('、') };
-      await idbSet(versionsKey(projectId), withPreservedRecords(
+      const updated = { ...prior, broll: record, name };
+      return { result: updated, next: withPreservedRecords(
         valid.map((item) => item === prior ? updated : item), opaque,
-      ));
-      return updated;
-    }
-    return persistVersion(projectId, '口播配片前 · ' + record.shots.join('、'), doc, true, record);
+      ) };
+    });
   });
 }
 
@@ -155,18 +159,18 @@ export function saveAutomaticVersion(
       if (!snapshot) return null;
       doc = snapshot;
     }
-    const latest = (await readAll(projectId)).sort((a, b) => b.createdAt - a.createdAt)[0];
-    if (latest && sameDocument(latest.doc, doc)) return null;
-    return persistVersion(projectId, name, doc, true);
+    const version = createVersion(name, doc, true);
+    return kvMutateVersionList<ProjectVersion | null>(versionsKey(projectId), (raw) => {
+      const latest = partitionRecords(raw, toValidVersion).valid.sort((a, b) => b.createdAt - a.createdAt)[0];
+      if (latest && sameDocument(latest.doc, doc)) return { result: null };
+      return appendVersion(raw, version);
+    });
   });
 }
 
 export function deleteVersion(projectId: string, id: string): Promise<void> {
-  return serializeMutation(projectId, async () => {
-    const { valid, opaque } = await readPartitioned(projectId);
-    await idbSet(versionsKey(projectId), withPreservedRecords(
-      valid.filter((v) => v.id !== id),
-      opaque,
-    ));
-  });
+  return serializeMutation(projectId, () => kvMutateVersionList(versionsKey(projectId), (raw) => {
+    const { valid, opaque } = partitionRecords(raw, toValidVersion);
+    return { result: undefined, next: withPreservedRecords(valid.filter((v) => v.id !== id), opaque) };
+  }));
 }

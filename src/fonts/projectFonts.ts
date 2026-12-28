@@ -2,31 +2,7 @@ import { effectivePreset } from '../captions/renderStyles';
 import type { CaptionsData } from '../captions/types';
 import { captionTrackEntries, type TimelineItem, type TimelineState } from '../editor/types';
 import { ensureFont } from './googleFonts';
-
-const FONT_PROP_KEYS = new Set([
-  'fontFamily', 'fontfamily', 'font_family', 'font', 'headingFont', 'bodyFont', 'titleFont',
-]);
-
-function pushFamily(into: Set<string>, raw: unknown): void {
-  if (typeof raw !== 'string') return;
-  for (const part of raw.split(',')) {
-    const face = part.trim().replace(/^["']|["']$/g, '');
-    if (face) into.add(face);
-  }
-}
-
-function scanObjectForFonts(obj: unknown, into: Set<string>, depth = 0): void {
-  if (!obj || depth > 6 || typeof obj === 'string') return;
-  if (Array.isArray(obj)) {
-    for (const value of obj) scanObjectForFonts(value, into, depth + 1);
-    return;
-  }
-  if (typeof obj !== 'object') return;
-  for (const [key, value] of Object.entries(obj as Record<string, unknown>)) {
-    if (FONT_PROP_KEYS.has(key) || /fontfamily/i.test(key)) pushFamily(into, value);
-    else if (value && typeof value === 'object') scanObjectForFonts(value, into, depth + 1);
-  }
-}
+import { pushFamily, scanObjectForFonts } from './graphicFonts';
 
 function scanCodeForFonts(code: string | undefined, into: Set<string>): void {
   if (!code) return;

@@ -56,12 +56,12 @@ export type ExternalResultSender = (
 
 interface ExternalBridgeRuntimeSlot extends ExternalBridgeReadinessToken {
   runtime: ExternalBridgeRuntime;
+  busy?: boolean;
 }
-interface ExternalBridgeHydrator {
-  hydrate: ExternalBridgeRuntime['hydrate'];
-}
+type ExternalBridgeHydrator = Pick<ExternalBridgeRuntime, 'hydrate'>;
 
 export interface ExternalProposalController {
+  busy: boolean;
   proposal: Proposal | null;
   proposalStale: boolean;
   error: string | null;
@@ -420,27 +420,27 @@ function useExternalPolling(
 }
 
 function useExternalActions(
-  runtimeRef: RuntimeSlotRef,
+  { runtimeRef, readiness }: ExternalRuntimeController,
   setError: StateSetter<string | null>,
 ) {
-  const runAction = useCallback((action: Promise<void> | undefined) => {
-    if (!action) return;
+  const [active, setActive] = useState<object | null>(null);
+  const runAction = useCallback((action: (runtime: ExternalBridgeRuntime) => Promise<void>) => {
+    const slot = runtimeRef.current;
+    if (!slot || slot.busy) return;
+    slot.busy = true;
     setError(null);
-    void action.catch((actionError) => setError(errorMessage(actionError)));
-  }, [setError]);
-  const applyProposal = useCallback(
-    (selected: Set<number>) => runAction(runtimeRef.current?.runtime.apply(selected)),
-    [runAction, runtimeRef],
-  );
-  const forceApplyProposal = useCallback(
-    (selected: Set<number>) => runAction(runtimeRef.current?.runtime.apply(selected, true)),
-    [runAction, runtimeRef],
-  );
-  const rejectProposal = useCallback(
-    () => runAction(runtimeRef.current?.runtime.reject()),
-    [runAction, runtimeRef],
-  );
-  return { applyProposal, forceApplyProposal, rejectProposal };
+    setActive(slot.runtimeIdentity);
+    void action(slot.runtime).catch((error) => {
+      if (runtimeRef.current === slot) setError(errorMessage(error));
+    }).finally(() => {
+      slot.busy = false;
+      setActive(current => current === slot.runtimeIdentity ? null : current);
+    });
+  }, [runtimeRef, setError]);
+  const applyProposal = useCallback((selected: Set<number>) => runAction(runtime => runtime.apply(selected)), [runAction]);
+  const forceApplyProposal = useCallback((selected: Set<number>) => runAction(runtime => runtime.apply(selected, true)), [runAction]);
+  const rejectProposal = useCallback(() => runAction(runtime => runtime.reject()), [runAction]);
+  return { applyProposal, forceApplyProposal, rejectProposal, busy: active === readiness?.runtimeIdentity };
 }
 
 function useExternalGuard(
@@ -481,7 +481,7 @@ export function useExternalAgentBridge(ctx: AgentContext, projectId: string): Ex
   const t = useT();
   const runtime = useExternalRuntime(ctx, projectId, setSnapshot, setError);
   useExternalPolling(projectId, runtime, setError);
-  const actions = useExternalActions(runtime.runtimeRef, setError);
+  const actions = useExternalActions(runtime, setError);
   const guard = useExternalGuard(runtime, projectId, setError, t);
   const connection = useBridgeWindow(projectId);
   const paused = projectStoreRemoteAvailable() && !connection?.ready;

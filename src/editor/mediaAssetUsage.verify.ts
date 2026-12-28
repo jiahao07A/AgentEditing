@@ -5,7 +5,10 @@ import { historyReduce, projectReduce } from './reduce';
 import { makeDraft } from './store';
 import { timelineItemAssetId, usedMediaAssetIds } from './mediaAssetUsage';
 import { verifyMulticamAssetRemoval } from './mediaAssetUsageMulticam.verify-support';
-import { sourceRevisionForTimelineItem } from './mediaSourceRevision';
+import { sourceContentHashForTimelineItem, sourceRevisionForTimelineItem, sourceRevisionOf } from './mediaSourceRevision';
+import { runProjectMigrations } from '../persist/migrations';
+import { folderScope, removeMediaFolder } from './mediaFolderDeletion';
+import { planSlip } from './slip';
 import { resolveTimelineRenderPlan } from './sequenceGraph';
 import { remainingSourceFrames } from './sourceLimit';
 import type { MediaAsset, MediaAssetRelinkPatch, ProjectDoc, Timeline, TimelineItem } from './types';
@@ -83,6 +86,57 @@ const doc: ProjectDoc = {
 };
 
 assert.equal(timelineItemAssetId(linkedA, doc.assets), assetA.id);
+{
+  const a = { ...assetA, sourceRevision: undefined, sourceContentHash: 'a'.repeat(64), folderId: 'a-folder' };
+  const b = { ...assetB, sourceRevision: undefined, sourceContentHash: 'b'.repeat(64) };
+  const old = { ...legacyA, durationInFrames: 60 };
+  const unknown = { ...old, name: 'unknown', id: 'unknown', startFrame: 60 };
+  const timeline = { ...doc.timelines[1]!, items: [old, unknown] };
+  const project = { ...doc, activeTimelineId: timeline.id, timelines: [timeline], assets: [a, b], mediaFolders: [{ id: 'a-folder', name: 'A' }] };
+  for (const assets of [[a, b], [b, a]]) {
+    const reopened = runProjectMigrations({ ...project, assets })!.doc.timelines[0]!;
+    assert.equal(reopened.items[0]!.sourceRevision, sourceRevisionOf(a));
+    assert.equal(reopened.items[1]!.sourceRevision, undefined);
+    assert.equal(sourceContentHashForTimelineItem(unknown, assets), undefined);
+    assert.equal(sourceRevisionForTimelineItem(unknown, assets), sourceRevisionForTimelineItem(unknown, []));
+    assert.equal(remainingSourceFrames(old, 30, assets), 60);
+    assert.equal(remainingSourceFrames(unknown, 30, assets), null);
+    const slip = planSlip({ ...timeline, assets }, old.id, 100);
+    assert.ok(slip.ok);
+    assert.deepEqual(slip.sourceWindow, { startFrame: 30, endFrame: 90 });
+  }
+  const scope = folderScope('a-folder', project.mediaFolders, project.assets, usedMediaAssetIds(project));
+  const collision = projectReduce(project, { type: 'pool.updateAsset', id: b.id, patch: { name: a.name } });
+  assert.equal(timelineItemAssetId(collision.timelines[0]!.items[0]!, collision.assets), a.id);
+  const renamed = projectReduce(collision, { type: 'pool.updateAsset', id: a.id, patch: { name: 'New.mp4' } });
+  assert.equal(renamed.timelines[0]!.items[0]!.name, 'New.mp4');
+  assert.equal(timelineItemAssetId(renamed.timelines[0]!.items[0]!, renamed.assets), a.id);
+  const nameMatch = projectReduce(project, { type: 'pool.updateAsset', id: a.id, patch: { name: unknown.name } });
+  assert.equal(timelineItemAssetId(nameMatch.timelines[0]!.items[1]!, nameMatch.assets), undefined);
+  assert.deepEqual(projectReduce(nameMatch, { type: 'pool.removeAsset', id: a.id }).timelines[0]!.items.map(item => item.id), [unknown.id]);
+
+  const firstImport = projectReduce({ ...project, assets: [] }, { type: 'addAsset', asset: a });
+  assert.equal(timelineItemAssetId(firstImport.timelines[0]!.items[1]!, firstImport.assets), a.id);
+  const c = { ...b, name: unknown.name, id: 'asset-new' };
+  const aliasImport = projectReduce(firstImport, { type: 'addAsset', asset: c });
+  assert.equal(timelineItemAssetId(aliasImport.timelines[0]!.items[1]!, aliasImport.assets), a.id);
+  const thirdAlias = projectReduce(project, { type: 'addAsset', asset: c });
+  assert.equal(timelineItemAssetId(thirdAlias.timelines[0]!.items[1]!, thirdAlias.assets), undefined);
+  assert.deepEqual(projectReduce(thirdAlias, { type: 'pool.removeAsset', id: c.id }).timelines[0]!.items.map(item => item.id), [old.id, unknown.id]);
+  const canonicalized = projectReduce(project, { type: 'pool.canonicalizeAsset', duplicateId: a.id, canonicalId: b.id });
+  assert.equal(timelineItemAssetId(canonicalized.timelines[0]!.items[0]!, canonicalized.assets), b.id);
+  assert.equal(timelineItemAssetId(canonicalized.timelines[0]!.items[1]!, canonicalized.assets), undefined);
+  for (const next of [
+    projectReduce(project, { type: 'pool.removeAsset', id: a.id }),
+    removeMediaFolder(project, 'a-folder', scope),
+    projectReduce(project, { type: 'pool.relinkAsset', id: a.id, src: '/replacement.mp4' }),
+  ]) {
+    const kept = next.timelines[0]!.items.find(item => item.id === unknown.id)!;
+    assert.equal(timelineItemAssetId(kept, next.assets), undefined);
+    const final = projectReduce(next, { type: 'pool.removeAsset', id: b.id });
+    assert.ok(final.timelines[0]!.items.some(item => item.id === unknown.id));
+  }
+}
 assert.equal(timelineItemAssetId(legacyA, doc.assets), assetA.id, 'legacy clips may resolve only when source and name are unambiguous');
 assert.equal(timelineItemAssetId(clip('ambiguous', 'unknown', assetA.src), doc.assets), undefined);
 assert.deepEqual([...usedMediaAssetIds(doc)].sort(), [assetA.id, assetB.id, otherAsset.id]);
@@ -113,11 +167,12 @@ const preservedHash = projectReduce(relinked, {
   id: assetA.id,
   src: '/media/relinked.mp4',
   name: 'Renamed without replacing bytes.mp4',
+  sourceContentHash: 'aa'.repeat(32),
 });
 assert.equal(
   preservedHash.assets.find((item) => item.id === assetA.id)?.sourceContentHash,
   'aa'.repeat(32),
-  'omitting sourceContentHash must preserve the current byte identity',
+  'explicit matching sourceContentHash must preserve the current byte identity',
 );
 const clearedHash = projectReduce(relinked, {
   type: 'pool.relinkAsset',
@@ -204,7 +259,7 @@ const clipAfterRelink = clipOnlyRelinked.timelines[0]!.items.find(
 assert.equal(clipAfterRelink.src, '/media/after.mp4');
 assert.equal(clipAfterRelink.name, 'After.mp4');
 assert.equal(clipAfterRelink.durationInFrames, 5);
-assert.equal(clipAfterRelink.sourceRevision, 'clip-revision-after');
+assert.equal(clipAfterRelink.sourceRevision, 'source-sha256-' + 'bb'.repeat(32));
 assert.equal(clipAfterRelink.sourceContentHash, 'bb'.repeat(32));
 assert.equal(clipAfterRelink.sourceSize, 300);
 assert.equal(clipAfterRelink.sourceModifiedAt, 400);
@@ -219,8 +274,22 @@ assert.deepEqual(clipAfterRelink.props, clipBeforeRelink.props, 'media fields mu
 assert.equal(clipAfterRelink.width, 1920, 'omitted width must preserve the current value');
 assert.equal(clipAfterRelink.height, 1080, 'omitted height must preserve the current value');
 assert.equal(clipAfterRelink.kind, 'video', 'omitted kind must preserve the current value');
-assert.equal(clipAfterRelink.sourceFilename, 'original-before.mp4', 'omitted source filename must be preserved');
+assert.equal(clipAfterRelink.sourceFilename, undefined, 'old source filename does not belong to the replacement');
 assert.equal(clipAfterRelink.originalFilePath, undefined, 'explicitly undefined source metadata must be cleared');
+const replayedClipRelink = projectReduce(clipOnlyDoc, JSON.parse(JSON.stringify(clipOnlyRelinkAction)));
+assert.deepEqual(replayedClipRelink, clipOnlyRelinked, 'serialized actions must clear stale original paths too');
+const sparseClipRelink = projectReduce(clipOnlyRelinked, {
+  type: 'relinkTimelineItem',
+  id: clipBeforeRelink.id,
+  src: assetA.src,
+});
+const sparseClip = sparseClipRelink.timelines[0]!.items.find(item => item.id === clipBeforeRelink.id) as TimelineRelinkItem;
+assert.equal(sparseClip.sourceAssetDetached, true);
+assert.equal(timelineItemAssetId(sparseClip, [assetA]), undefined, 'clip-only replacement must not join a pool master by URL');
+assert.equal(sparseClip.sourceContentHash, undefined);
+assert.equal(sparseClip.sourceSize, undefined);
+assert.equal(sparseClip.sourceModifiedAt, undefined);
+assert.notEqual(sparseClip.sourceRevision, clipAfterRelink.sourceRevision);
 assert.equal(clipAfterRelink.id, clipBeforeRelink.id);
 assert.equal(clipAfterRelink.track, clipBeforeRelink.track);
 assert.equal(clipAfterRelink.startFrame, clipBeforeRelink.startFrame);
@@ -403,6 +472,16 @@ assert.deepEqual(removed.timelines[0]!.linkGroups?.[0]?.itemIds, [linkedB.id, ot
 assert.equal(removed.timelines[0]!.linkGroups?.[0]?.anchorItemId, linkedB.id);
 assert.deepEqual(removed.timelines[0]!.selectedIds, [linkedB.id]);
 assert.equal(removed.timelines[0]!.selectedId, linkedB.id);
+
+const detached = projectReduce(doc, { type: 'pool.removeAsset', id: assetA.id, poolOnly: true });
+const retained = detached.timelines[0]!.items;
+assert.deepEqual(retained.map(item => item.id), doc.timelines[0]!.items.map(item => item.id));
+assert.equal(timelineItemAssetId(retained[0]!, detached.assets), undefined, 'an explicit pool ID must not fall back to another same-source master');
+assert.equal(timelineItemAssetId(retained[1]!, detached.assets), undefined, 'detached legacy clips must not be rebound to B');
+assert.notEqual(sourceRevisionForTimelineItem(retained[0]!, detached.assets), assetB.sourceRevision);
+const renamedB = projectReduce(detached, { type: 'pool.updateAsset', id: assetB.id, patch: { name: 'Other' } });
+assert.deepEqual(renamedB.timelines[0]!.items.map(item => item.name),
+  [assetA.name, assetA.name, 'Other', other.name], 'only the surviving pool master receives later edits');
 
 verifyMulticamAssetRemoval({ doc, assetA, assetB, otherAsset, clip });
 

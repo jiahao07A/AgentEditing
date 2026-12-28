@@ -4,6 +4,9 @@
 // conform the clip against the frames the file labels. Sums and speed changes
 // are computed exactly (bigint), so a clip never drifts off the file's frames.
 import type { ExportMediaStart } from '../../shared/export-media-sources';
+import type { OGrafDesign } from '../../shared/ograf';
+
+export type FcpxmlRate = number | OGrafDesign['rate'];
 
 /** An exact non-negative fraction: frames or seconds. */
 interface Ratio {
@@ -18,13 +21,9 @@ const MAX_TIMESCALE = 2_147_483_647n;
 /** Divisible by every 24/25/30/50/60 and 1000/1001-based frame grid; used past MAX_TIMESCALE. */
 const FALLBACK_TIMESCALE = 120_120_000n;
 
-/**
- * Frame → FCPXML rational number time "N/Ds". Integer frame rate directly uses frames/fps; non-integer frame rate
- * (For example, 29.97) Amplify to the integer denominator and then round to an integer to ensure that it is exactly equivalent to frames/fps seconds——
- * Here is the simplest way to ensure accurate round-trip conversion, without pursuing NTSC 1001/30000
- * industry practice denominator. A fractional frame count is scaled the same way: "12.5/25s" is not an FCPXML time.
- */
-export function rationalTime(frames: number, fps: number): string {
+/** Serialize frames on an explicit frame grid or the legacy decimal frame rate. */
+export function rationalTime(frames: number, fps: FcpxmlRate): string {
+  if (typeof fps !== 'number') return format(frameSeconds(toRatio(frames), fps));
   if (Number.isInteger(fps) && Number.isInteger(frames)) return `${frames}/${fps}s`;
   return `${Math.round(frames * SCALE)}/${Math.round(fps * SCALE)}s`;
 }
@@ -58,11 +57,12 @@ function multiply(a: Ratio, b: Ratio): Ratio {
 }
 
 /** Frames at the timeline rate → seconds, on the frame grid rationalTime writes (90 frames at 30 → 90/30). */
-function frameSeconds(frames: Ratio, fps: number): Ratio {
-  const step = Number.isInteger(fps)
-    ? { num: 1n, den: BigInt(fps) }
-    : { num: BigInt(SCALE), den: BigInt(Math.round(fps * SCALE)) };
-  return { num: frames.num * step.num, den: frames.den * step.den };
+function frameSeconds(frames: Ratio, fps: FcpxmlRate): Ratio {
+  if (typeof fps !== 'number') {
+    return { num: frames.num * BigInt(fps.denominator), den: frames.den * BigInt(fps.numerator) };
+  }
+  const scale = Number.isInteger(fps) ? 1 : SCALE;
+  return { num: frames.num * BigInt(scale), den: frames.den * BigInt(Math.round(fps * scale)) };
 }
 
 function format(time: Ratio): string {
@@ -87,7 +87,7 @@ export function mediaStartTime(start: ExportMediaStart | undefined): string {
  * start, in the asset's time: what a clip `start` holds. Without a start and
  * for a plain frame count this is exactly rationalTime(frames, fps).
  */
-export function mediaTime(start: ExportMediaStart | undefined, frames: number | Ratio, fps: number): string {
+export function mediaTime(start: ExportMediaStart | undefined, frames: number | Ratio, fps: FcpxmlRate): string {
   if (!start && typeof frames === 'number') return rationalTime(frames, fps);
   const offset = frameSeconds(typeof frames === 'number' ? toRatio(frames) : frames, fps);
   return format(start ? add(startRatio(start), offset) : offset);
@@ -118,7 +118,7 @@ export function retimedClipTimes(
   inFrame: number,
   durationFrames: number,
   rate: number,
-  fps: number,
+  fps: FcpxmlRate,
   sourceEndFrame?: number,
 ): RetimedClipTimes {
   const speed = toRatio(rate);

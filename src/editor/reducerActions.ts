@@ -33,7 +33,7 @@ export type Action =
   | { type: 'updateProps'; id: string; patch: Record<string, unknown> }
   | ({ type: 'relinkTimelineItem'; id: string } & MediaAssetRelinkPatch)
   | { type: 'move'; id: string; track?: TrackId; startFrame?: number }
-  | { type: 'retime'; id: string; startFrame?: number; durationInFrames?: number; srcInFrame?: number; ripple?: boolean }
+  | { type: 'retime'; id: string; startFrame?: number; durationInFrames?: number; srcInFrame?: number; playbackRate?: number; ripple?: boolean }
   | { type: 'slip'; id: string; deltaInFrames: number }
   | { type: 'setVolume'; id: string; volume: number }
   | { type: 'setFade'; id: string; fadeInFrames?: number; fadeOutFrames?: number }
@@ -72,7 +72,8 @@ export type Action =
   | { type: 'updateCaptions'; patch: Partial<CaptionsData>; track?: TrackId }
   | { type: 'setCaptionsHidden'; hidden: boolean }
   | { type: 'updateWatermark'; patch: Partial<Watermark> }
-  | { type: 'setItemTranscript'; id: string; words: TranscriptWord[] }
+  /** New proposals persist generated word IDs and the generation those IDs belong to. */
+  | { type: 'setItemTranscript'; id: string; words: TranscriptWord[]; transcriptGenerationId?: string }
   | { type: 'setItemVariants'; id: string; variants: TranscriptVariant[] }
   | { type: 'toggleWord'; id: string; idx: number }
   | { type: 'deleteWords'; id: string; idxs: number[] }
@@ -129,7 +130,7 @@ export type ProjectAction =
   | { type: 'pool.setTranscription'; id: string; patch: Partial<Pick<MediaAsset, 'transcript' | 'transcriptSourceRevision' | 'transcriptStale' | 'transcribeStatus' | 'transcribeError'>> }
   | ({ type: 'pool.relinkAsset'; id: string; importProgress?: boolean } & MediaAssetRelinkPatch)
   | { type: 'pool.canonicalizeAsset'; duplicateId: string; canonicalId: string; source?: MediaAssetRelinkPatch }
-  | { type: 'pool.removeAsset'; id: string; importFailed?: boolean }
+  | { type: 'pool.removeAsset'; id: string; importFailed?: boolean; poolOnly?: true }
   | { type: 'design.set'; style: DesignStyle | null }
   | { type: 'design.patch'; patch: Partial<DesignStyle> };
 

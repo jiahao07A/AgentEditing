@@ -7,7 +7,7 @@ import { selectTransitionPreviewAdapter, staticEffectPreviewStatus, staticPrevie
 import type { SelectedPreviewStatus, SelectedPreviewStatusListener } from '../gl/previewAdapter';
 import { timelineItemAssetId } from './mediaAssetUsage';
 import { captionOverlayVisible, captionTrackEntries, CSS_TRANSITION_TYPES, isAudioTransition, isRasterMediaKind, isVisualItemKind, timelineTrackIds, trackKind } from './types';
-import { previewTextEditFields } from '../components/preview/previewTextEdit';
+import { canPreviewTextEdit } from '../components/preview/previewTextEdit';
 import type { AspectFit, CssTransitionType, GlslTransitionType, ProjectDoc, Timeline, TimelineItem, TimelineState, TransitionDirection } from './types';
 import { sourceFrameAt } from './sourceLimit';
 import { nestedSequenceFrom, resolveTimelineRenderPlan, SequenceGraphError, type SequenceGraphLimits } from './sequenceGraph';
@@ -292,7 +292,10 @@ function TimelineContent({ state, project, transparent, browserRenderer = false,
     }
     return runs.filter((run) => run.length > 1);
   });
-  const sharedVisualIds = new Set(sharedVisualGroups.flatMap((group) => group.map((item) => item.id)));
+  const sharedVisuals = new Map<string, TimelineItem[]>();
+  for (const group of sharedVisualGroups) {
+    for (const item of group) sharedVisuals.set(item.id, group);
+  }
 
   return (
     <AbsoluteFill style={{ background: transparent ? undefined : GRID }}>
@@ -303,20 +306,21 @@ function TimelineContent({ state, project, transparent, browserRenderer = false,
           listener={onSelectedPreviewStatus}
         />
       ))}
-      {sharedVisualGroups.map((group) => (
-        <SharedVideoVisualGroup
-          key={`sv:${group[0]!.id}`}
-          group={group}
-          fit={fit}
-          muted={isMuted(group[0]!.track)}
-          canvasW={state.width}
-          canvasH={state.height}
-          premountFor={premountFrames}
-          browserRenderer={browserRenderer}
-        />
-      ))}
       {ordered.map((item) => {
-        if (sharedVisualIds.has(item.id)) return null;
+        // Keep the shared decoder at its own track's position in the paint order.
+        const group = sharedVisuals.get(item.id);
+        if (group) return item === group[0] ? (
+          <SharedVideoVisualGroup
+            key={`sv:${item.id}`}
+            group={group}
+            fit={fit}
+            muted={isMuted(item.track)}
+            canvasW={state.width}
+            canvasH={state.height}
+            premountFor={premountFrames}
+            browserRenderer={browserRenderer}
+          />
+        ) : null;
         const eb = extendBefore.get(item.id) ?? 0;
         const ea = extendAfter.get(item.id) ?? 0;
         const entrance = entranceOf.get(item.id);
@@ -324,7 +328,7 @@ function TimelineContent({ state, project, transparent, browserRenderer = false,
         // Shares captionOverlayVisible with the toolbar so the CC button and the
         // picture can never disagree about an unset captionsHidden flag.
         const captionsOff = !captionOverlayVisible(state);
-        const hiddenByCaptions = captionsOff && previewTextEditFields(item) !== null;
+        const hiddenByCaptions = captionsOff && canPreviewTextEdit(item);
         const fillBackground = isBackgroundFillActive(state, item);
         const foreground = (
           <ClipWrapper item={item} frameOffset={-eb} hiddenByCaptions={hiddenByCaptions}>
@@ -333,7 +337,7 @@ function TimelineContent({ state, project, transparent, browserRenderer = false,
                   <NestedSequenceLayer item={item} project={project} parentWidth={state.width} parentHeight={state.height} fit={fit} frameOffset={-eb} browserRenderer={browserRenderer} sequenceLimits={sequenceLimits} muted={isMuted(item.track)} />
                 </VisualClipSurface>
               : item.kind === 'motion-graphic'
-              ? <ItemLayer item={item} canvasW={state.width} canvasH={state.height} fit={fit} borderRadius={borderRadius} />
+              ? <ItemLayer item={item} canvasW={state.width} canvasH={state.height} fit={fit} borderRadius={borderRadius} muted={isMuted(item.track)} />
               : item.kind === 'text'
               ? <TextLayer item={item} canvasW={state.width} canvasH={state.height} fit={fit} />
               : item.kind === 'solid'

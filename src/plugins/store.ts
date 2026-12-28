@@ -154,6 +154,16 @@ async function listServerPacks(): Promise<InstalledPack[]> {
   return body.packs.map(toValidInstalled).filter((pack): pack is InstalledPack => pack !== null);
 }
 
+/** Include legacy and future pack references without migrating during a scan. */
+export async function readCleanupPacks(): Promise<unknown[]> {
+  const legacy = await idbGet<unknown>(PACKS_KEY);
+  if (legacy !== undefined && !Array.isArray(legacy)) throw new Error('本地扩展记录无法读取。');
+  if (!canUseServer()) return legacy ?? [];
+  const body = await (await requestServer()).json() as { packs?: unknown };
+  if (!Array.isArray(body.packs)) throw new Error('共享扩展记录无法读取。');
+  return [...(legacy ?? []), ...body.packs];
+}
+
 async function saveServerPack(pack: InstalledPack): Promise<void> {
   await requestServer(`/${encodeURIComponent(pack.id)}`, {
     method: 'PUT',

@@ -3,6 +3,7 @@ import type { AgentContext } from '../context';
 import type { TimelineItem, TimelineState } from '../../editor/types';
 import { analyzeAutoGrade, type AutoGradeResponse } from '../../color/autoGrade';
 import { sourceWindowForTimelineRange } from '../../editor/sourceLimit';
+import { AmbiguousIdError, resolveById } from './timeline-target';
 
 type Args = Record<string, unknown>;
 
@@ -20,24 +21,20 @@ function resolveTargets(state: TimelineState, refs: string[]): { targets: Timeli
   if (!refs.length) {
     return { targets: state.items.filter((item) => isAutoGradeTarget(item, state)), missing: [] };
   }
-  const targets: TimelineItem[] = [];
+  const targets = new Set<TimelineItem>();
   const missing: string[] = [];
   for (const ref of refs) {
-    const hits = state.items.filter((item) => item.id === ref || item.id.startsWith(ref));
-    if (hits.length === 1) {
-      const item = hits[0]!;
-      if (!isAutoGradeTarget(item, state)) {
-        missing.push(`${ref} (not eligible: need unlocked video/image/gif under /media/uploads)`);
-      } else {
-        targets.push(item);
-      }
-    } else if (hits.length === 0) {
-      missing.push(ref);
-    } else {
-      missing.push(`${ref} (ambiguous: ${hits.slice(0, 4).map((h) => h.id).join(',')})`);
+    try {
+      const item = resolveById(state.items, ref, 'item');
+      if (!item) missing.push(ref);
+      else if (isAutoGradeTarget(item, state)) targets.add(item);
+      else missing.push(`${ref} (not eligible: need unlocked video/image/gif under /media/uploads)`);
+    } catch (error) {
+      if (!(error instanceof AmbiguousIdError)) throw error;
+      missing.push(error.message);
     }
   }
-  return { targets, missing };
+  return { targets: [...targets], missing };
 }
 
 export async function execAutoGradeTool(name: string, args: Args, ctx: AgentContext): Promise<unknown> {
@@ -47,7 +44,10 @@ export async function execAutoGradeTool(name: string, args: Args, ctx: AgentCont
     return { error: 'action must be analyze or apply' };
   }
   const state = ctx.getState();
-  const { targets, missing } = resolveTargets(state, parseItemRefs(args.itemIds));
+  const refs = parseItemRefs(args.itemIds);
+  if (args.itemIds !== undefined && !refs.length) return { error: 'itemIds must contain at least one clip ID' };
+  const { targets, missing } = resolveTargets(state, refs);
+  const timelineId = ctx.getDoc().activeTimelineId;
   if (!targets.length) {
     return {
       error: missing.length
@@ -118,6 +118,12 @@ export async function execAutoGradeTool(name: string, args: Args, ctx: AgentCont
     };
   }
 
+  const live = ctx.getState();
+  const current = new Set(live.items);
+  if (timelineId !== ctx.getDoc().activeTimelineId || live.fps !== state.fps
+      || targets.some(item => !current.has(item) || !isAutoGradeTarget(item, live))) {
+    return { error: 'timeline or target changed during grading; analyze again' };
+  }
   ctx.commands.batch(
     recommendations.map((row) => ({
       type: 'setFilters' as const,

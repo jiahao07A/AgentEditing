@@ -1,9 +1,10 @@
 // 素材清理纯逻辑检查:引用做差、级联删的独占判定语义(经内存态 projectStore 走真流程)。
 // 跑法:npx tsx src/persist/mediaCleanup.check.ts(已挂 verify:persist,随 pretest 执行)。
 import assert from 'node:assert/strict';
-import { collectAllUploadRefs, orphanDocIdsToPurge, unreferencedOf } from './mediaCleanup';
+import { collectAllUploadRefs, deleteSelectedUploads, purgeProjectCascade, scanUnreferenced, unreferencedOf } from './mediaCleanup';
+import { markPendingKey } from './sharedKvPending';
 import { createProject, listProjectDocIds, purgeProject } from './projectStore';
-import { kvGet, kvSet } from './sharedKv';
+import { kvGet, kvSet, resetSharedKvMemory } from './sharedKv';
 import { listVersions, saveVersion } from './versionStore';
 import type { ProjectDoc } from '../editor/types';
 import { emptyBins } from '../../shared/shared-bins';
@@ -26,14 +27,11 @@ globalThis.fetch = async input => {
   console.log('unreferencedOf: OK');
 }
 
-// ── orphanDocIdsToPurge:索引健康守卫 ────────────────────────────────────
 {
-  assert.deepEqual(orphanDocIdsToPurge(new Set(['a']), ['a', 'b']), ['b'], '不在索引中的文档是孤儿');
-  assert.deepEqual(orphanDocIdsToPurge(new Set(['a']), ['a']), [], '索引齐全时无孤儿');
-  assert.deepEqual(orphanDocIdsToPurge(new Set(), []), [], '空库无事发生');
-  assert.deepEqual(orphanDocIdsToPurge(new Set(), ['a', 'b']), [],
-    '索引为空但文档存在 = 索引丢失/不可读,禁止把全部工程当孤儿清除');
-  console.log('orphanDocIdsToPurge: OK');
+  const files = ['v.mov', 'camera.jpg', 'camera.webp', 'camera.jpg.bak', 'solo.mov', 'V.ALPHA.WEBM', 'camera.preview.jpg']
+    .map(name => ({ name, bytes: 1, mtimeMs: 1 }));
+  const refs = new Set(['/media/uploads/v.alpha.webm', '/media/uploads/camera.preview.jpg']);
+  assert.deepEqual(unreferencedOf(files, refs).map(file => file.name), ['camera.jpg.bak', 'solo.mov']);
 }
 
 // ── 引用并集 + 独占判定(内存态 projectStore) ────────────────────────────
@@ -92,5 +90,129 @@ globalThis.fetch = async input => {
   assert.deepEqual(await kvGet(`versions:${project.id}`), storedBefore, 'reference collection preserves snapshot bytes');
   assert.ok(!(await collectAllUploadRefs(project.id)).has(futureSrc), 'excluded projects exclude their snapshots too');
   await purgeProject(project.id);
+}
+// Simulate two windows sharing a remote library. Only A has a local mirror.
+for (const scenario of ['scan', 'disconnect', 'after-purge', 'pending', 'packs', 'confirm', 'exclusive', 'incomplete', 'drafts']) {
+  resetSharedKvMemory();
+  const shared = '/media/uploads/shared.mp4';
+  const doc = { version: 3, assets: [{ id: 'asset', src: shared, kind: 'video', name: 'shared', durationInFrames: 30 }],
+    mediaFolders: [], timelines: [{ id: 'tl', name: 'timeline', fps: 30, width: 1920, height: 1080, items: [] }], activeTimelineId: 'tl' };
+  const remote: Record<string, unknown> = { projects: [{ id: 'A', updatedAt: 1 }], 'project:A': doc };
+  const addB = () => {
+    remote.projects = [{ id: 'A', updatedAt: 1 }, { id: 'B', updatedAt: 2 }];
+    remote['project:B'] = doc;
+    remote['versions:B'] = [{ id: 'rollback', doc }];
+  };
+  if (scenario !== 'scan' && scenario !== 'exclusive') addB();
+  let failSnapshot = scenario === 'disconnect';
+  let indexReads = 0;
+  const deleted: string[] = [];
+  const purged: string[] = [];
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: {
+    openChatCutDesktop: { projectStore: async (request: { operation: string; projectId: string; key: string; value: unknown }) => {
+      if (request.operation === 'entry') {
+        const value = remote[request.key];
+        if (scenario === 'scan' && request.key === 'projects' && ++indexReads === 2) addB();
+        return { found: value !== undefined, value };
+      }
+      if (request.operation === 'snapshot') {
+        if (scenario === 'scan') addB();
+        if (failSnapshot) { failSnapshot = false; throw new Error('snapshot failed'); }
+        if (scenario === 'incomplete') return { version: 1, entries: { projects: remote.projects } };
+        return { version: 1, entries: { ...remote } };
+      }
+      if (request.operation === 'purge-project') {
+        if (scenario === 'after-purge') failSnapshot = true;
+        purged.push(request.projectId);
+        delete remote['project:' + request.projectId];
+        delete remote['versions:' + request.projectId];
+        remote.projects = scenario === 'exclusive' ? [] : [{ id: 'B', updatedAt: 2 }];
+      }
+      return request.operation === 'merge' ? { version: 1, entries: { projects: remote.projects } } : { ok: true };
+    } },
+  } });
+  globalThis.fetch = async (input, init) => {
+    if (input === '/api/shared-bins') return Response.json(emptyBins());
+    if (input === '/api/plugins') return scenario === 'packs' ? new Response(null, { status: 503 }) : Response.json({ packs: [] });
+    if (input === '/upload/list') return Response.json({ files: [
+      { name: scenario === 'drafts' ? 'draft only.mov' : 'shared.mp4', bytes: 1, mtimeMs: 1 },
+    ] });
+    if (init?.method === 'DELETE') {
+      deleted.push(String(input));
+      if (String(input).endsWith('new-owner.mov')) return new Response(null, { status: 409 });
+      if (String(input).endsWith('read-only.mov')) return new Response(null, { status: 500 });
+    }
+    return Response.json({});
+  };
+  try {
+    if (scenario === 'scan') {
+      assert.deepEqual((await scanUnreferenced()).files, []);
+      assert.deepEqual(purged, [], '打开清理窗口不得删除并发新建的工程');
+    } else if (scenario === 'drafts') {
+      const name = 'draft only.mov';
+      const draft = { assets: [{ src: '/media/uploads/draft%20only.mov?x=1#clip' }] };
+      const proxy = { items: [{ src: '/media/uploads/draft%20only.alpha.webm' }] };
+      const pending: Array<[string, unknown]> = [
+        ['external-proposal:A', { status: 'drafting', draftCheckpoint: { draftDoc: draft } }],
+        ['external-proposal:A', { status: 'awaiting_review', proposal: { resultState: proxy } }],
+        ['proposal:A', { options: [{ operations: [{ actions: [{ type: 'addAsset', asset: draft.assets[0] }] }] }] }],
+        ['proposal:A', { phase: 'prepared', proposal: { baseDoc: draft } }],
+        ['agent-session-proposal:A:next', { phase: 'applying', application: { resultDoc: draft } }],
+        ['offline-edit-session:A', { version: 1, draftDoc: proxy }],
+        ['chat:A', { changeLog: [{ beforeDoc: draft }] }],
+        ['agent-session-chat:A:next', { changeLog: [{ rollbackable: true, beforeDoc: proxy }] }],
+      ];
+      assert.deepEqual((await scanUnreferenced()).files.map(f => f.name), [name]);
+      for (const [key, record] of pending) {
+        remote[key] = record;
+        assert.deepEqual((await scanUnreferenced()).files, [], key + ' still owns a candidate');
+        assert.deepEqual(await deleteSelectedUploads([name]), { deleted: 0, referenced: 1, failed: 0 },
+          'recheck a proposal saved after the scan');
+        assert.ok(!(await collectAllUploadRefs('A')).has('/media/uploads/' + name));
+        delete remote[key];
+      }
+      remote['external-proposal:A'] = { status: 'cancelled', proposal: { resultState: draft } };
+      remote['proposal:A'] = { phase: 'settled', proposal: { baseDoc: draft } };
+      remote['agent-session-proposal:A:next'] = { phase: 'settled', application: { resultDoc: draft } };
+      remote['chat:A'] = { messages: [{ text: draft.assets[0]!.src }], changeLog: [
+        { rollbackable: false, beforeDoc: draft }, { beforeDoc: doc, summary: draft.assets[0]!.src },
+      ] };
+      remote['agent-session-chat:A:next'] = { changeLog: [{ rollbackable: false, beforeDoc: proxy }] };
+      assert.deepEqual((await scanUnreferenced()).files.map(f => f.name), [name], 'settled drafts release their files');
+      remote['project:B'] = draft;
+      assert.deepEqual((await scanUnreferenced()).files, [], 'an applied draft is protected by the live project');
+    } else if (scenario === 'disconnect') {
+      await assert.rejects(purgeProjectCascade('A'), /snapshot failed/);
+      assert.deepEqual(purged, []);
+      assert.deepEqual(deleted, [], '权威快照读取失败不得删除共享素材');
+    } else if (scenario === 'after-purge') {
+      await assert.rejects(purgeProjectCascade('A'), /工程已删除.*已保留素材/);
+      assert.deepEqual(purged, ['A']);
+    } else if (scenario === 'incomplete') {
+      await assert.rejects(scanUnreferenced(), /索引与正文不完整/);
+    } else if (scenario === 'pending') {
+      await markPendingKey('versions:B');
+      await assert.rejects(scanUnreferenced(), /尚未同步/);
+    } else if (scenario === 'packs') {
+      await assert.rejects(scanUnreferenced(), /503/);
+    } else if (scenario === 'confirm') {
+      assert.deepEqual(await deleteSelectedUploads(['shared.mp4']), { deleted: 0, referenced: 1, failed: 0 });
+      failSnapshot = true;
+      await assert.rejects(deleteSelectedUploads(['shared.mp4']), /snapshot failed/);
+      const result = await deleteSelectedUploads(['shared.mp4', 'new-owner.mov', 'read-only.mov', 'free.mov']);
+      assert.deepEqual(result, { deleted: 1, referenced: 2, failed: 1 });
+      assert.deepEqual(deleted, ['/upload?name=new-owner.mov', '/upload?name=read-only.mov', '/upload?name=free.mov']);
+      continue;
+    } else {
+      assert.equal((await purgeProjectCascade('A')).filesDeleted, 1);
+      assert.deepEqual(deleted, ['/upload?name=shared.mp4']);
+      continue;
+    }
+    assert.deepEqual(deleted, []);
+    assert.ok(remote['project:B'] && remote['versions:B']);
+  } finally {
+    Reflect.deleteProperty(globalThis, 'window');
+    resetSharedKvMemory();
+  }
 }
 console.log('\nmediaCleanup.check: ALL PASSED');

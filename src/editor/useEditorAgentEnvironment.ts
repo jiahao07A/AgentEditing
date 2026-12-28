@@ -121,7 +121,7 @@ function useAgentContext(options: AgentContextOptions): AgentContext {
   return useMemo(() => ({
     commands,
     getState: () => stateRef.current,
-    getDoc: () => docRef.current,
+    getDoc: () => commands.getCommittedDoc?.() ?? docRef.current,
     getOfflineMediaSrcs: () => offlineSrcsRef.current,
     getCreativeMode: () => creativeModeRef.current,
     getUndoTarget,

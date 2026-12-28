@@ -7,10 +7,11 @@ import { sequenceGraphError, sequenceReferencesTo } from './sequenceGraph';
 import { placeShared } from './sharedPlacement';
 import { revisionAfterRelink, sourceRevisionOf, withMediaSourceRevision } from './mediaSourceRevision';
 import { isTimelineMediaAssetKind } from './mediaTypes';
-import { normalizeSha256Hash } from '../../shared/content-hash.js';
+import { relinkIdentity, relinkedSourceRevision, sameRelinkSourceBytes, unverifiedSameAddress } from './mediaRelinkIdentity';
 import { canonicalizeMediaAsset } from './mediaContentIdentity.js';
-import { mapTimelineAssetItems, removeAssetFromTimeline, timelineItemUsesAsset } from './mediaAssetUsage';
+import { appendPoolAsset, effectiveSharedSelection, mapTimelineAssetItems, poolAssetsAfterRemoval, preservePoolClips, preserveTimelinePoolIdentity, removeAssetFromTimeline, timelineItemUsesAsset } from './mediaAssetUsage';
 import { introducesTrackOverlap } from './trackCollision';
+import { restrictedSelection } from '../../shared/shared-bins';
 import { newTranscriptGeneration } from '../transcript/identity';
 import type { AnyAction, ProjectAction } from './reducerActions';
 import { isRelinkableMediaKind, relinkTiming, type RelinkableTimelineItem } from './reducerTimelineHelpers';
@@ -42,7 +43,7 @@ export function projectReduce(p: ProjectDoc, a: AnyAction): ProjectDoc {
     if (p.assets.some((asset) => asset.id === a.asset.id)) return p;
     // Identity from the asset as probed; its duration in the project's frames.
     const asset = recountAssetDuration(withMediaSourceRevision(a.asset), a.durationFps, activeTimeline(p)?.fps);
-    return { ...p, assets: [...p.assets, asset] };
+    return appendPoolAsset(p, asset);
   }
   if (isProjectAction(a)) {
     switch (a.type) {
@@ -108,7 +109,9 @@ export function projectReduce(p: ProjectDoc, a: AnyAction): ProjectDoc {
       case 'tl.setDoc':
         return sequenceGraphError(a.doc) ? p : a.doc; // invalid sequence graphs never enter history
       case 'pool.createFolder':
-        return p.mediaFolders.some((folder) => folder.parentId === a.folder.parentId && folder.name === a.folder.name)
+        if (a.folder.parentId && !p.mediaFolders.some(folder => folder.id === a.folder.parentId)) return p;
+        return p.mediaFolders.some((folder) => folder.id === a.folder.id
+          || (folder.parentId === a.folder.parentId && folder.name === a.folder.name))
           ? p
           : { ...p, mediaFolders: [...p.mediaFolders, a.folder] };
       case 'pool.renameFolder': {
@@ -136,10 +139,11 @@ export function projectReduce(p: ProjectDoc, a: AnyAction): ProjectDoc {
         const updated = sourceChanged
           ? { ...next, sourceRevision: revisionAfterRelink(asset, { ...next, sourceRevision: undefined }) }
           : next;
+        const sources = new Set([asset.src]);
         const timelines = a.patch.name === undefined || a.patch.name === asset.name
           ? p.timelines
           : p.timelines.map((timeline) => mapTimelineAssetItems(
-              timeline,
+              preserveTimelinePoolIdentity(timeline, p.assets, sources),
               asset,
               p.assets,
               (item) => ({ ...item, sourceAssetId: asset.id, name: a.patch.name! }),
@@ -170,7 +174,16 @@ export function projectReduce(p: ProjectDoc, a: AnyAction): ProjectDoc {
         const asset = p.assets.find((item) => item.id === a.id);
         if (!asset) return p;
         if (asset.importPending && !a.importProgress) return p;
-        if (a.importProgress && !asset.importPending && !asset.src.startsWith('blob:')) return p;
+        if (a.importProgress && !asset.importPending && !asset.src?.startsWith('blob:')) return p;
+        if (unverifiedSameAddress(asset, a) && (
+          restrictedSelection(asset.sharedSource?.selection) ||
+          p.timelines.some(timeline => {
+            const restricted = (item: TimelineItem) => restrictedSelection(item.sharedSelect)
+              && timelineItemUsesAsset(item, asset, p.assets);
+            return timeline.items.some(restricted)
+              || timeline.multicamGroups?.some(group => group.angles.some(angle => restricted(angle.source)));
+          })
+        )) return p;
         if (a.durationInFrames !== undefined
           && (!Number.isFinite(a.durationInFrames) || a.durationInFrames < 1)) return p;
         const replacement = {
@@ -182,21 +195,17 @@ export function projectReduce(p: ProjectDoc, a: AnyAction): ProjectDoc {
           width: a.width ?? asset.width,
           height: a.height ?? asset.height,
           kind: a.kind ?? asset.kind,
-          sourceRevision: a.sourceRevision,
-          sourceContentHash: 'sourceContentHash' in a
-            ? normalizeSha256Hash(a.sourceContentHash)
-            : asset.sourceContentHash,
-          sourceSize: a.sourceSize,
-          sourceModifiedAt: a.sourceModifiedAt,
-          sourceFilename: 'sourceFilename' in a ? a.sourceFilename : asset.sourceFilename,
-          originalFilePath: 'originalFilePath' in a ? a.originalFilePath : asset.originalFilePath,
+          ...relinkIdentity(asset, a, a.importProgress),
           copySourceKey: a.copySourceKey,
           // Exact clocks belong to the old source bytes and must be re-probed.
           sourceTimecode: undefined,
           captureClock: undefined,
         };
-        const nextSourceRevision = revisionAfterRelink(asset, replacement);
+        const nextSourceRevision = relinkedSourceRevision(asset, replacement);
         const sourceChanged = nextSourceRevision !== sourceRevisionOf(asset);
+        const sharedSource = sameRelinkSourceBytes(asset, a) && asset.sharedSource
+          ? (asset.src === a.src ? asset.sharedSource : { ...asset.sharedSource, transferHash: undefined })
+          : undefined;
         // A file probed before the project rate changed is counted at durationFps.
         const durationInFrames = a.durationInFrames === undefined
           ? undefined
@@ -205,7 +214,7 @@ export function projectReduce(p: ProjectDoc, a: AnyAction): ProjectDoc {
           ...replacement,
           durationInFrames: durationInFrames ?? asset.durationInFrames,
           sourceRevision: nextSourceRevision,
-          ...(sourceChanged || asset.src !== a.src ? { sharedSource: undefined } : {}),
+          sharedSource,
           transcriptStale: sourceChanged && asset.transcript?.length ? true : asset.transcriptStale,
         };
         const usesRelinkedAsset = (item: TimelineItem): boolean => {
@@ -230,10 +239,13 @@ export function projectReduce(p: ProjectDoc, a: AnyAction): ProjectDoc {
             sourceAssetId: asset.id,
             src: a.src,
             sourceRevision: nextAsset.sourceRevision,
-            ...(sourceChanged || asset.src !== a.src ? { sharedSelect: undefined } : {}),
+            sharedSelect: sameRelinkSourceBytes(item.sourceContentHash || item.sourceRevision?.startsWith('source-sha256-') ? item : asset, a)
+              ? effectiveSharedSelection(item, asset) : undefined,
             sourceContentHash: nextAsset.sourceContentHash,
-            sourceFilename: 'sourceFilename' in a ? a.sourceFilename : item.sourceFilename,
-            originalFilePath: 'originalFilePath' in a ? a.originalFilePath : item.originalFilePath,
+            sourceSize: nextAsset.sourceSize,
+            sourceModifiedAt: nextAsset.sourceModifiedAt,
+            sourceFilename: nextAsset.sourceFilename,
+            originalFilePath: nextAsset.originalFilePath,
             name: a.name ?? item.name,
             width: a.width ?? item.width,
             height: a.height ?? item.height,
@@ -241,6 +253,7 @@ export function projectReduce(p: ProjectDoc, a: AnyAction): ProjectDoc {
             transcriptStale: sourceChanged && item.transcript?.length ? true : item.transcriptStale,
           });
         };
+        const affectedSources = new Set([asset.src, nextAsset.src]);
         const timelines = p.timelines.map((timeline) => {
           const relinked = mapTimelineAssetItems(
             timeline,
@@ -248,11 +261,14 @@ export function projectReduce(p: ProjectDoc, a: AnyAction): ProjectDoc {
             p.assets,
             (item) => usesRelinkedAsset(item) ? relinkTimelineItem(item) : item,
           );
+          const preserved = nextAsset.src === asset.src && nextAsset.name === asset.name
+            ? relinked
+            : preserveTimelinePoolIdentity(relinked, p.assets, affectedSources);
           const itemsChanged = relinked.items.some((item, index) => item !== timeline.items[index]);
-          if (!itemsChanged || !relinked.transitions?.length) return relinked;
+          if (!itemsChanged || !preserved.transitions?.length) return preserved;
           return {
-            ...relinked,
-            transitions: reconcileTransitions(relinked.items, relinked.transitions),
+            ...preserved,
+            transitions: reconcileTransitions(preserved.items, preserved.transitions),
           };
         });
         if (timelines.some((timeline, index) => introducesTrackOverlap(p.timelines[index]!, timeline))) return p;
@@ -281,10 +297,13 @@ export function projectReduce(p: ProjectDoc, a: AnyAction): ProjectDoc {
         const asset = p.assets.find((item) => item.id === a.id);
         if (!asset) return p;
         if (a.importFailed && !asset.importPending && !asset.src.startsWith('blob:')) return p;
+        const sources = new Set([asset.src]);
         return {
           ...p,
-          assets: p.assets.filter((item) => item.id !== a.id),
-          timelines: p.timelines.map((timeline) => removeAssetFromTimeline(timeline, asset, p.assets)),
+          assets: poolAssetsAfterRemoval(p, asset, a.poolOnly === true),
+          timelines: a.poolOnly ? preservePoolClips(p, asset)
+            : p.timelines.map((timeline) => preserveTimelinePoolIdentity(
+                removeAssetFromTimeline(timeline, asset, p.assets), p.assets, sources)),
         };
       }
       // Design style represents the project's brand.

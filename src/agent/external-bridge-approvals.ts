@@ -5,6 +5,22 @@ import { invocationFromApproval, type ExternalSessionRunLedger } from './externa
 import type { ExternalGuardRequest } from './external-bridge-types';
 import { formatToolApprovalDetails } from './approval-details';
 import { redactTextForAgentRuntime } from './runtime-artifact';
+import { exportTimeline } from './tools/timeline-target';
+
+function bindExportTarget(tool: string, args: Record<string, unknown>, context: AgentContext) {
+  if (tool !== 'submit_export' && tool !== 'submit_render_job') return { args, context };
+  if (tool === 'submit_export' && (args.resolveAction === 'status' || args.resolveAction === 'cancel')) {
+    return { args, context };
+  }
+  // Capture before the asynchronous approval digest and ledger writes. The render
+  // queue reads activeTimelineId, while synchronous exports also accept prefixes.
+  const doc = context.getDoc();
+  const target = exportTimeline(doc, tool === 'submit_export' ? args.timelineId : undefined);
+  return {
+    args: { ...args, timelineId: target.id },
+    context: { ...context, getDoc: () => doc },
+  };
+}
 
 export class ExternalBridgeApprovals {
   readonly approvalGate = new ExternalApprovalGate();
@@ -33,23 +49,24 @@ export class ExternalBridgeApprovals {
     }
     const run = this.runs.get(session.id);
     if (!run) throw new Error(`Agent run for edit session ${session.id} is unavailable.`);
+    const bound = bindExportTarget(name, args, this.getContext());
     const operationId = typeof args.operationId === 'string' ? args.operationId : undefined;
     const approved = await this.approvalGate.consume({
-      sessionId: session.id, runId: run.runId, tool: name, args, operationId,
+      sessionId: session.id, runId: run.runId, tool: name, args: bound.args, operationId,
     });
     if (!approved) {
       // auto (YOLO) sessions skip the confirmation card entirely — the
       // client explicitly opted into unapproved real-project execution.
       if (session.approvalMode === 'auto') {
-        const invocation = await run.requested(name, args);
-        return run.executeApprovedTool(invocation, args, this.getContext(), signal);
+        const invocation = await run.requested(name, bound.args);
+        return run.executeApprovedTool(invocation, bound.args, bound.context, signal);
       }
-      return this.requestRealToolApproval(session, run, name, args);
+      return this.requestRealToolApproval(session, run, name, bound.args);
     }
     return run.executeApprovedTool(
       invocationFromApproval(approved),
-      args,
-      this.getContext(),
+      bound.args,
+      bound.context,
       signal,
     );
   }

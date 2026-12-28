@@ -1,6 +1,8 @@
 import { useT } from '../i18n/locale';
 import { useEffect, useState } from 'react';
 import type { ProjectDoc } from '../editor/types';
+import { effectiveSharedSelection } from '../editor/mediaAssetUsage';
+import { resolveTimelineItemAsset } from '../editor/mediaAssetIdentity';
 import { inspectSources, type Status } from '../media/shared/client';
 import { licensed } from '../../shared/shared-bins';
 
@@ -8,12 +10,11 @@ export function SharedMediaCheck({ project }: { project: ProjectDoc }) {
   const t = useT();
   const [status, setStatus] = useState<Status>();
   const [failed, setFailed] = useState(false);
-  const assets = new Map(project.assets.map((a) => [a.id, a]));
   const clips = project.timelines.flatMap((t) =>
-    t.items.flatMap((i) => {
-      const asset = i.sourceAssetId ? assets.get(i.sourceAssetId) : undefined;
+    [...t.items, ...(t.multicamGroups ?? []).flatMap(group => group.angles.map(angle => angle.source))].flatMap((i) => {
+      const asset = resolveTimelineItemAsset(i, project.assets);
       const pin = asset && asset.src === i.src ? asset.sharedSource : undefined;
-      const s = i.sharedSelect ?? pin?.selection;
+      const s = effectiveSharedSelection(i, asset);
       return i.src && s ? [{ t, i, s, src: i.src, pinned: pin?.stamp }] : [];
     }),
   );
@@ -35,7 +36,7 @@ export function SharedMediaCheck({ project }: { project: ProjectDoc }) {
     };
   }, [sources]);
   if (!clips.length) return null;
-  const rows = clips.map(({ t: timeline, i, s, src, pinned }) => {
+  const rows = clips.map(({ t: timeline, i, s, src, pinned }, index) => {
     const online = failed
       ? '无法核对'
       : !status
@@ -47,7 +48,7 @@ export function SharedMediaCheck({ project }: { project: ProjectDoc }) {
             : '在线';
     const start = i.srcInFrame ?? 0;
     return {
-      key: timeline.id + i.id,
+      key: timeline.id + i.id + ':' + index,
       name: s.name,
       online,
       license: licensed(s),

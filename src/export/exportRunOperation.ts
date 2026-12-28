@@ -1,3 +1,4 @@
+import { workflowMediaSnapshot } from './nleExportPlan';
 import { isAbortError } from './browserExport';
 import { ExportDestinationError, exportDestinationErrorMessage } from './exportDestination';
 import {
@@ -76,13 +77,7 @@ async function runExport(context: ExportRunContext): Promise<void> {
   context.setBusy(context.t('准备导出…'));
   try {
     context.signal.throwIfAborted();
-    const mediaSnapshot = context.options.project
-      ? {
-        ...context.options.project,
-        activeTimelineId: context.options.timelineId ?? context.options.project.activeTimelineId,
-      }
-      : context.options.state;
-    await assertExportMediaReadable(mediaSnapshot);
+    await assertExportMediaReadable(workflowMediaSnapshot(context.options));
     context.signal.throwIfAborted();
     await context.prepareDestination();
     context.signal.throwIfAborted();

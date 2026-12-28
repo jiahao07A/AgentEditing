@@ -6,6 +6,8 @@ export default {
   '展开 AgentEditing Agent': 'Expand AgentEditing Agent',
   '收起 AgentEditing Agent': 'Collapse AgentEditing Agent',
   '清空对话': 'Clear chat',
+  '工程或配片授权已变化，请取消旧提案并重新发起配片。': 'The project or B-roll permissions have changed. Cancel this proposal and request B-roll again.',
+  '正在处理提案，请等待完成后再清空对话。': 'Wait for the proposal to finish processing before clearing the chat.',
   'Agent 仍在运行中，无法清空对话。请先等待运行结束或停止当前运行，再试一次。':
     'The Agent is still running and the chat cannot be cleared. Wait for the run to finish or stop it first, then try again.',
   'Agent 工作台': 'Agent workspace',
@@ -330,6 +332,7 @@ export default {
   '在预览窗查看提案结果（不改正式时间线）': 'Preview the result in the player (does not change the real timeline)',
   '预览中': 'Previewing',
   '预览结果': 'Preview result',
+  '所选操作无法单独应用，请勾选所需的前置步骤。': 'These edits depend on earlier steps. Select those steps to continue.',
   '拒绝': 'Reject',
   '应用': 'Apply',
 

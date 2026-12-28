@@ -28,7 +28,23 @@ export interface ExportMediaStart {
   readonly dropFrame: boolean;
 }
 
+export interface ExportMediaStreams {
+  readonly video?: {
+    readonly width: number;
+    readonly height: number;
+    readonly rate?: { readonly num: number; readonly den: number };
+  };
+  readonly audio?: {
+    readonly sources: number;
+    readonly channels?: number;
+    readonly sampleRate?: number;
+  };
+}
+
 export interface ExportMediaSource {
+  /** Streams of the original representation, never inferred from a different proxy. */
+  readonly streams?: ExportMediaStreams;
+  readonly unverified?: boolean;
   /** The file behind the upload name: a managed copy, or the external source of an in-place reference. */
   readonly path?: string;
   /** The camera original, when the upload is an in-place reference or a working copy derived from one. */
@@ -68,12 +84,29 @@ function isExportMediaStart(value: unknown): value is ExportMediaStart {
     && typeof start.dropFrame === 'boolean';
 }
 
+function positive(value: unknown): boolean {
+  return Number.isSafeInteger(value) && Number(value) > 0;
+}
+
+function validStreams(value: unknown): boolean {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const { video, audio } = value as ExportMediaStreams;
+  return !!(video || audio)
+    && (video === undefined || (!!video && positive(video.width) && positive(video.height)
+      && (video.rate === undefined || (!!video.rate && positive(video.rate.num) && positive(video.rate.den)))))
+    && (audio === undefined || (!!audio && positive(audio.sources)
+      && (audio.channels === undefined || positive(audio.channels))
+      && (audio.sampleRate === undefined || positive(audio.sampleRate))));
+}
+
 function isExportMediaSource(value: unknown): value is ExportMediaSource {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const { path, originalPath, pathStart, originalStart } = value as Record<string, unknown>;
+  const { path, originalPath, pathStart, originalStart, streams, unverified } = value as Record<string, unknown>;
   return (path === undefined || isAbsoluteDiskPath(path))
     && (originalPath === undefined || isAbsoluteDiskPath(originalPath))
     && (pathStart === undefined || isExportMediaStart(pathStart))
+    && (streams === undefined || validStreams(streams))
+    && (unverified === undefined || typeof unverified === 'boolean')
     && (originalStart === undefined || isExportMediaStart(originalStart));
 }
 

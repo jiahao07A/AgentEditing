@@ -10,7 +10,7 @@ import {
   checkedDestination, checkedFilename, desktopDestination, DIRECTORY_PERMISSION,
   exportDestinationFilename, exportDestinationTargetPath, ExportDestinationError,
   DEFAULT_EXPORT_DESTINATION, isBrowserDirectoryHandle, isBrowserFileHandle, safeDirectoryLabel,
-  type BrowserExportDirectoryHandle, type BrowserExportFileHandle, type BrowserExportWritable, type ExportDestination,
+  type BrowserDirectoryFile, type BrowserExportDirectoryHandle, type BrowserExportFileHandle, type BrowserExportWritable, type ExportDestination,
 } from './exportDestinationModel';
 import { restoredBrowserDestination, saveBrowserDirectory } from './exportDestinationStorage';
 export {
@@ -110,6 +110,12 @@ function safeSourceUrl(sourceUrl: unknown): string {
   return parsed.href;
 }
 
+// The browser creates an empty entry before it opens a staged writer. Abort
+// discards the staged data, but leaves the entry. Never remove it by path.
+// A retry in this page may reuse only the same, unchanged empty file.
+type InterruptedOutput = { file: BrowserDirectoryFile; name: string; modified: number };
+const interruptedOutputs = new Set<InterruptedOutput>();
+
 async function browserWritable(
   handle: BrowserExportDirectoryHandle | BrowserExportFileHandle,
   filename: string,
@@ -128,14 +134,67 @@ async function browserWritable(
       throw error;
     }
   }
-  const file = await handle.getFileHandle(filename, { create: true });
-  signal?.throwIfAborted();
-  const writable = await file.createWritable();
+  const conflict = () => new ExportFailureError(createExportFailure({
+    stage: 'destination', code: 'export_target_exists', retryable: false,
+    targetPath: `${handle.name}/${filename}`,
+    message: '导出文件名已被占用，请更换文件名或导出目录',
+  }));
+  let file: BrowserDirectoryFile | undefined;
+  let retry: InterruptedOutput | undefined;
   try {
+    file = await handle.getFileHandle(filename, { create: false });
+    for (const prior of interruptedOutputs) {
+      if (prior.name !== filename || !await prior.file.isSameEntry?.(file).catch(() => false)) continue;
+      retry = prior;
+      break;
+    }
+    if (!retry) throw conflict();
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'TypeMismatchError') throw conflict();
+    if (!(error instanceof DOMException && error.name === 'NotFoundError')) throw error;
+  }
+  signal?.throwIfAborted();
+  // create:true may return a file created by someone else since the lookup.
+  // Browser writers stage changes until close. Check the underlying entry on
+  // both sides of acquiring the exclusive writer, and again before publishing.
+  const entry = file ?? await handle.getFileHandle(filename, { create: true });
+  const initial = await entry.getFile();
+  if (initial.size !== 0 || (retry && initial.lastModified !== retry.modified)) {
+    if (retry) interruptedOutputs.delete(retry);
+    throw conflict();
+  }
+  const rememberEmpty = () => {
+    if (retry || !entry.isSameEntry) return;
+    if (interruptedOutputs.size >= 32) interruptedOutputs.delete(interruptedOutputs.values().next().value!);
+    interruptedOutputs.add({ file: entry, name: filename, modified: initial.lastModified });
+  };
+  const checkEmpty = async () => {
+    const current = await entry.getFile();
     signal?.throwIfAborted();
-    return writable;
+    if (current.size !== 0 || current.lastModified !== initial.lastModified) throw conflict();
+  };
+  if (signal?.aborted) { rememberEmpty(); signal.throwIfAborted(); }
+  const writable = await entry.createWritable({ mode: 'exclusive' }).catch((error: unknown) => {
+    if (error instanceof DOMException && error.name === 'NoModificationAllowedError') throw conflict();
+    throw error;
+  });
+  try {
+    await checkEmpty();
+    return {
+      write: value => writable.write(value),
+      close: async () => {
+        await checkEmpty();
+        await writable.close();
+        if (retry) interruptedOutputs.delete(retry);
+      },
+      abort: async reason => {
+        await writable.abort?.(reason);
+        rememberEmpty();
+      },
+    };
   } catch (error) {
     await writable.abort?.(error).catch(() => undefined);
+    if (signal?.aborted) rememberEmpty();
     throw error;
   }
 }

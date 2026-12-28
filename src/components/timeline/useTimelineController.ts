@@ -27,7 +27,7 @@ import { newManualCaptions } from '../../captions/manualCaptions';
 import { createFrameCoalescer, type FrameCoalescer } from './frameCoalescer';
 import { useTimelineShortcuts } from './useTimelineShortcuts';
 import { useTimelinePointer } from './useTimelinePointer';
-import { usePlayheadPaint, type AudibleAudioItem } from './usePlayheadPaint';
+import { audibleAudioItemAt, usePlayheadPaint, type AudibleAudioItem } from './usePlayheadPaint';
 import { useTimelineZoomController } from './useTimelineZoomController';
 import { timelineFitTotalFrames } from './timelineFitRange';
 import {
@@ -108,19 +108,7 @@ export function useTimelineController({
   // playback (see usePlayheadPaint). Audio items are the source of truth for
   // beat marking; video timelines keep the wall-clock behavior.
   const getAudibleItem = useCallback((playheadFrame: number): AudibleAudioItem | null => {
-    const s = liveStateRef.current;
-    const audible = s.items.find((it) =>
-      it.kind === 'audio' && !!it.src && (it.volume ?? 1) > 0
-      && playheadFrame >= it.startFrame && playheadFrame < it.startFrame + it.durationInFrames
-      && !s.tracks?.[it.track]?.muted && !s.tracks?.[it.track]?.hidden,
-    );
-    if (!audible) return null;
-    return {
-      startFrame: audible.startFrame,
-      playbackRate: audible.playbackRate ?? 1,
-      srcInFrame: audible.srcInFrame ?? 0,
-      src: audible.src!,
-    };
+    return audibleAudioItemAt(liveStateRef.current, playheadFrame);
   }, []);
   const {
     playheadRef, playheadLineRef, toolbarTimecodeRef, rulerTimecodeRef,

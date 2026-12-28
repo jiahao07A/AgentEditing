@@ -26,7 +26,7 @@ import { useEditorActions } from '../shortcuts/useEditorActions';
 import type { TimelineShortcutApi } from '../shortcuts/timelineApi';
 import type { Tpl } from '../types';
 import type { EditorCommands } from './store';
-import { revisionAfterRelink } from './mediaSourceRevision';
+import { relinkIdentity, relinkedSourceRevision } from './mediaRelinkIdentity';
 import type { MediaAsset, MediaAssetRelinkPatch, ProjectDoc } from './types';
 
 export interface EditorChatSeed {
@@ -184,16 +184,11 @@ function relinkedAsset(current: MediaAsset, next: MediaAssetRelinkPatch): MediaA
     width: next.width ?? current.width,
     height: next.height ?? current.height,
     kind: next.kind ?? current.kind,
-    sourceRevision: next.sourceRevision,
-    sourceContentHash: 'sourceContentHash' in next ? next.sourceContentHash : current.sourceContentHash,
-    sourceSize: next.sourceSize,
-    sourceModifiedAt: next.sourceModifiedAt,
-    sourceFilename: 'sourceFilename' in next ? next.sourceFilename : current.sourceFilename,
-    originalFilePath: 'originalFilePath' in next ? next.originalFilePath : current.originalFilePath,
+    ...relinkIdentity(current, next),
     sourceTimecode: undefined,
     captureClock: undefined,
   };
-  return { ...replacement, sourceRevision: revisionAfterRelink(current, replacement) };
+  return { ...replacement, sourceRevision: relinkedSourceRevision(current, replacement) };
 }
 
 export function useEditorWorkspaceExportActions(
