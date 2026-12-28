@@ -48,6 +48,36 @@ local function windowKey(track, first, length, offset)
   return table.concat({track, first, length, offset}, ":")
 end
 
+local function sameMediaWindow(item, entry)
+  local clip = entry.clip
+  return math.abs(clip:GetDuration(true)-item.length) <= (item.kind=="audio" and 1 or 0)
+    -- Resolve can return 3909.0000000000005 for a frame-aligned MOV.
+    and math.abs(clip:GetLeftOffset(true)-item.offset) <= (item.animation and 0.000001 or 1)
+    and clip:GetClipEnabled()==item.enabled
+end
+
+-- Embedded sound has no assigned lane. Two stacked uses of the same video
+-- can produce identical sound clips. Match each once, moving an earlier match
+-- only when the one-frame tolerance leaves a later clip no other choice.
+local function assignEmbedded(item, bucket, seen)
+  for _, entry in ipairs(bucket) do
+    if not entry.used and not entry.embedded and sameMediaWindow(item, entry) then
+      entry.embedded = item
+      return true
+    end
+  end
+  for _, entry in ipairs(bucket) do
+    if entry.embedded and not seen[entry] and sameMediaWindow(item, entry) then
+      seen[entry] = true
+      if assignEmbedded(entry.embedded, bucket, seen) then
+        entry.embedded = item
+        return true
+      end
+    end
+  end
+  return false
+end
+
 -- Read each imported item once per pass. Only sound embedded in video is
 -- allowed to move to another audio lane. A muted source must not add sound.
 local function readTimeline(timeline, origin, carrier, specs, media)
@@ -85,29 +115,33 @@ local function readTimeline(timeline, origin, carrier, specs, media)
     spec.clip = assert(candidates[key], "conflict")
     candidates[key] = false
   end
+  local embedded = {}
   for _, item in ipairs(media) do
     local bucket = ordinary[item.kind .. "|" .. item.first .. "|" .. item.file]
     assert(bucket and #bucket>0, "media-missing")
-    local found
-    for _, entry in ipairs(bucket) do
-      local clip = entry.clip
-      if not entry.used and (item.track==0 or entry.track==item.track)
-        and math.abs(clip:GetDuration(true)-item.length) <= (item.kind=="audio" and 1 or 0)
-        -- Resolve can return 3909.0000000000005 for a frame-aligned MOV.
-        and math.abs(clip:GetLeftOffset(true)-item.offset) <= (item.animation and 0.000001 or 1) and clip:GetClipEnabled()==item.enabled then
-        assert(not found, "media-ambiguous")
-        found = entry
+    if item.kind=="audio" and item.track==0 then
+      table.insert(embedded, {item=item, bucket=bucket})
+    else
+      local found
+      for _, entry in ipairs(bucket) do
+        if not entry.used and entry.track==item.track and sameMediaWindow(item, entry) then
+          assert(not found, "media-ambiguous")
+          found = entry
+        end
       end
+      assert(found, "media-changed")
+      if item.animation then
+        assert(found.clip:GetFusionCompCount()==0, "animation-fusion")
+        assert(found.clip:GetMediaPoolItem():GetClipProperty("Alpha mode")=="Straight", "animation-alpha")
+      end
+      found.used = true
     end
-    assert(found, "media-changed")
-    if item.animation then
-      assert(found.clip:GetFusionCompCount()==0, "animation-fusion")
-      assert(found.clip:GetMediaPoolItem():GetClipProperty("Alpha mode")=="Straight", "animation-alpha")
-    end
-    found.used = true
+  end
+  for _, sound in ipairs(embedded) do
+    assert(assignEmbedded(sound.item, sound.bucket, {}), "media-changed")
   end
   for _, bucket in pairs(ordinary) do
-    for _, entry in ipairs(bucket) do assert(entry.used, "media-extra") end
+    for _, entry in ipairs(bucket) do assert(entry.used or entry.embedded, "media-extra") end
   end
 end
 

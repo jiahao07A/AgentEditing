@@ -61,6 +61,14 @@ local function check(mode, expect, expectedMounts)
       end
     }
   end
+  local doubled = mode:match("^embedded%-")
+  local function sound(i)
+    local clip = medium("voice")
+    if i==2 and mode=="embedded-slipped" then clip.GetLeftOffset=constant(3) end
+    if i==2 and mode=="embedded-disabled" then clip.GetClipEnabled=constant(false) end
+    if i==2 and mode=="embedded-near" then clip.GetLeftOffset=constant(2) end
+    return clip
+  end
   local candidates, plans = {}, {}
   for n=1,countClips do
     local offset = 30 + n*10
@@ -84,6 +92,10 @@ local function check(mode, expect, expectedMounts)
     GetIsTrackEnabled=function(_,kind) return not (mode=="resume-muted" and kind=="audio") end,
     GetItemListInTrack=function(_, kind, i)
       if kind == "audio" then
+        if doubled then
+          if i==2 and mode=="embedded-missing" then return {} end
+          return {sound(i)}
+        end
         if i == 1 and mode ~= "missing" then return {medium("voice")} end
         if i == 2 and mode == "unexpected" then return {medium("extra")} end
       else
@@ -133,6 +145,15 @@ local function check(mode, expect, expectedMounts)
     ["media.tsv"]={(direct and "animation" or "video") .. "\t2\t0\t60\t0\t1\tfallback.mov", "audio\t1\t0\t60\t0\t1\tvoice"},
     ["locks.tsv"]={mode == "badlock" and "audio 5" or "audio 1"}
   }
+  if doubled then
+    local rows = files["media.tsv"]
+    local function audio(track, offset)
+      return "audio\t" .. track .. "\t0\t60\t" .. offset .. "\t1\tvoice"
+    end
+    rows[2] = audio(mode=="embedded-explicit" and 1 or 0, mode=="embedded-near" and 1 or 0)
+    if mode~="embedded-extra" then rows[3] = audio(0,0) end
+    env.AE_MEDIA=tostring(#rows)
+  end
   local function lines(file)
     local i=0
     return function() i=i+1; return files[file][i] end
@@ -166,6 +187,13 @@ check("badlock", "error|lock-track", 0)
 check("moved", "error|changed", 0)
 check("relinked", "error|changed", 1)
 check("missing", "error|media-missing", 0)
+check("embedded-equal", "complete", 2)
+check("embedded-explicit", "complete", 2)
+check("embedded-near", "complete", 2)
+check("embedded-missing", "error|media-changed", 0)
+check("embedded-extra", "error|media-extra", 0)
+check("embedded-slipped", "error|media-changed", 0)
+check("embedded-disabled", "error|media-changed", 0)
 check("lost-mov", "error|media-missing", 0)
 check("unexpected", "error|media-extra", 0)
 check("disabled", "error|media-changed", 0)

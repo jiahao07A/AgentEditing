@@ -120,14 +120,15 @@ async function readCheckpoint(file: string, total: number): Promise<Checkpoint |
   return undefined;
 }
 
-function mediaPlan(root: string, manifest: HandoffManifest) {
+export function mediaPlan(root: string, manifest: HandoffManifest) {
   // Match explicitly positioned tracks before any embedded audio with no assigned track.
   return [...manifest.media].sort((a, b) => b.track - a.track).map(item => {
     const file = 'link' in item.source ? manifest.links[item.source.link].path
       : 'design' in item.source ? join(root, animationSourceFile(item.source))
       : join(root, 'fallback', 'mg-' + item.source.fallback + '.mov');
     if (/[\t\r\n]/.test(file)) throw new AssemblyError('verification_failed', '媒体路径含有无效字符');
-    const kind = 'design' in item.source ? 'animation' : item.kind;
+    // Both direct sources and per-clip fallback MOVs carry transparent animation.
+    const kind = 'link' in item.source ? item.kind : 'animation';
     return [kind, item.track, item.start, item.length, item.sourceIn, Number(item.enabled), file].join('\t');
   }).join('\n');
 }
