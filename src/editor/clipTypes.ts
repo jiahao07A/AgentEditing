@@ -1,5 +1,6 @@
 import type { TranscriptCarrier, TranscriptVariant } from '../transcript/types.js';
 import type { TrackId } from './trackTypes.js';
+import type { SourceClockMetadata } from './mediaTypes.js';
 
 /** per-clip color/blur adjustments (CSS filter) — special effects (blur)/LUT(color) */
 export interface ClipFilters {
@@ -164,10 +165,16 @@ export interface TimelineItem extends TranscriptCarrier {
   readonly originalFilePath?: string;
   /** Stable media-pool identity; unlike src, this remains unambiguous across duplicates and relinks. */
   sourceAssetId?: string;
+  /** An ambiguous legacy clip whose pool candidates changed; do not infer a master from its URL. */
+  sourceAssetDetached?: true;
   /** Revision copied from the pool asset when this clip was placed or relinked. */
   sourceRevision?: string;
   /** Source byte identity copied from the pool asset for detached clip snapshots. */
   sourceContentHash?: string;
+  sourceSize?: number;
+  sourceModifiedAt?: number;
+  sourceTimecode?: SourceClockMetadata;
+  captureClock?: SourceClockMetadata;
   /** Nested sequence reference. Required when kind='sequence'; absent on legacy items. */
   timelineId?: string;
   /** Persistent multicam membership; copied by split so angle identity survives edits. */

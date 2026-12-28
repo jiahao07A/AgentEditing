@@ -1,4 +1,4 @@
-import { removeAssetsFromTimeline, usedMediaAssetIds } from './mediaAssetUsage.js';
+import { preserveTimelinePoolIdentity, removeAssetsFromTimeline, usedMediaAssetIds } from './mediaAssetUsage.js';
 import type { MediaAsset, MediaFolder, ProjectDoc } from './types.js';
 
 export function liftMediaFolder(doc: ProjectDoc, id: string): ProjectDoc {
@@ -53,6 +53,7 @@ export function removeMediaFolder(doc: ProjectDoc, id: string, expected: FolderS
   }
   const folders = new Set(scope.folderIds);
   const ids = new Set(scope.assetIds);
+  const sources = new Set(doc.assets.filter(asset => ids.has(asset.id)).map(asset => asset.src));
   const timelines = scope.usedIds.length
     ? doc.timelines.map(timeline => removeAssetsFromTimeline(timeline, ids, doc.assets))
     : doc.timelines;
@@ -65,7 +66,7 @@ export function removeMediaFolder(doc: ProjectDoc, id: string, expected: FolderS
       original.tracks?.[angle.source.track]?.locked && !timeline.multicamGroups?.includes(group)))) return doc;
   }
   return {
-    ...doc, timelines,
+    ...doc, timelines: timelines.map(timeline => preserveTimelinePoolIdentity(timeline, doc.assets, sources)),
     mediaFolders: doc.mediaFolders.filter(folder => !folders.has(folder.id)),
     assets: doc.assets.filter(asset => !ids.has(asset.id)),
   };

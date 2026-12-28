@@ -1,8 +1,9 @@
 import { CURRENT_PROJECT_VERSION } from '../../../shared/project-version.js';
-import type { ProjectDoc } from '../../editor/types.js';
+import type { ProjectDoc, TimelineItem } from '../../editor/types.js';
 import { fitTimelineItems } from '../../editor/clipFit.js';
 import { sequenceGraphError } from '../../editor/sequenceGraph.js';
 import { sourceRevisionOf } from '../../editor/mediaSourceRevision.js';
+import { resolveTimelineItemAsset } from '../../editor/mediaAssetIdentity.js';
 import {
   dedupeAssets,
   isDesignStyle,
@@ -48,14 +49,22 @@ function finalize(value: unknown): ProjectDoc | null {
     asset.folderId && !folderIds.has(asset.folderId) ? { ...asset, folderId: undefined } : asset
   ));
   // Smoothly push back to the legal range: illegal fade/out-of-bounds keyframes can only be repaired here, without waiting for the user to move the clip first.
-  const sourceRevisionBySrc = new Map(assets.map((asset) => [asset.src, sourceRevisionOf(asset)]));
+  const sourceRevisionById = new Map(assets.map((asset) => [asset.id, sourceRevisionOf(asset)]));
+  const backfillSourceRevision = (item: TimelineItem): TimelineItem => {
+    if (item.sourceRevision || !item.src) return item;
+    const asset = resolveTimelineItemAsset(item, assets);
+    const sourceRevision = asset && sourceRevisionById.get(asset.id);
+    return sourceRevision ? { ...item, sourceRevision } : item;
+  };
   const timelines = value.timelines.map(normalizeTimelineTracks).map(fitTimelineItems).map((timeline) => ({
     ...timeline,
-    items: timeline.items.map((item) => (
-      item.sourceRevision || !item.src || !sourceRevisionBySrc.has(item.src)
-        ? item
-        : { ...item, sourceRevision: sourceRevisionBySrc.get(item.src) }
-    )),
+    items: timeline.items.map(backfillSourceRevision),
+    ...(timeline.multicamGroups ? {
+      multicamGroups: timeline.multicamGroups.map(group => ({
+        ...group,
+        angles: group.angles.map(angle => ({ ...angle, source: backfillSourceRevision(angle.source) })),
+      })),
+    } : {}),
   }));
   const { designStyle: _designStyle, ...preserved } = value;
   const doc = {

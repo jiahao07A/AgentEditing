@@ -63,10 +63,9 @@ export interface EditorCommands {
   setMediaAssetsFavorite: (ids: string[], favorite: boolean) => void;
   /** Edit library metadata, code defaults, or exact ingest clocks. */
   editMediaAsset: (id: string, patch: Partial<Pick<MediaAsset, 'name' | 'code' | 'props' | 'favorite' | 'sourceTimecode' | 'captureClock'>>) => void;
-  /** Remove a library asset from the media pool. */
-  removeMediaAsset: (id: string) => void;
-  /** Remove selected assets and all linked timeline references as one undoable action. */
-  removeMediaAssets: (ids: string[]) => void;
+  /** Editor deletion cascades to linked clips. Agent pool-only operations preserve them. */
+  removeMediaAsset: (id: string, options?: { poolOnly: true }) => void;
+  removeMediaAssets: (ids: string[], options?: { poolOnly: true }) => void;
   canonicalizeMediaAsset: (duplicateId: string, canonicalId: string) => void;
   /**
    * Relink missing or offline media.

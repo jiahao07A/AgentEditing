@@ -1,5 +1,5 @@
 import { normalizeSha256Hash } from '../../shared/content-hash.js';
-import { mapTimelineAssetItems } from './mediaAssetUsage.js';
+import { mapTimelineAssetItems, preserveTimelinePoolIdentity } from './mediaAssetUsage.js';
 import { sourceRevisionOf } from './mediaSourceRevision.js';
 import { copyTranscriptIdentity } from '../transcript/identity.js';
 import type { MediaAsset, ProjectDoc, TimelineItem } from './types.js';
@@ -42,11 +42,12 @@ export function canonicalizeMediaAsset(
     sourceFilename: canonical.sourceFilename,
     originalFilePath: canonical.originalFilePath,
   });
+  const sources = new Set([duplicate.src]);
   return {
     ...doc,
     assets: doc.assets.filter((asset) => asset.id !== duplicate.id),
     timelines: doc.timelines.map((timeline) => mapTimelineAssetItems(
-      timeline,
+      preserveTimelinePoolIdentity(timeline, doc.assets, sources),
       duplicate,
       doc.assets,
       useCanonical,

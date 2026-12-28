@@ -6,8 +6,9 @@
 import type { MediaAsset, TimelineItem } from './types.js';
 import { hasOperationalTranscript } from '../transcript/types.js';
 import { isWindowedMotionGraphic } from './motionGraphicTime.js';
+import { resolveTimelineItemAsset } from './mediaAssetIdentity.js';
 
-type SourceItem = Pick<TimelineItem, 'kind' | 'src' | 'sourceAssetId' | 'playbackRate' | 'transcript' | 'transcriptStale' | 'designDurationInFrames'>;
+type SourceItem = Pick<TimelineItem, 'kind' | 'name' | 'src' | 'sourceAssetId' | 'sourceAssetDetached' | 'playbackRate' | 'transcript' | 'transcriptStale' | 'designDurationInFrames'>;
 export type SourceTimingItem = Pick<TimelineItem, 'srcInFrame' | 'playbackRate'>;
 export interface SourceFrameWindow {
   startFrame: number;
@@ -82,10 +83,10 @@ export function remainingSourceFrames(
   if (item.kind !== 'video' && item.kind !== 'audio') return null;
   if (item.kind === 'audio' && hasOperationalTranscript(item)) return null;
   if (!item.src || !assets?.length) return null;
-  const sourceAsset = item.sourceAssetId
-    ? assets.find((asset) => asset.id === item.sourceAssetId)
-    : assets.find((asset) => asset.src === item.src);
+  const sourceAsset = resolveTimelineItemAsset(item, assets);
   const total = sourceAsset?.durationInFrames ?? 0;
   if (!(total > 0)) return null;
-  return Math.max(1, Math.floor(sourceFramesToTimelineFrames(item, total - Math.max(0, srcInFrame))));
+  const available = sourceFramesToTimelineFrames(item, total - Math.max(0, srcInFrame));
+  const epsilon = Number.EPSILON * Math.max(1, available) * 4;
+  return Math.max(1, Math.floor(available + epsilon));
 }

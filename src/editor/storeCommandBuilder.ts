@@ -173,10 +173,10 @@ export function buildCommands(dispatch: ProjectDispatch, getDoc: () => ProjectDo
         label: favorite ? 'Favorite media' : 'Unfavorite media',
       }),
       editMediaAsset: (id, patch) => dispatch({ type: 'pool.updateAsset', id, patch }),
-      removeMediaAsset: (id) => dispatch({ type: 'pool.removeAsset', id }),
-      removeMediaAssets: (ids) => dispatch({
+      removeMediaAsset: (id, options) => dispatch({ type: 'pool.removeAsset', id, ...options }),
+      removeMediaAssets: (ids, options) => dispatch({
         type: 'batch',
-        actions: ids.map((id) => ({ type: 'pool.removeAsset', id })),
+        actions: ids.map((id) => ({ type: 'pool.removeAsset', id, ...options })),
         label: 'Delete media',
       }),
       canonicalizeMediaAsset: (duplicateId, canonicalId) => dispatch({

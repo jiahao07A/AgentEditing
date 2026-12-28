@@ -129,7 +129,7 @@ export type ProjectAction =
   | { type: 'pool.setTranscription'; id: string; patch: Partial<Pick<MediaAsset, 'transcript' | 'transcriptSourceRevision' | 'transcriptStale' | 'transcribeStatus' | 'transcribeError'>> }
   | ({ type: 'pool.relinkAsset'; id: string; importProgress?: boolean } & MediaAssetRelinkPatch)
   | { type: 'pool.canonicalizeAsset'; duplicateId: string; canonicalId: string; source?: MediaAssetRelinkPatch }
-  | { type: 'pool.removeAsset'; id: string; importFailed?: boolean }
+  | { type: 'pool.removeAsset'; id: string; importFailed?: boolean; poolOnly?: true }
   | { type: 'design.set'; style: DesignStyle | null }
   | { type: 'design.patch'; patch: Partial<DesignStyle> };
 

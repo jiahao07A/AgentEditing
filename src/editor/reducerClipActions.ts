@@ -9,7 +9,10 @@ import { planSlip } from './slip';
 import { createMediaSourceRevision } from './mediaSourceRevision';
 import { isTimelineMediaAssetKind } from './mediaTypes';
 import { setBackgroundFillState } from './backgroundFill';
-import { normalizeSha256Hash } from '../../shared/content-hash.js';
+import { mediaAddressKey, relinkIdentity, relinkedSourceRevision, sameRelinkSourceBytes, unverifiedSameAddress } from './mediaRelinkIdentity';
+import { resolveTimelineItemAsset } from './mediaAssetIdentity';
+import { effectiveSharedSelection } from './mediaAssetUsage';
+import { restrictedSelection } from '../../shared/shared-bins';
 import { applyRippleShifts, linkedItemIds, moveItemWithGroups, retimeItemWithGroups } from './linkGroups';
 import { clampMoveDeltaToTrackGaps } from './trackCollision';
 import type { Action } from './reducerActions';
@@ -62,6 +65,13 @@ export function applyClipAction(s: TimelineState, a: Action): TimelineState | un
       const replacementKind = a.kind && isTimelineMediaAssetKind(a.kind) ? a.kind : target.kind;
       const timing = relinkTiming(target, a.durationInFrames, replacementKind);
       if (!timing) return s;
+      const previousSource = { ...(target as RelinkableTimelineItem), src: target.src ?? '', kind: target.kind };
+      const master = resolveTimelineItemAsset(target, s.assets ?? []);
+      const linkedMaster = master?.src === target.src ? master : undefined;
+      const licenseSource = target.sourceContentHash || target.sourceRevision?.startsWith('source-sha256-')
+        ? previousSource : linkedMaster;
+      if (restrictedSelection(effectiveSharedSelection(target, linkedMaster))
+        && unverifiedSameAddress(licenseSource ?? previousSource, a)) return s;
       const {
         sourceAssetId: _sourceAssetId,
         sharedSelect: _sharedSelect,
@@ -74,21 +84,21 @@ export function applyClipAction(s: TimelineState, a: Action): TimelineState | un
       const relinked: RelinkableTimelineItem = {
         ...sourceIndependent,
         ...timing,
+        sourceAssetDetached: true,
         src: a.src,
         name: a.name ?? target.name,
         width: a.width ?? target.width,
         height: a.height ?? target.height,
         kind: replacementKind,
-        sourceRevision: 'sourceRevision' in a ? a.sourceRevision : target.sourceRevision,
-        sourceContentHash: 'sourceContentHash' in a
-          ? normalizeSha256Hash(a.sourceContentHash)
-          : target.sourceContentHash,
-        sourceSize: 'sourceSize' in a ? a.sourceSize : sourceIndependent.sourceSize,
-        sourceModifiedAt: 'sourceModifiedAt' in a ? a.sourceModifiedAt : sourceIndependent.sourceModifiedAt,
-        sourceFilename: 'sourceFilename' in a ? a.sourceFilename : target.sourceFilename,
-        originalFilePath: 'originalFilePath' in a ? a.originalFilePath : target.originalFilePath,
+        ...relinkIdentity(previousSource, a),
+        ...(licenseSource && sameRelinkSourceBytes(licenseSource, a)
+          ? { sharedSelect: effectiveSharedSelection(target, linkedMaster) } : {}),
         transcriptStale: target.transcript?.length ? true : target.transcriptStale,
       };
+      relinked.sourceRevision = relinkedSourceRevision(
+        previousSource,
+        { ...relinked, src: a.src, kind: replacementKind },
+      );
       return {
         ...s,
         items: s.items.map((item) => item.id === a.id ? relinked : item),
@@ -200,8 +210,13 @@ export function applyClipAction(s: TimelineState, a: Action): TimelineState | un
         items: s.items.map((it) => (it.id === a.id ? { ...it, effects: a.effects.length ? a.effects : undefined } : it)),
       };
     }
-    case 'replaceMedia':
+    case 'replaceMedia': {
       if (lockedItem(s, a.id)) return s;
+      const target = s.items.find(item => item.id === a.id);
+      if (target?.src && mediaAddressKey(target.src) === mediaAddressKey(a.src)
+        && restrictedSelection(effectiveSharedSelection(target, resolveTimelineItemAsset(target, s.assets ?? [])))) {
+        return s;
+      }
       // To video: swap an MG/text clip for the baked video, keeping its slot
       // (track/start/duration/name/volume). Effects/transform/etc. are already
       // rendered into the video, so they're dropped.
@@ -214,6 +229,7 @@ export function applyClipAction(s: TimelineState, a: Action): TimelineState | un
               volume: it.volume ?? 1 }
           : it)),
       };
+    }
     case 'setSpeed': {
       if (lockedItem(s, a.id) || !Number.isFinite(a.rate)) return s;
       const target = s.items.find((it) => it.id === a.id);

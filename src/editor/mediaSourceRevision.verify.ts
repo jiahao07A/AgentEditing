@@ -101,13 +101,14 @@ assert.equal(
   'a fresh transcript records the exact source revision it describes',
 );
 
-// Source relinking distinguishes an omitted metadata key (preserve) from an
-// explicitly undefined desktop path (clear after a Web/Agent replacement).
+// Source relinking preserves original metadata only when source identity is
+// known to match. Sparse replacement actions are safe after serialization too.
 {
   const sourceDoc: ProjectDoc = {
     ...doc,
     assets: doc.assets.map((asset) => ({
       ...asset,
+      sourceContentHash: 'ab'.repeat(32),
       sourceFilename: 'original-interview.mov',
       originalFilePath: '/Users/editor/original-interview.mov',
     })),
@@ -143,7 +144,7 @@ assert.equal(
     type: 'pool.relinkAsset',
     id: legacyAsset.id,
     src: '/media/uploads/relinked-local.mov',
-    sourceRevision: 'relinked-local-revision',
+    sourceContentHash: 'ab'.repeat(32),
   });
   assert.equal(preserved.assets[0]?.sourceFilename, 'original-interview.mov');
   assert.equal(preserved.assets[0]?.originalFilePath, '/Users/editor/original-interview.mov');
@@ -152,6 +153,41 @@ assert.equal(
     preserved.timelines[0]?.multicamGroups?.[0]?.angles[0]?.source.originalFilePath,
     '/Users/editor/original-interview.mov',
   );
+  const sparse = projectReduce(preserved, {
+    type: 'pool.relinkAsset',
+    id: legacyAsset.id,
+    src: '/media/uploads/unidentified-replacement.mov',
+  });
+  assert.equal(sparse.assets[0]?.originalFilePath, undefined);
+  assert.equal(sparse.assets[0]?.sourceFilename, undefined);
+  assert.equal(sparse.assets[0]?.sourceContentHash, undefined);
+  assert.notEqual(sparse.assets[0]?.sourceRevision, preserved.assets[0]?.sourceRevision);
+  assert.equal(sparse.timelines[0]?.items[0]?.originalFilePath, undefined);
+  assert.equal(sparse.timelines[0]?.items[0]?.sourceContentHash, undefined);
+  assert.equal(sparse.timelines[0]?.multicamGroups?.[0]?.angles[0]?.source.originalFilePath, undefined);
+  const xml = timelineToFcpxml({ ...activeTimeline(sparse), assets: sparse.assets }, {
+    mediaDir: '/Users/editor/library/media',
+    nleFormat: 'fcp_xml_resolve',
+  });
+  assert.match(xml, /\/library\/media\/unidentified-replacement\.mov/);
+  assert.doesNotMatch(xml, /original-interview\.mov/);
+
+  const explicit = projectReduce(sparse, {
+    type: 'pool.relinkAsset',
+    id: legacyAsset.id,
+    src: '/media/uploads/another-proxy.mov',
+    sourceFilename: 'another-master.mov',
+    originalFilePath: '/Users/editor/another-master.mov',
+    sourceRevision: 'another-master-revision',
+  });
+  const sameRevision = projectReduce(explicit, {
+    type: 'pool.relinkAsset',
+    id: legacyAsset.id,
+    src: '/media/uploads/another-proxy-v2.mov',
+    sourceRevision: 'another-master-revision',
+  });
+  assert.equal(sameRevision.assets[0]?.sourceRevision, 'another-master-revision');
+  assert.equal(sameRevision.timelines[0]?.items[0]?.originalFilePath, '/Users/editor/another-master.mov');
 
   const cleared = projectReduce(preserved, {
     type: 'pool.relinkAsset',
@@ -161,6 +197,18 @@ assert.equal(
     originalFilePath: undefined,
     sourceRevision: 'relinked-web-revision',
   });
+  const replayed = projectReduce(preserved, JSON.parse(JSON.stringify({
+    type: 'pool.relinkAsset',
+    id: legacyAsset.id,
+    src: '/media/uploads/relinked-web.mov',
+    sourceFilename: 'relinked-web.mov',
+    originalFilePath: undefined,
+    sourceRevision: 'relinked-web-revision',
+  })));
+  assert.deepEqual(replayed, cleared, 'serialization must not alter source replacement semantics');
+  const reopened = migrateProjectDoc(JSON.parse(JSON.stringify(cleared)));
+  assert.equal(reopened?.assets[0]?.originalFilePath, undefined);
+  assert.equal(reopened?.timelines[0]?.items[0]?.originalFilePath, undefined);
   assert.equal(cleared.assets[0]?.sourceFilename, 'relinked-web.mov');
   assert.equal(cleared.assets[0]?.originalFilePath, undefined);
   assert.equal(cleared.timelines[0]?.items[0]?.sourceFilename, 'relinked-web.mov');

@@ -153,6 +153,7 @@ export function isTimelineItem(value: unknown): value is TimelineItem {
     && (item.backgroundFillStrength === undefined || isBackgroundFillStrength(item.backgroundFillStrength))
     && (legacyPreset === undefined || isLegacyBackgroundFillPreset(legacyPreset))
     && (item.sourceAssetId === undefined || typeof item.sourceAssetId === 'string')
+    && (item.sourceAssetDetached === undefined || item.sourceAssetDetached === true)
     && (item.kind !== 'sequence' || (typeof item.timelineId === 'string' && item.timelineId.length > 0));
 }
 
