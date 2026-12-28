@@ -2,13 +2,14 @@ import { motionGraphicRenderFilename, motionGraphicRenderKey } from '../../src/e
 import { bakedEffect, renderFallback } from './fallback.ts';
 import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { animationSourceFile, ografPathWarning, type NativeClip } from '../../shared/resolve-handoff.ts';
+import { animationSourceFile, graphicAudioWarning, ografPathWarning, type NativeClip } from '../../shared/resolve-handoff.ts';
 import type { HandoffManifest, HandoffProgress, HandoffResult, ResolveRequest } from '../../shared/resolve-handoff.ts';
 import { ografFrameRate, resolveFrameRate, type OGrafDesign, type OGrafResult } from '../../shared/ograf.ts';
 import { sanitizeFileName } from '../../shared/file-name.ts';
 import { sourceWindowForTimelineRange } from '../../src/editor/sourceLimit.ts';
 import { timelineDuration, timelineTrackIds, type TimelineItem } from '../../src/editor/types.ts';
 import { buildLaneOf, fcpxmlExportWarnings, timelineToFcpxml } from '../../src/export/fcpxml.ts';
+import { graphicsWithAudio } from '../../src/export/fcpxmlWarnings.ts';
 import { nleExportState, nleMotionGraphics, interchangeSegments, exportSilent } from '../../src/export/nleExportPlan.ts';
 import { buildOGrafDesign } from '../../src/export/ograf/design.ts';
 import { resolveExportDirectoryGrant } from '../export-destinations.ts';
@@ -72,8 +73,9 @@ async function prepareHandoff(request: ResolveRequest, options: HandoffOptions) 
   const { mediaSources, links, unresolved } = await linkedMedia(state, uploads, signal);
 
   signal.throwIfAborted();
-  const warnings = fcpxmlExportWarnings(state, mediaSources);
-  if (state.transitions?.length) warnings.push('转场效果需在达芬奇中重新设置');
+  const warnings = fcpxmlExportWarnings(request.state, mediaSources, {
+    handoff: true, includeHiddenTracks: request.includeHiddenTracks,
+  });
   return { state, title, groups, mediaSources, links, warnings, unresolved };
 }
 
@@ -85,6 +87,10 @@ function blockedReason(result: OGrafResult, items: TimelineItem[]) {
     return '动态属性需要原生渲染保护，请移除需预渲染的片段特效';
   }
   return undefined;
+}
+
+function fallbackReason(result: OGrafResult, item: TimelineItem) {
+  return result.kind === 'fallback' ? result.reason : bakedEffect(item);
 }
 
 export async function checkHandoffRequest(request: ResolveRequest, options: HandoffOptions) {
@@ -99,14 +105,22 @@ export async function checkHandoffRequest(request: ResolveRequest, options: Hand
     if (blocked) {
       issueCodes.add('template_blocked');
       issues.push(items[0].name + '：' + blocked);
-    } else if (result.kind === 'fallback') fallback += items.length;
-    else fallback += items.filter(item => bakedEffect(item)).length;
+      continue;
+    }
+    for (const item of items) {
+      const reason = fallbackReason(result, item);
+      if (!reason) continue;
+      fallback++;
+      if (!request.fallback) issues.push(item.name + '：' + reason);
+    }
   }
   if (fallback && !request.fallback) {
     issueCodes.add('fallback_required');
     issues.push('请启用 ProRes 回退或改用兼容模式');
   }
-  return { sources: Object.keys(mediaSources).length, designs: groups.size, fallback, issues, issueCodes: [...issueCodes] };
+  const embeddedAudio = graphicsWithAudio(request.state, request.includeHiddenTracks).length > 0;
+  return { sources: Object.keys(mediaSources).length, designs: groups.size, fallback, issues, issueCodes: [...issueCodes],
+    ...(embeddedAudio && { warnings: [graphicAudioWarning] }) };
 }
 
 export async function createHandoff(request: ResolveRequest, options: HandoffOptions) {
@@ -150,7 +164,7 @@ export async function createHandoff(request: ResolveRequest, options: HandoffOpt
       const blocked = blockedReason(result, items);
       if (blocked) throw new Error(items[0].name + '：' + blocked);
       const native = items.filter(item => {
-        const reason = result.kind === 'fallback' ? result.reason : bakedEffect(item);
+        const reason = fallbackReason(result, item);
         if (reason) pending.push({ item, reason });
         return !reason;
       });
@@ -172,10 +186,12 @@ export async function createHandoff(request: ResolveRequest, options: HandoffOpt
     }
     if (pending.length && !request.fallback) throw new Error('未启用 ProRes 回退：' +
       pending.map(({ item, reason }) => item.name + '（' + reason + '）').join('、'));
+    const renderProgress: HandoffOptions['progress'] = pending.length && toPrepare.length
+      ? event => progress({ ...event, mixed: true }) : progress;
     const failed: string[] = [];
     for (const [index, { item, reason }] of pending.entries()) {
       signal.throwIfAborted();
-      progress({ phase: 'fallback', done: index, total: pending.length });
+      renderProgress({ phase: 'fallback', done: index, total: pending.length });
       const key = motionGraphicRenderKey(item, state);
       const file = 'fallback/' + motionGraphicRenderFilename(key);
       try {
@@ -185,7 +201,7 @@ export async function createHandoff(request: ResolveRequest, options: HandoffOpt
           await (options.renderMov ?? renderFallback)(state, item, destination, signal, (done, total) => {
             if (done !== total && Date.now() - last < 400) return;
             last = Date.now();
-            progress({ phase: 'fallback', done: index, total: pending.length, frames: { done, total } });
+            renderProgress({ phase: 'fallback', done: index, total: pending.length, frames: { done, total } });
           });
           manifest.files[file] = await fileDigest(destination, signal);
         }
@@ -198,7 +214,7 @@ export async function createHandoff(request: ResolveRequest, options: HandoffOpt
       }
     }
     if (failed.length) throw new Error('以下动画渲染失败，交接包未完成：' + failed.join('、'));
-    const direct = await prepareDirectSources(root, manifest, toPrepare, signal, progress);
+    const direct = await prepareDirectSources(root, manifest, toPrepare, signal, renderProgress);
     if (longest) {
       progress({ phase: 'carrier', done: 0, total: 1 });
       await writeCarrier(join(root, carrier), longest, longest.duration, signal);

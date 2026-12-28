@@ -29,7 +29,9 @@ const phases = {
 } as const;
 
 export function resolveProgress(current: ExportProgress, update: HandoffProgress): ExportProgress {
-  const [name, start, end] = phases[update.phase];
+  const [name, from, to] = phases[update.phase];
+  const start = update.mixed && update.phase === 'prepare' ? 40 : from;
+  const end = update.mixed && update.phase === 'fallback' ? 40 : to;
   const fraction = update.frames ? update.frames.done / Math.max(update.frames.total, 1) : 0;
   const ratio = (update.done + fraction) / Math.max(update.total, 1);
   return {

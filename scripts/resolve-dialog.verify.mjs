@@ -37,8 +37,10 @@ const bundle = await build({
           return {connection:'ready', sources:1, designs:1, fallback:0, issues:[]};
         },
         async cancel() {}, async deliver() { throw Error('Unexpected secondary composition'); },
-        async run(id, request) {
+        async run(id, request, progress) {
           window.runs.push(request);
+          progress({ phase: 'prepare', done: 30, total: 120 });
+          await new Promise(resolve => { window.finishExport = resolve; });
           return {folder:'demo', native:0, designs:1, rendered:1, warnings:[]};
         },
       },
@@ -90,10 +92,15 @@ try {
   await page.getByRole('checkbox', { name: /导出后在达芬奇中新建工程/ }).check();
   await button('导出并打开').click();
   await page.waitForFunction(() => window.runs.length > 0);
+  // No new frame reports while encoding. Elapsed time must still tick.
+  await page.getByRole('progressbar').getByText(/^已用 (?!00:00)/).waitFor({ timeout: 3500 });
+  await page.evaluate(() => window.finishExport());
+  await page.getByRole('progressbar', {name: '导出完成'}).waitFor();
   assert.deepEqual(await page.evaluate(() => window.checks), [true, false, true]);
   const runs = await page.evaluate(() => window.runs.map(request =>
     [request.direct, request.openInResolve, request.fallback, request.includeHiddenTracks, request.state.items.length]));
   assert.deepEqual(runs, [[true, true, true, false, 1]]);
+  assert.equal(await page.evaluate(() => window.runs[0].projectId), 'p');
   assert.deepEqual(errors, []);
   console.log('Resolve dialog visibility, mode switching and direct export request passed');
 } finally {

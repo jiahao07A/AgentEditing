@@ -197,6 +197,7 @@ export function ResolveOptions({ state, includeHidden, controls, includeMg, onIn
             sources: check.sources, designs: check.designs, fallback: check.fallback,
           })}</div>
           {check.issues.slice(0, 5).map((reason, i) => <div key={i}>{reason}</div>)}
+          {check.warnings?.map(warning => <div key={warning}>{t(warning)}</div>)}
           {check.issues.length > 5 && <div>{t('共 {n} 个问题，请先处理以上项目。', { n: check.issues.length })}</div>}
         </>)}
         {!direct && <div>{t('保留原片引用。请保留交接目录，直接导入 XML 只会看到动画占位视频。')}</div>}

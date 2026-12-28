@@ -4,6 +4,7 @@ import { app, BrowserWindow, dialog, ipcMain, shell, type OpenDialogOptions, typ
 import { ografPathIssue, type HandoffProgress, type ResolveRequest } from '../../shared/resolve-handoff.ts';
 import { checkHandoffRequest, createHandoff } from '../../server/resolve/handoff.ts';
 import { AssemblyError, assembleResolve, findResolve, inspectResolve } from './bridge.ts';
+import { watchResolveOwner } from './owner.ts';
 
 type Handler = Parameters<typeof ipcMain.handle>[1];
 type InvokeEvent = Parameters<Handler>[0];
@@ -14,29 +15,11 @@ const assemblyCodes = new Set([ografPathIssue, 'cancelled', 'missing', 'busy', '
 
 function validateRequest(request: ResolveRequest) {
   if (!request || typeof request.grantId !== 'string' || typeof request.title !== 'string'
+    || (request.projectId !== undefined && (typeof request.projectId !== 'string' || !request.projectId))
     || !Array.isArray(request.state?.items) || request.state.items.length > 10000
     || [request.includeHiddenTracks, request.fallback, request.direct, request.openInResolve].some(flag => flag !== undefined && typeof flag !== 'boolean')) {
     throw new Error('无效的工程交接请求');
   }
-}
-
-// A renderer can be replaced without destroying its WebContents. Its jobs
-// must never start Resolve after a crash, a reload or navigation to another page.
-function watchOwner(event: InvokeEvent, controller: AbortController) {
-  const sender = event.sender;
-  const stop = () => controller.abort();
-  const navigate = (_event: unknown, _url: string, inPlace: boolean, mainFrame: boolean) => {
-    if (mainFrame && !inPlace) stop();
-  };
-  sender.once('destroyed', stop);
-  sender.once('render-process-gone', stop);
-  sender.on('did-start-navigation', navigate);
-  if (sender.isDestroyed()) stop();
-  return () => {
-    sender.off('destroyed', stop);
-    sender.off('render-process-gone', stop);
-    sender.off('did-start-navigation', navigate);
-  };
 }
 
 export function installResolveHandlers(trusted: (handler: Handler) => Handler): void {
@@ -46,16 +29,17 @@ export function installResolveHandlers(trusted: (handler: Handler) => Handler): 
   const checks = new Map<number, { id?: string; controller: AbortController; done: Promise<void> }>();
 
   async function withJob<T>(event: InvokeEvent, id: string,
-    work: (signal: AbortSignal, progress: (update: HandoffProgress) => void) => Promise<T>): Promise<T> {
+    work: (signal: AbortSignal, progress: (update: HandoffProgress) => void) => Promise<T>, projectId?: string): Promise<T> {
     if (!validId(id) || jobs.size) throw new Error('已有交接任务或任务编号无效');
     const key = jobKey(event, id);
     const controller = new AbortController();
-    const releaseOwner = watchOwner(event, controller);
+    const releaseOwner = watchResolveOwner(event.sender, controller, projectId);
     const progress = (update: HandoffProgress) => {
       if (!controller.signal.aborted && !event.sender.isDestroyed()) event.sender.send('ae:resolve-progress', id, update);
     };
     jobs.set(key, controller);
     try {
+      controller.signal.throwIfAborted();
       // Wait for cancelled preflights to release their worker processes before
       // launching an assembly or rendering a new package.
       const pending = [...checks.values()];
@@ -149,7 +133,7 @@ export function installResolveHandlers(trusted: (handler: Handler) => Handler): 
     const done = new Promise<void>(resolve => { finish = resolve; });
     const entry = { id, controller, done };
     checks.set(senderId, entry);
-    const releaseOwner = watchOwner(event, controller);
+    const releaseOwner = watchResolveOwner(event.sender, controller);
     try {
       // A newer query supersedes the older one, but only one worker per
       // window can actually execute. Cancelled queued checks never start.
@@ -202,6 +186,6 @@ export function installResolveHandlers(trusted: (handler: Handler) => Handler): 
         }
       }
       return result;
-    });
+    }, request.projectId);
   }));
 }

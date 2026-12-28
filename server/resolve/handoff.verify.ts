@@ -1,18 +1,25 @@
 import { resolveFrameRate } from '../../shared/ograf.ts';
 import { execFileSync } from 'node:child_process';
-import { ffprobeBin } from '../media-binaries.ts';
+import { ffmpegBin, ffprobeBin } from '../media-binaries.ts';
 import { writeCarrier } from './carrier.ts';
 import { buildOGrafDesign } from '../../src/export/ograf/design.ts';
 import { rememberHandoff, readIssuedHandoff } from './receipt.ts';
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import type { WebContents } from 'electron';
+import { watchResolveOwner } from '../../desktop/resolve/owner.ts';
 import { cp, mkdir, mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createExportDirectoryGrant } from '../export-destinations.ts';
-import { assembleResolve, waitForResolveStartup } from '../../desktop/resolve/bridge.ts';
+import { assembleResolve, mediaPlan, waitForResolveStartup } from '../../desktop/resolve/bridge.ts';
+import { sha256File } from '../../shared/node-content-hash.ts';
+import { createMediaSourceRevision } from '../../src/editor/mediaSourceRevision.ts';
+import { registerMediaReference } from '../media-references.ts';
+import { normalizeMediaFile } from '../media-normalization-runner.ts';
 import { checkHandoffRequest, createHandoff } from './handoff.ts';
 import { checkHandoff, materializeImport } from './handoff-files.ts';
-import type { ResolveRequest } from '../../shared/resolve-handoff.ts';
+import { graphicAudioWarning, type ResolveRequest } from '../../shared/resolve-handoff.ts';
 
 const out = await mkdtemp(join(tmpdir(), 'ae-交接 27-'));
 const item = {
@@ -28,6 +35,32 @@ const request: ResolveRequest = {
   },
 };
 const options = { progress() {}, signal: new AbortController().signal };
+for (const target of ['#/editor/b', '#/', '#/editor/a', 'crash', 'destroyed']) {
+  const url = 'http://localhost:5200/#/editor/a';
+  const sender = Object.assign(new EventEmitter(), { getURL: () => url, isDestroyed: () => false });
+  const controller = new AbortController();
+  const release = watchResolveOwner(sender as unknown as WebContents, controller);
+  function navigate(hash: string, isMainFrame: boolean, isSameDocument: boolean) {
+    const next = new URL(hash, url).href;
+    sender.emit('did-start-navigation', { url: next, isMainFrame, isSameDocument }, next, isSameDocument, isMainFrame);
+  }
+  navigate('#/editor/b', false, true);
+  navigate('#/editor/a', true, true);
+  assert.equal(controller.signal.aborted, false, 'same project and iframe navigation must not cancel an export');
+  if (target === 'crash') sender.emit('render-process-gone');
+  else if (target === 'destroyed') sender.emit('destroyed');
+  else navigate(target, true, target !== '#/editor/a');
+  assert.equal(controller.signal.aborted, true, 'leaving the owning editor must cancel: ' + target);
+  release();
+  assert.deepEqual(sender.eventNames(), []);
+}
+{
+  const sender = Object.assign(new EventEmitter(), { getURL: () => 'http://localhost/#/editor/b', isDestroyed: () => false });
+  const controller = new AbortController();
+  const release = watchResolveOwner(sender as unknown as WebContents, controller, 'a');
+  assert.ok(controller.signal.aborted, 'late picker result cannot start the old project in the new editor');
+  release();
+}
 // During the splash screen fuscript can hang or return no state, before the
 // script server starts. Retry only read-only probes after a single launch.
 let attempt = 0;
@@ -126,9 +159,60 @@ const renderMov = async (_state: unknown, clip: { srcInFrame?: number }, path: s
   await writeFile(path, 'test-only MOV stub');
 };
 const hybrid = await createHandoff(mixed, { ...options, renderMov });
+const spoken = { ...item, id: 'sound', name: 'spoken',
+  code: 'const Demo=({item})=> <Audio src="/media/uploads/dummy.wav"/>', props: { title: 'Title' } };
+const withSound = { ...mixed, state: { ...mixed.state, items: [spoken] } };
+const checked = await checkHandoffRequest(withSound, options);
+assert.deepEqual(checked.issues, [], 'embedded sound is an advisory, not a blocking issue');
+assert.deepEqual(checked.warnings, [graphicAudioWarning]);
+const silent = await createHandoff(withSound, { ...options, renderMov: async (_state, _clip, path) => {
+  await writeFile(path, 'mock transparent video');
+} });
+assert.ok(silent.result.warnings.some(message => message.includes(graphicAudioWarning)));
+assert.match(await readFile(join(silent.root, 'project.fcpxml'), 'utf8'), /srcEnable="video"/);
+const spokenPair = { ...withSound, state: { ...withSound.state, tracks: { V2: { muted: true } },
+  items: [spoken, { ...spoken, id: 'quiet', track: 'V2', startFrame: 50 }] } };
+const movieNames = new Map<string, string>();
+const mixedAudio = await createHandoff(spokenPair, { ...options, renderMov: async (_state, clip, path) => {
+  movieNames.set(clip.id, path);
+  await writeFile(path, 'mock transparent video ' + clip.id);
+} });
+assert.equal(movieNames.size, 2, 'a muted fallback cannot reuse a MOV with sound');
+assert.notEqual(movieNames.get('sound'), movieNames.get('quiet'));
+assert.equal(mixedAudio.result.rendered, 2);
+const withoutTitles = { ...mixed, state: { ...mixed.state, captionsHidden: true, items: [item, spoken] } };
+const hiddenCheck = await checkHandoffRequest(withoutTitles, options);
+assert.equal(hiddenCheck.fallback, 0);
+assert.equal(hiddenCheck.designs, 1);
+assert.deepEqual(hiddenCheck.warnings, [graphicAudioWarning]);
+assert.deepEqual(hiddenCheck.issues, []);
+for (const flag of ['hidden', 'muted']) {
+  const suppressed = { ...withoutTitles, state: { ...withoutTitles.state,
+    tracks: { ...withoutTitles.state.tracks, V2: { [flag]: true } },
+    items: [item, { ...spoken, track: 'V2' }] } };
+  assert.equal((await checkHandoffRequest(suppressed, options)).warnings, undefined);
+}
+const hiddenResult = await createHandoff(withoutTitles, { ...options, renderMov: async () => assert.fail('hidden title') });
+assert.equal(hiddenResult.result.rendered, 0);
+assert.equal(hiddenResult.result.native, 1);
+assert.ok(hiddenResult.result.warnings.some(message => message.includes(graphicAudioWarning)));
+assert.doesNotMatch(await readFile(join(hiddenResult.root, 'project.fcpxml'), 'utf8'), /spoken/);
+const checkEffects = await checkHandoffRequest({ ...mixed, fallback: false,
+  state: { ...mixed.state, items: mixed.state.items.map(clip => ({ ...clip, name: '动画-' + clip.id })) },
+}, options);
+assert.equal(checkEffects.fallback, 2);
+assert.deepEqual(checkEffects.issueCodes, ['fallback_required']);
+for (const id of ['fade', 'fade2']) {
+  assert.ok(checkEffects.issues.some(issue => issue.startsWith('动画-' + id + '：') && issue.includes('淡变')));
+}
+assert.ok(checkEffects.issues.every(issue => !issue.includes('动画-source')));
 assert.deepEqual(rendered, [90, 28]);
 assert.equal(hybrid.result.native, 1);
 assert.equal(hybrid.result.rendered, 2);
+// All generated transparent movies need the same frame, alpha and Fusion
+// checks in assemble.lua, even in a package which also uses native clips.
+assert.deepEqual(mediaPlan(hybrid.root, hybrid.manifest).split('\n').map(line => line.split('\t')[0]),
+  ['animation', 'animation']);
 const hybridXml = await readFile(join(hybrid.root, 'project.fcpxml'), 'utf8');
 assert.equal(hybridXml.match(/file:\.\/fallback\/mg-v2-/g)?.length, 2);
 assert.equal(hybridXml.match(/<asset-clip [^>]*start="0\/30s"/g)?.length, 2);
@@ -145,11 +229,86 @@ await assert.rejects(createHandoff(guarded, { ...options, renderMov }), /原生�
 assert.equal(rendered.length, 2);
 console.log('OGraf mixed fallback selection, source windows and failure isolation passed');
 
+const fontRequest = { ...request, state: { ...request.state, items: [
+  { ...item, code: 'const Title=({item})=><div style={{fontFamily:"Smiley Sans"}}>标题</div>' },
+] } };
+const fontCheck = await checkHandoffRequest(fontRequest, options);
+assert.equal(fontCheck.fallback, 1);
+assert.deepEqual(fontCheck.issueCodes, ['fallback_required']);
+assert.match(fontCheck.issues.join(' '), /Smiley Sans/);
+await assert.rejects(createHandoff(fontRequest, { ...options, renderMov }), /未启用.*Smiley Sans/);
+assert.equal(rendered.length, 2);
+const withFonts = { ...fontRequest, fallback: true };
+assert.deepEqual((await checkHandoffRequest(withFonts, options)).issues, []);
+const fontPackage = await createHandoff(withFonts, { ...options, renderMov });
+assert.equal(fontPackage.result.native, 0);
+assert.equal(fontPackage.result.rendered, 1);
+assert.match(fontPackage.manifest.fallback[0].reason, /Smiley Sans/);
+assert.deepEqual(rendered, [90, 28, 90]);
+
 const source = join(out, 'linked.mp4');
 await cp(join(root, 'support/ae-carrier.mp4'), source);
 const video = { ...item, kind: 'video' as const, src: '/media/uploads/linked.mp4' };
 const local = { ...options, uploads: [out] };
 const valid = { ...request, state: { ...request.state, items: [video] } };
+const uploadedMp4 = join(out, 'upload.mp4');
+await cp(source, uploadedMp4);
+const uploadedVideo = { ...video, src: '/media/uploads/upload.mp4', sourceContentHash: await sha256File(uploadedMp4) };
+const uploadedRequest = { ...valid, state: { ...valid.state, items: [uploadedVideo] } };
+assert.deepEqual((await checkHandoffRequest(uploadedRequest, local)).issues, []);
+execFileSync(ffmpegBin(), ['-nostdin', '-y', '-v', 'error', '-f', 'lavfi', '-i', 'color=blue:s=320x180:r=30',
+  '-frames:v', '120', '-c:v', 'libx264', '-threads', '4', '-pix_fmt', 'yuv420p', uploadedMp4]);
+assert.deepEqual((await checkHandoffRequest(uploadedRequest, local)).issueCodes, ['media_unavailable'],
+  'replacing an ordinary uploaded MP4 at the same path must block preflight');
+await assert.rejects(createHandoff(uploadedRequest, local), /重新链接/);
+
+const managedName = 'transcoded.mp4';
+const managedPath = join(out, managedName);
+await cp(source, managedPath);
+const managedVideo = { ...video, src: '/media/uploads/' + managedName, sourceContentHash: await sha256File(managedPath) };
+const managedRequest = { ...valid, state: { ...valid.state, items: [managedVideo] } };
+const normalize = { inputPath: managedPath, publicSrc: managedVideo.src, force: true, uploadsDirectory: out };
+const abortNormalize = new AbortController();
+await assert.rejects(normalizeMediaFile({ ...normalize, signal: abortNormalize.signal, async encoderHook(_context, encode) {
+  await encode();
+  abortNormalize.abort();
+} }), { name: 'AbortError' });
+assert.equal(await sha256File(managedPath), managedVideo.sourceContentHash);
+const recordPath = join(out, `.${managedName}.normalization.json`);
+await assert.rejects(readFile(recordPath), { code: 'ENOENT' });
+const blockedPath = join(out, 'blocked.mp4');
+await cp(source, blockedPath);
+const blockedHash = await sha256File(blockedPath);
+await mkdir(join(out, '.blocked.mp4.normalization.json'));
+await assert.rejects(normalizeMediaFile({ ...normalize, inputPath: blockedPath, publicSrc: '/media/uploads/blocked.mp4' }));
+assert.equal(await sha256File(blockedPath), blockedHash, 'record publication failure must restore original bytes');
+await assert.rejects(readFile(blockedPath + '.bak-norm'), { code: 'ENOENT' });
+assert.equal((await normalizeMediaFile(normalize)).normalized, true);
+const outputHash = await sha256File(managedPath);
+assert.notEqual(outputHash, managedVideo.sourceContentHash);
+assert.deepEqual((await checkHandoffRequest(managedRequest, local)).issues, []);
+assert.equal((await normalizeMediaFile({ ...normalize, forceCfr: true, targetFps: 24 })).normalized, true);
+assert.notEqual(await sha256File(managedPath), outputHash);
+assert.deepEqual((await checkHandoffRequest(managedRequest, local)).issues, []);
+assert.deepEqual((await createHandoff(managedRequest, local)).manifest.links.map(link => link.path), [managedPath]);
+const record = await readFile(recordPath);
+await writeFile(recordPath, '{invalid record');
+assert.deepEqual((await checkHandoffRequest(managedRequest, local)).issueCodes, ['media_unavailable']);
+await writeFile(recordPath, record);
+await cp(uploadedMp4, managedPath);
+assert.deepEqual((await checkHandoffRequest(managedRequest, local)).issueCodes, ['media_unavailable']);
+await assert.rejects(createHandoff(managedRequest, local), /重新链接/);
+
+const foreignPath = join(out, 'remuxed.mts');
+execFileSync(ffmpegBin(), ['-nostdin', '-y', '-v', 'error', '-i', source, '-c', 'copy', '-f', 'mpegts', foreignPath]);
+const foreignHash = await sha256File(foreignPath);
+const remuxed = await normalizeMediaFile({ inputPath: foreignPath, publicSrc: '/media/uploads/remuxed.mts', uploadsDirectory: out });
+assert.equal(remuxed.path, '/media/uploads/remuxed.mp4');
+assert.notEqual(await sha256File(remuxed.outputPath), foreignHash);
+const remuxRequest = { ...valid, state: { ...valid.state,
+  items: [{ ...video, src: remuxed.path, sourceContentHash: foreignHash }],
+} };
+assert.deepEqual((await checkHandoffRequest(remuxRequest, local)).issues, []);
 await cp('assets/media/speech-sample.mp3', join(out, 'audio.mp3'));
 for (const badState of [
   { ...valid.state, items: [{ ...video, originalFilePath: 'C:/unverified.mp4' }] },
@@ -164,6 +323,61 @@ for (const badState of [
 }
 const voice = { id: 'voice', kind: 'audio' as const, src: '/media/uploads/audio.mp3', track: 'A1',
   name: 'voice', startFrame: 30, durationInFrames: 30 };
+const voiceHash = await sha256File(join(out, 'audio.mp3'));
+const oldHash = 'ab'.repeat(32);
+const oldRevision = createMediaSourceRevision({ src: voice.src, sourceContentHash: oldHash });
+const master = { ...voice, id: 'master', durationInFrames: 90, sourceContentHash: voiceHash };
+const identified = { ...voice, sourceAssetId: master.id, sourceContentHash: voiceHash };
+const audioRequest = { ...request, state: { ...request.state, items: [identified], assets: [master] } };
+assert.deepEqual((await checkHandoffRequest(audioRequest, local)).issues, []);
+const duplicate = { ...master, id: 'other', sourceContentHash: oldHash };
+const foreign = { ...duplicate, originalFilePath: 'C:/unrelated-record.mp3' };
+for (const item of [identified, { ...voice, sourceAssetDetached: true as const }]) {
+  const state = { ...audioRequest.state, items: [item], assets: [foreign] };
+  assert.deepEqual((await checkHandoffRequest({ ...audioRequest, state }, local)).issues, [],
+    'detached clips and missing pool masters do not inherit a same-URL alias path');
+}
+assert.deepEqual((await checkHandoffRequest({ ...audioRequest,
+  state: { ...audioRequest.state, assets: [duplicate, master] },
+}, local)).issues, [], 'an unused pool record sharing the URL must not override the selected master');
+for (const state of [
+  { ...audioRequest.state, items: [{ ...identified, sourceContentHash: oldHash, sourceRevision: oldRevision }],
+    assets: [{ ...master, sourceContentHash: oldHash, sourceRevision: oldRevision }] },
+  { ...audioRequest.state, items: [{ ...voice, sourceRevision: oldRevision }] },
+  { ...audioRequest.state, items: [voice], assets: [{ ...master, sourceContentHash: oldHash }] },
+  { ...audioRequest.state, items: [{ ...identified, sourceContentHash: oldHash }] },
+  { ...audioRequest.state, items: [{ ...voice, sourceAssetId: duplicate.id }], assets: [master, duplicate] },
+]) {
+  const changed = { ...request, state };
+  assert.deepEqual((await checkHandoffRequest(changed, local)).issueCodes, ['media_unavailable']);
+  await assert.rejects(createHandoff(changed, local), /重新链接/);
+}
+// File names alone do not prove that a working copy came from the master.
+for (const suffix of ['.normalized.mp4', '.alpha.webm']) {
+  const name = 'working' + suffix;
+  await cp(source, join(out, name));
+  const managed = { ...video, src: '/media/uploads/' + name, sourceContentHash: oldHash };
+  const preflight = await checkHandoffRequest({ ...request, state: { ...request.state, items: [managed] } }, local);
+  assert.deepEqual(preflight.issueCodes, ['media_unavailable']);
+}
+await registerMediaReference(out, 'working.mov', source);
+const referencedSrc = '/media/uploads/working.normalized.mp4';
+const conflicting = { ...video, src: referencedSrc, sourceAssetId: 'conflict',
+  originalFilePath: join(out, 'another-master.mov') };
+const conflictingState = { ...request.state, items: [conflicting] };
+assert.deepEqual((await checkHandoffRequest({ ...request, state: conflictingState }, local)).issueCodes,
+  ['media_unavailable'], 'a managed reference cannot replace a different explicit original during native import');
+const cameraHash = await sha256File(source);
+for (const suffix of ['.normalized.mp4', '.alpha.webm']) {
+  const working = join(out, 'working' + suffix);
+  await cp(join(out, 'audio.mp3'), working);
+  const proxy = { ...video, src: '/media/uploads/working' + suffix, sourceContentHash: cameraHash };
+  const proxyRequest = { ...request, state: { ...request.state, items: [proxy] } };
+  assert.deepEqual((await checkHandoffRequest(proxyRequest, local)).issues, []);
+  const stale = { ...proxy, sourceContentHash: voiceHash };
+  const rejected = await checkHandoffRequest({ ...request, state: { ...request.state, items: [stale] } }, local);
+  assert.deepEqual(rejected.issueCodes, ['media_unavailable']);
+}
 const deleted = { ...voice, id: 'empty', track: 'A2', startFrame: 0, durationInFrames: 1,
   transcript: [{ text: 'speech', start: 0, end: 1000 }], deletedWordIdx: [0],
   agentVoiceBounds: { src: voice.src, fps: 30, from: 0, to: 30, at: 0, stop: 0, empty: true } };
@@ -204,12 +418,21 @@ assert.equal(resolveFrameRate(60000 / 1001), '59.94');
 assert.equal(resolveFrameRate(27), undefined);
 await assert.rejects(checkHandoffRequest({ ...request, state: { ...request.state, fps: 27 }, openInResolve: true }, options), /帧率/);
 assert.equal(linked.manifest.media[0].kind, 'video');
+assert.match(mediaPlan(linked.root, linked.manifest), /^video\t/);
 assert.deepEqual(linked.manifest.media[0].source, { link: 0 });
 assert.equal(hybrid.manifest.media.length, 2);
 assert.deepEqual(hybrid.manifest.media[0].source, { fallback: hybrid.manifest.fallback[0].key });
 assert.match(await readFile(join(short.root, 'project.fcpxml'), 'utf8'), /frameDuration="1001\/30000s"/);
 assert.equal(linked.manifest.links.length, 1);
 assert.doesNotMatch(await readFile(join(linked.root, 'project.fcpxml'), 'utf8'), /unverified/);
+// A same-path replacement can still probe successfully. Invalidate the preflight digest.
+const audioFile = join(out, 'audio.mp3');
+const replacement = Buffer.concat([await readFile(audioFile), Buffer.from([0])]);
+await writeFile(audioFile, replacement);
+assert.deepEqual((await checkHandoffRequest(audioRequest, local)).issueCodes, ['media_unavailable']);
+await assert.rejects(createHandoff(audioRequest, local), /重新链接/);
+assert.deepEqual((await checkHandoffRequest({ ...request, state: { ...request.state, items: [voice] } }, local)).issues, []);
+console.log('Resolve source identity: clip, pool, revision, proxy and replacement checks passed');
 await writeFile(source, 'replaced after export');
 await assert.rejects(assembleResolve(absent, linked.root, linked.manifest, options.signal, () => {}), /原片已移走/);
 const controller = new AbortController();

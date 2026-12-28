@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import { Icon } from '../components/icons';
 import { useT } from '../i18n/locale';
 import { EXPORT_ACTION_LABELS, type ExportWorkflowModel } from './useExportDialogModel';
@@ -36,7 +37,13 @@ function exportEta(progress: ExportProgress, elapsedMs: number): number | null {
 function ExportProgressView({ progress, clock }: { progress: ExportProgress; clock: number }) {
   const t = useT();
   const label = t(PHASE_LABELS[progress.phase]);
-  const elapsedMs = (progress.finishedAt ?? clock) - progress.startedAt;
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (progress.finishedAt !== undefined) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [progress.finishedAt]);
+  const elapsedMs = (progress.finishedAt ?? Math.max(clock, now)) - progress.startedAt;
   const etaMs = exportEta(progress, elapsedMs);
   return (
     <div className={`cc-export-progress ${progress.phase}`} role="progressbar" aria-label={label}
