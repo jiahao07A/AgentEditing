@@ -11,10 +11,12 @@ import {
   deleteUploadObject, putUploadFile, r2Config, UploadTooLargeError,
 } from '../r2.ts';
 import {
-  enqueueUploadMutation, isSafeUploadName, resolveUploadFile, uploadReadDirs,
+  enqueueUploadMutation, isSafeUploadName, resolveUploadFile, UploadInUseError, uploadReadDirs,
 } from '../media-dir.ts';
 import { deleteMediaReference } from '../media-references.ts';
 import { assertNotShared } from '../shared-bins.ts';
+import { assertUploadNotReferenced } from '../upload-derived-ownership.ts';
+import { derivedFamilyMutationKey } from '../../shared/derived-media.ts';
 import { deleteMediaPreviewDerivatives } from './media-preview.ts';
 import { contentLengthOf, sendError, sendJson } from './upload-route-http.ts';
 
@@ -57,8 +59,9 @@ async function handleDeleteUpload(req: IncomingMessage, res: ServerResponse): Pr
       sendError(res, 400, 'invalid rollback token');
       return;
     }
-    const result = await enqueueUploadMutation(name, async () => {
+    const result = await enqueueUploadMutation(derivedFamilyMutationKey(name), () => enqueueUploadMutation(name, async () => {
       await assertNotShared(name);
+      assertUploadNotReferenced(name);
       let removed = 0;
       let derivativesRemoved = 0;
       let r2Removed = false;
@@ -104,10 +107,10 @@ async function handleDeleteUpload(req: IncomingMessage, res: ServerResponse): Pr
         derivativesRemoved,
         ownershipMatched: !rollbackToken || removed > 0 || r2Removed,
       };
-    });
+    }));
     sendJson(res, 200, result);
   } catch (error) {
-    sendError(res, 500, error instanceof Error ? error.message : String(error));
+    sendError(res, error instanceof UploadInUseError ? 409 : 500, error instanceof Error ? error.message : String(error));
   }
 }
 

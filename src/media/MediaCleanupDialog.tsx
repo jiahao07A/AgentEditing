@@ -1,10 +1,9 @@
-// "Clean Assets" panel: scan after opening - first clear the orphan project documents (smoke/old test residue),
-// Then list the uploaded files that are not referenced by all projects, check and delete them in batches (disk + IDB cache).
+// Opening this dialog only inventories uploads. Deletion requires confirmation.
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { theme, themeAlpha } from '../theme';
 import { useT } from '../i18n/locale';
 import { Icon } from '../components/icons';
-import { scanUnreferenced, deleteUploadFile, type UploadFileInfo } from '../persist/mediaCleanup';
+import { scanUnreferenced, deleteSelectedUploads, type UploadFileInfo } from '../persist/mediaCleanup';
 
 interface MediaCleanupDialogProps {
   onClose: () => void;
@@ -30,13 +29,13 @@ export function MediaCleanupDialog({ onClose }: MediaCleanupDialogProps) {
 
   const rescan = useCallback(async () => {
     setFiles(null);
+    setPicked(new Set());
     try {
       const scan = await scanUnreferenced();
       setFiles(scan.files);
       setPicked(new Set(scan.files.map((f) => f.name)));
-      if (scan.orphanDocsPurged > 0) setNote(t('已顺手清掉 {n} 份孤儿工程文档(测试残留)', { n: scan.orphanDocsPurged }));
     } catch (err) {
-      setFiles([]);
+      setFiles(null);
       setNote(t('扫描失败:{msg}', { msg: err instanceof Error ? err.message : String(err) }));
     }
   }, [t]);
@@ -59,16 +58,22 @@ export function MediaCleanupDialog({ onClose }: MediaCleanupDialogProps) {
   const removePicked = async () => {
     if (!files || picked.size === 0) return;
     setBusy(true);
-    let ok = 0;
-    let fail = 0;
-    for (const f of files) {
-      if (!picked.has(f.name)) continue;
-      if (await deleteUploadFile(f.name).catch(() => false)) ok += 1;
-      else fail += 1;
+    try {
+      const names = files.filter(f => picked.has(f.name)).map(f => f.name);
+      const { deleted, referenced, failed } = await deleteSelectedUploads(names);
+      const summary = [];
+      if (failed) summary.push(t('已删 {ok} 个,{fail} 个失败', { ok: deleted, fail: failed }));
+      else if (deleted) summary.push(t('已删 {n} 个文件', { n: deleted }));
+      if (referenced) summary.push(t('已保留 {n} 个正在使用的文件', { n: referenced }));
+      setNote(summary.join(' · '));
+      await rescan();
+    } catch (err) {
+      setNote(t('扫描失败:{msg}', { msg: err instanceof Error ? err.message : String(err) }));
+      setPicked(new Set());
+      setFiles(null);
+    } finally {
+      setBusy(false);
     }
-    setBusy(false);
-    setNote(fail ? t('已删 {ok} 个,{fail} 个失败', { ok, fail }) : t('已删 {n} 个文件', { n: ok }));
-    await rescan();
   };
 
   return (
@@ -82,7 +87,7 @@ export function MediaCleanupDialog({ onClose }: MediaCleanupDialogProps) {
         </div>
 
         <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: '6px 8px' }}>
-          {files === null && <div style={hint}>{t('扫描中…(逐工程收集引用)')}</div>}
+          {files === null && <div style={hint}>{note ?? t('扫描中…(逐工程收集引用)')}</div>}
           {files !== null && files.length === 0 && <div style={hint}>{t('没有无主素材,盘上很干净 ✨')}</div>}
           {files?.map((f) => (
             <label key={f.name} style={row}>
@@ -95,7 +100,7 @@ export function MediaCleanupDialog({ onClose }: MediaCleanupDialogProps) {
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '12px 16px', borderTop: `0.5px solid ${theme.border}` }}>
-          {note && <span style={{ color: theme.textDim, fontSize: 12, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{note}</span>}
+          {note && files !== null && <span role="status" style={{ color: theme.textDim, fontSize: 12 }}>{note}</span>}
           <span style={{ marginLeft: 'auto', color: theme.textDim, fontSize: 12, flexShrink: 0 }}>
             {t('已选 {n} 个 · {size}', { n: picked.size, size: fmtBytes(pickedBytes) })}
           </span>

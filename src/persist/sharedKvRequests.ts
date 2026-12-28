@@ -1,8 +1,13 @@
 import type {
   ProjectDocumentMutationResponse, ProjectStoreMutationResponse, ProjectStoreRequest,
 } from '../../shared/project-store-transport';
-import { requestProjectStore } from './projectStoreTransport';
+import { projectStoreRemoteAvailable, requestProjectStore } from './projectStoreTransport';
+import { PROJECT_MEDIA_PREFIXES, projectMediaRecords } from '../../shared/project-store-validation';
+import { agentSessionGenerationKey } from '../../shared/agent-session-generation';
 import type { StoreSnapshot } from './sharedKvRecovery';
+import { injectedBackend, localGet, localKeys } from './sharedKvLocal';
+import { DRAFT_RUNTIME_PREFIXES, indexedDraftKeys } from '../../shared/agent-draft-media';
+import { localEntries, locallyPendingKeys, MIGRATION_KEY, PENDING_KEYS_KEY } from './sharedKvPending';
 
 export interface EntryResponse {
   found: boolean;
@@ -22,6 +27,43 @@ export async function requestSnapshot(): Promise<StoreSnapshot> {
   const value = await requestProjectStore({ operation: 'snapshot' });
   if (!validSnapshot(value)) throw new Error('invalid project store response');
   return value;
+}
+
+/** Destructive decisions must never consume the dashboard's degraded cache. */
+export async function readCleanupSnapshot(): Promise<Record<string, unknown>> {
+  if (injectedBackend || !projectStoreRemoteAvailable()) {
+    const entries: Record<string, unknown> = {};
+    const prefixes = [...PROJECT_MEDIA_PREFIXES, ...DRAFT_RUNTIME_PREFIXES, 'agent-session-generation:'];
+    for (const key of await localKeys()) {
+      if (prefixes.some(prefix => key.startsWith(prefix))) entries[key] = await localGet(key);
+    }
+    for (const [key, value] of Object.entries(entries)) {
+      if (!DRAFT_RUNTIME_PREFIXES.some(prefix => key.startsWith(prefix))) continue;
+      const session = entries[agentSessionGenerationKey(key.split(':')[1]!)];
+      for (const { artifactKey } of indexedDraftKeys(key, value, session)) {
+        entries[artifactKey] = await localGet(artifactKey);
+      }
+    }
+    return entries;
+  }
+  const pending = await localGet<unknown>(PENDING_KEYS_KEY);
+  if (locallyPendingKeys.size || (pending !== undefined && (!Array.isArray(pending) || pending.length))) {
+    throw new Error('本地修改尚未同步，请先同步工程库。');
+  }
+  if (!await localGet<boolean>(MIGRATION_KEY)) {
+    const local = await localEntries();
+    if (Object.entries(local).some(([key, value]) => projectMediaRecords(key, value).length > 0
+        || DRAFT_RUNTIME_PREFIXES.some(prefix => key.startsWith(prefix)))) {
+      throw new Error('本地工程尚未迁移，请先同步工程库。');
+    }
+  }
+  const { entries } = await requestSnapshot();
+  if (entries.projects !== undefined && (!Array.isArray(entries.projects)
+    || entries.projects.some(meta => !isRecord(meta) || typeof meta.id !== 'string'
+      || !Object.hasOwn(entries, 'project:' + meta.id)))) {
+    throw new Error('工程索引与正文不完整，已停止清理。');
+  }
+  return entries;
 }
 
 export async function requestMerge(

@@ -81,6 +81,40 @@ export function isAgentSessionGenerationStoreValue(key: string, value: unknown):
 
 export const isProjectStoreRecord = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
+
+/** Persisted references may exist only in an unapplied edit, before the asset
+ * reaches the live document. Keep the browser inventory and DELETE in sync. */
+export const PROJECT_MEDIA_PREFIXES = [
+  'project:', 'versions:', 'external-proposal:', 'offline-edit-session:', 'proposal:', 'agent-session-proposal:',
+  'chat:', 'agent-session-chat:',
+] as const;
+const externalTerminal = new Set(['applied', 'rejected', 'cancelled', 'discarded', 'stale', 'failed']);
+
+export function projectMediaRecords(key: string, value: unknown): unknown[] {
+  if (!PROJECT_MEDIA_PREFIXES.some(prefix => key.startsWith(prefix))) return [];
+  if (key.startsWith('project:') || key.startsWith('versions:')) return [value];
+  if (value == null) return [];
+  if (key.startsWith('chat:') || key.startsWith('agent-session-chat:')) {
+    // Rollback can outlive the automatic version. Never treat chat messages,
+    // tool output or the description of an old change as file ownership.
+    if (!isProjectStoreRecord(value) || !Array.isArray(value.changeLog)) return [];
+    const docs: unknown[] = [];
+    for (const change of value.changeLog) {
+      if (isProjectStoreRecord(change) && change.rollbackable !== false && change.beforeDoc != null) {
+        docs.push(change.beforeDoc);
+      }
+    }
+    return docs;
+  }
+  // Include legacy and unknown checkpoints unless they are explicitly closed.
+  if (isProjectStoreRecord(value)) {
+    if (key.startsWith('external-proposal:')) {
+      if (typeof value.status === 'string' && externalTerminal.has(value.status)) return [];
+    } else if (!key.startsWith('offline-edit-session:') && value.phase === 'settled') return [];
+  }
+  return [value];
+}
+
 export interface SupportedAgentRuntimeStoreValue extends Record<string, unknown> {
   version: 1;
   revision: number;
