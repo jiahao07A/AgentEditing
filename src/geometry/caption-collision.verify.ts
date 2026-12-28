@@ -233,6 +233,10 @@ async function main(): Promise<void> {
   } as ProjectDoc;
   const targets = captionGeometryTargets(captions, state, doc);
   assert.deepEqual(targets.map((target) => target.asset.id), ['head']);
+  for (const identity of [{ sourceAssetId: 'removed' }, { sourceAssetId: undefined, sourceAssetDetached: true as const }]) {
+    const detached = { ...state, items: state.items.map(item => item.id === 'talking-head' ? { ...item, ...identity } : item) };
+    assert.deepEqual(captionGeometryTargets(captions, detached, doc), [], 'caption QA cannot infer the pool master of a detached clip');
+  }
   assert.equal(targets[0]?.visualItem.id, 'talking-head');
   assert.deepEqual(targets[0]?.sourceRanges, [{ startSec: 2, endSec: 6 }], 'trim and playback rate map timeline overlap to source time');
   const projected = visibleGeometryForCaptionTarget(

@@ -10,6 +10,7 @@ const code = (await build({stdin: {resolveDir:process.cwd(),loader:'tsx',content
 import {createRoot} from 'react-dom/client';
 import {flushSync} from 'react-dom';
 import {useMediaPoolFileImport} from './src/media/useMediaPoolFileImport';
+import {useMediaPoolRelink} from './src/media/useMediaPoolRelink';
 import {createImportContentIdentityHooks} from './src/media/importContentIdentity';
 import {importSources, readImportSettings} from './src/media/importOptions';
 import {importMedia,transferDesktopLocalMedia} from './src/media/upload';
@@ -23,7 +24,19 @@ function mountPool(options) {
   }
   return render('initial');
 }
-Object.assign(window,{mountPool,importMedia,importSources,readImportSettings,transferDesktopLocalMedia,createImportContentIdentityHooks});
+function mountRelink(options) {
+  const root = createRoot(document.createElement('div'));
+  let relink;
+  function Harness() { relink = useMediaPoolRelink(options); return null; }
+  flushSync(() => root.render(<Harness/>));
+  return {
+    start: id => flushSync(() => relink.startRelink(id)),
+    single: files => relink.pickRelinkFile(files),
+    folder: files => relink.relinkFromFolder(files),
+    unmount: () => root.unmount(),
+  };
+}
+Object.assign(window,{mountPool,mountRelink,importMedia,importSources,readImportSettings,transferDesktopLocalMedia,createImportContentIdentityHooks});
 `},bundle:true,write:false,platform:'browser',jsx:'automatic',define:{'import.meta.url':'"about:blank"','import.meta.env':'{}','process.env.NODE_ENV':'"production"'}})).outputFiles[0].text;
 (async()=>{
  const browser=await chromium.launch({channel:'chrome'});

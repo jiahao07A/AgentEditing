@@ -18,6 +18,7 @@ import { orderedCaptionSourceEntries } from '../captions/sourceOrder';
 import { isManualCaptionEntry } from '../captions/manualCaptions';
 import { effectivePreset } from '../captions/renderStyles';
 import { sourceWindowForTimelineRange } from '../editor/sourceLimit';
+import { timelineItemAssetId } from '../editor/mediaAssetUsage';
 import { projectGeometryThroughItem } from './placement';
 import type { ExportQaIssue } from '../export/quality';
 import {
@@ -158,11 +159,8 @@ function placementIntervals(set: CaptionSet, state: TimelineState): CaptionPlace
 }
 
 function assetForVisualItem(item: TimelineItem, doc: ProjectDoc): MediaAsset | null {
-  if (item.sourceAssetId) {
-    const byId = doc.assets.find((asset) => asset.id === item.sourceAssetId);
-    if (byId) return byId;
-  }
-  return item.src ? doc.assets.find((asset) => asset.src === item.src) ?? null : null;
+  const assetId = timelineItemAssetId(item, doc.assets);
+  return doc.assets.find((asset) => asset.id === assetId) ?? null;
 }
 
 function visibleVideoItems(state: TimelineState): TimelineItem[] {

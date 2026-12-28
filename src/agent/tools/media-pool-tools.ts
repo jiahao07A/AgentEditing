@@ -1,6 +1,8 @@
 export { MEDIA_POOL_TOOL_SCHEMAS, MEDIA_POOL_TOOL_NAMES } from './schemas/media-pool-tools';
 import type { AgentContext } from '../context';
 import { createMediaSourceRevision } from '../../editor/mediaSourceRevision';
+import { hasLockedAssetReferences, mediaAssetReferenceCounts } from '../../editor/mediaAssetUsage';
+import { AmbiguousIdError, resolveById } from './timeline-target';
 import type { MediaAsset, MediaFolder, ProjectDoc } from '../../editor/types';
 
 type Args = Record<string, unknown>;
@@ -23,11 +25,11 @@ function findFolder(doc: ProjectDoc, ref: unknown): MediaFolder | null | undefin
   const query = String(ref ?? '').trim().replace(/^\/+|\/+$/g, '');
   if (!query || query === 'Master') return undefined;
   const normalized = query.startsWith('Master/') ? query : `Master/${query}`;
-  return doc.mediaFolders.find((folder) => folder.id === query || folder.id.startsWith(query) || pathOf(folder, doc) === normalized) ?? null;
+  return resolveById(doc.mediaFolders, query, 'folder', folder => pathOf(folder, doc) === normalized) ?? null;
 }
 
 function findAsset(doc: ProjectDoc, ref: string): MediaAsset | null {
-  return doc.assets.find((asset) => asset.id === ref || asset.id.startsWith(ref) || asset.name === ref) ?? null;
+  return resolveById(doc.assets, ref, 'asset', asset => asset.name === ref) ?? null;
 }
 
 function validName(value: unknown): string | null {
@@ -42,18 +44,20 @@ function parseAssetRefs(args: Args): string[] {
 function resolveAssets(doc: ProjectDoc, refs: string[]): { found: MediaAsset[]; missing: string[] } {
   const found = refs.map((ref) => findAsset(doc, ref));
   const missing = refs.filter((_, index) => !found[index]);
-  return { found: found.filter((asset): asset is MediaAsset => !!asset), missing };
-}
-
-function referencingClipCount(items: { templateId?: string; src?: string }[], asset: MediaAsset): number {
-  return items.filter((item) => (
-    (asset.kind === 'motion-graphic' && item.templateId === asset.id)
-    || (!!asset.src && item.src === asset.src)
-  )).length;
+  return { found: [...new Set(found.filter((asset): asset is MediaAsset => !!asset))], missing };
 }
 
 export async function execMediaPoolTool(name: string, args: Args, ctx: AgentContext): Promise<unknown> {
   if (name !== 'manage_media_pool') return { error: `unknown tool ${name}` };
+  try {
+    return managePool(args, ctx);
+  } catch (error) {
+    if (error instanceof AmbiguousIdError) return { error: error.message };
+    throw error;
+  }
+}
+
+function managePool(args: Args, ctx: AgentContext): unknown {
   const doc = ctx.getDoc();
   switch (String(args.action)) {
     case 'list':
@@ -129,9 +133,9 @@ export async function execMediaPoolTool(name: string, args: Args, ctx: AgentCont
       if (!refs.length) return { error: 'assetIds is required' };
       const { found, missing } = resolveAssets(doc, refs);
       if (missing.length) return { error: `assets not found: ${missing.join(', ')}` };
-      const items = ctx.getState().items;
+      const usage = mediaAssetReferenceCounts(doc);
       const referenced = found
-        .map((asset) => ({ id: asset.id, name: asset.name, referencedBy: referencingClipCount(items, asset) }))
+        .map((asset) => ({ id: asset.id, name: asset.name, referencedBy: usage.get(asset.id) ?? 0 }))
         .filter((row) => row.referencedBy > 0);
       if (referenced.length && args.confirm !== true) {
         return {
@@ -141,8 +145,8 @@ export async function execMediaPoolTool(name: string, args: Args, ctx: AgentCont
         };
       }
       const ids = found.map((asset) => asset.id);
-      if (ids.length === 1) ctx.commands.removeMediaAsset(ids[0]!);
-      else ctx.commands.removeMediaAssets(ids);
+      if (ids.length === 1) ctx.commands.removeMediaAsset(ids[0]!, { poolOnly: true });
+      else ctx.commands.removeMediaAssets(ids, { poolOnly: true });
       return { ok: true, deleted: ids, wasReferenced: referenced };
     }
     case 'relink_asset': {
@@ -161,6 +165,9 @@ export async function execMediaPoolTool(name: string, args: Args, ctx: AgentCont
       }
       if (src.startsWith('blob:') || src.startsWith('file:')) {
         return { error: 'src must be a project media path or https URL, not a blob:/file: URL' };
+      }
+      if (hasLockedAssetReferences(doc, asset)) {
+        return { error: 'relink_asset rejected: the asset is used on a locked track', assetId: asset.id };
       }
       const name = typeof args.name === 'string' && args.name.trim() ? args.name.trim() : undefined;
       const sourceFilename = typeof args.sourceFilename === 'string' && args.sourceFilename.trim()
@@ -184,8 +191,8 @@ export async function execMediaPoolTool(name: string, args: Args, ctx: AgentCont
         height: height ?? asset.height,
       });
       const priorSrc = asset.src;
-      const clipsBefore = referencingClipCount(ctx.getState().items, asset);
-      ctx.commands.relinkMediaAsset(asset.id, {
+      const clipsBefore = mediaAssetReferenceCounts(doc).get(asset.id) ?? 0;
+      const changed = ctx.commands.relinkMediaAsset(asset.id, {
         src,
         name,
         sourceContentHash: undefined,
@@ -195,6 +202,7 @@ export async function execMediaPoolTool(name: string, args: Args, ctx: AgentCont
         height,
         sourceRevision,
       });
+      if (!changed.changed) return { error: 'relink rejected; the project was not changed', reason: changed.reason };
       const next = ctx.getDoc().assets.find((row) => row.id === asset.id);
       return {
         ok: true,

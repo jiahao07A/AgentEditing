@@ -2,6 +2,7 @@ import { useCallback, useMemo, useRef, useState, type RefObject } from 'react';
 import type { MediaAsset, MediaAssetRelinkPatch } from '../editor/types';
 import type { t as translate } from '../i18n/locale';
 import { matchRelinkFile } from './mediaRelinkMatch';
+import { mediaAssetRelinkPatch } from './mediaAssetRelink';
 import { importMedia } from './upload';
 
 interface UseMediaPoolRelinkOptions {
@@ -29,24 +30,6 @@ interface MediaPoolRelinkState {
   startRelink: (id: string) => void;
   pickRelinkFile: (files: FileList | null) => Promise<void>;
   relinkFromFolder: (files: FileList | null) => Promise<void>;
-}
-
-/** `durationFps`: the rate the file was probed at, which the project may have left while it imported. */
-function relinkPatch(asset: MediaAsset, durationFps: number): MediaAssetRelinkPatch {
-  return {
-    src: asset.src,
-    name: asset.name,
-    durationInFrames: asset.durationInFrames,
-    durationFps,
-    width: asset.width,
-    height: asset.height,
-    kind: asset.kind,
-    sourceRevision: asset.sourceRevision,
-    sourceSize: asset.sourceSize,
-    sourceModifiedAt: asset.sourceModifiedAt,
-    sourceFilename: asset.sourceFilename,
-    originalFilePath: asset.originalFilePath,
-  };
 }
 
 function relinkResultMessage(
@@ -81,7 +64,7 @@ async function relinkMatches(
       unmatched.push(asset.name);
       continue;
     }
-    relink(asset.id, relinkPatch(await importMedia(file, fps), fps));
+    relink(asset.id, mediaAssetRelinkPatch(await importMedia(file, fps), fps));
     clearMissing(asset.id);
     relinked += 1;
   }
@@ -135,7 +118,7 @@ function useSingleRelink(
     setBusy(true);
     setError(null);
     try {
-      onRelinkAsset(id, relinkPatch(await importMedia(file, fps), fps));
+      onRelinkAsset(id, mediaAssetRelinkPatch(await importMedia(file, fps), fps));
       clearMissing(id);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { projectReduce } from '../editor/reducerProject.ts';
 import { mediaAssetRelinkPatch } from './mediaAssetRelink.ts';
+import { restrictedSources } from '../persist/portableProject.ts';
 
 export async function verifyImportLifecycle(page, code) {
   const ui = (id) => page.locator('dialog #' + id);
@@ -59,6 +60,10 @@ export async function verifyImportLifecycle(page, code) {
   assert.equal(JSON.stringify(copied).includes('D:/original'), false, 'never persist a copy source path');
   const apply = (doc, patch) => projectReduce(doc, { type: 'pool.relinkAsset', id: copied.id, ...patch });
   const doc = apply({ assets: [{ id: copied.id }], timelines: [] }, mediaAssetRelinkPatch(copied));
+  assert.equal(doc.assets[0].src, copied.src, 'the first upload can fill an unlicensed placeholder');
+  const unknown = { assets: [{ id: copied.id, sharedSource: { selection: { portable: false } } }], timelines: [] };
+  assert.equal(apply(unknown, mediaAssetRelinkPatch(copied)), unknown,
+    'missing previous path and hash cannot prove a restricted source was replaced');
   await page.evaluate((assets) => mountPool({ ...options, assets }).pickFiles([
     photo('original'), photo('elsewhere'), photo('original', 2),
   ]), doc.assets);
@@ -221,4 +226,38 @@ export async function verifyImportLifecycle(page, code) {
   assert.equal(await page.locator('dialog').count(), 1, 'a file drop with only DataTransferItem still opens the same dialog');
   assert.match(await ui('info').innerText(), /将导入 1 项/);
   await close();
+
+  // Both real picker callbacks import the media, then pass the source identity
+  // into the pool reducer. The project's portable export excludes the new URL.
+  const shared = {
+    ...copied, id: 'restricted-still', src: '/media/uploads/old.jpg', name: 'same.jpg', sourceFilename: 'same.jpg',
+    sourceContentHash: 'ab'.repeat(32),
+    sharedSource: { id: 'restricted', stamp: 'stamp', selection: { portable: false } },
+  };
+  const edits = await page.evaluate(async (asset) => {
+    window.openChatCutDesktop.importLocalMedia = async () => ({
+      src: '/media/uploads/copy.jpg', storedName: 'copy.jpg', contentHash: 'ab'.repeat(32),
+    });
+    const patches = [];
+    const relink = mountRelink({
+      assets: [asset], offlineAssetIds: new Set([asset.id]), fps: 30,
+      onAssetLoadError() {}, onRelinkAsset: (id, next) => patches.push({ id, next }),
+      setBusy() {}, setError: error => { if (error) throw new Error(error); }, t: value => value,
+    });
+    const file = new File(['x'], 'same.jpg', { type: 'image/jpeg' });
+    relink.start(asset.id);
+    await relink.single([file]);
+    await relink.folder([file]);
+    relink.unmount();
+    return patches;
+  }, shared);
+  assert.equal(edits.length, 2);
+  for (const { id, next } of edits) {
+    assert.equal(id, shared.id);
+    assert.equal(next.sourceContentHash, shared.sourceContentHash);
+    assert.equal(next.durationFps, 30);
+    const relinked = projectReduce({ assets: [shared], timelines: [] }, { type: 'pool.relinkAsset', id, ...next });
+    assert.equal(relinked.assets[0].src, '/media/uploads/copy.jpg');
+    assert.equal(restrictedSources(relinked).has(relinked.assets[0].src), true);
+  }
 }
