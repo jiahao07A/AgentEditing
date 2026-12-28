@@ -1,1 +1,1 @@
-export { sanitizeFileName } from '../../shared/file-name';
+export { fitExportFilename, sanitizeFileName } from '../../shared/file-name';

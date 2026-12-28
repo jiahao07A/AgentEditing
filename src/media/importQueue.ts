@@ -29,27 +29,37 @@ export function assetSourceKey(asset: MediaAsset) {
 }
 
 export function createNameAllocator(assets: readonly Pick<MediaAsset, 'name'>[]) {
-  const usedNames = new Set(assets.map((a) => normalizeMediaName(a.name)));
-  const nextSuffix = new Map<string, number>();
+  const allocate = createFileNameAllocator(assets.map(asset => asset.name));
   return function reserveName(row: Pick<Row, 'file' | 'reservedName'>) {
-    if (row.reservedName) return;
-    let name = row.file.name,
-      normalized = normalizeMediaName(name);
+    if (!row.reservedName) row.reservedName = allocate(row.file.name);
+  };
+}
+
+/** Allocate final filenames within one import queue or export batch. */
+export function createFileNameAllocator(
+  existing: readonly string[] = [],
+  format: (stem: string, suffix: string) => string = (stem, suffix) => stem + suffix,
+) {
+  const usedNames = new Set(existing.map(normalizeMediaName));
+  const nextSuffix = new Map<string, number>();
+  return function allocate(name: string): string {
+    const dot = name.lastIndexOf('.');
+    const stem = dot > 0 ? name.slice(0, dot) : name;
+    const ext = dot > 0 ? name.slice(dot) : '';
+    name = format(stem, ext);
+    let normalized = normalizeMediaName(name);
     if (usedNames.has(normalized)) {
-      const dot = name.lastIndexOf('.');
-      const stem = dot > 0 ? name.slice(0, dot) : name,
-        ext = dot > 0 ? name.slice(dot) : '';
       // Use the numbered form as the key: NFKC can turn a fullwidth dot into a period.
-      const series = normalizeMediaName(stem + ' (2)' + ext);
+      const series = normalizeMediaName(format(stem, ' (2)' + ext));
       let i = nextSuffix.get(series) ?? 2;
       do {
-        name = stem + ' (' + i++ + ')' + ext;
+        name = format(stem, ' (' + i++ + ')' + ext);
         normalized = normalizeMediaName(name);
       } while (usedNames.has(normalized));
       nextSuffix.set(series, i);
     }
     usedNames.add(normalized);
-    row.reservedName = name;
+    return name;
   };
 }
 

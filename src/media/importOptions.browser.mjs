@@ -1,4 +1,22 @@
 import assert from 'node:assert/strict';
+import { createNameAllocator } from './importQueue.ts';
+import { normalizeMediaName } from './mediaImportConflict.ts';
+
+export function verifyImportNames() {
+  const reserve = createNameAllocator([{ name: 'cover (2).jpg' }]);
+  const rows = Array.from({ length: 5000 }, (_, i) =>
+    ({ file: { name: i % 2 ? 'COVER.jpg' : 'cover.jpg', size: i + 1 } }));
+  rows.forEach(reserve);
+  assert.equal(rows[0].reservedName, 'cover.jpg');
+  assert.equal(rows[1].reservedName, 'COVER (3).jpg');
+  assert.equal(rows.at(-1).reservedName, 'COVER (5001).jpg');
+  assert.equal(new Set(rows.map(row => normalizeMediaName(row.reservedName))).size, rows.length);
+  reserve(rows[1]);
+  assert.equal(rows[1].reservedName, 'COVER (3).jpg');
+  const fullwidth = { file: { name: 'cover．jpg' } };
+  reserve(fullwidth);
+  assert.equal(fullwidth.reservedName, 'cover．jpg (2)');
+}
 
 export async function verifyLimits(page,ui,click) {
  async function enterLimit(id,value) {
