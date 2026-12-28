@@ -7,6 +7,7 @@ import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { projectIdFromProjectStoreKey } from '../../shared/project-store-validation.ts';
 import { runtimeProfile } from '../runtime-profile.ts';
+import { ensureMediaStamps, mediaStampLookup } from './relocated-media.ts';
 import {
   RECEIPT_PHASE,
   ensureJsonImported,
@@ -53,6 +54,7 @@ function openDatabase(): DatabaseSync {
         catalog TEXT NOT NULL
       );
     `);
+    ensureMediaStamps(db);
     database = db;
     return db;
   } catch (error) {
@@ -121,6 +123,10 @@ export function closeSqliteProjectStore(): void {
 }
 
 export const resetSqliteStoreForTests = closeSqliteProjectStore;
+
+export function uploadStampLookup() {
+  return mediaStampLookup(requireDatabase());
+}
 
 // Keep the library catalog out of project snapshots and portable project transfers.
 export function readSharedCatalog(): unknown {

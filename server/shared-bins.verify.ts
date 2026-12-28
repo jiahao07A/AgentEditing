@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rename, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { addSource, checkBins, emptyBins, type SharedBins } from '../shared/shared-bins.ts';
@@ -9,6 +9,8 @@ process.env.OPENCHATCUT_DATA_DIR = root;
 process.env.OPENCHATCUT_DEV_PROFILE_ID = crypto.randomUUID();
 const { sharedBinsRequest, assertNotShared } = await import('./shared-bins.ts');
 const { closeSqliteProjectStore } = await import('./storage/sqlite-store.ts');
+const { queueStorageRelocation, runPendingStorageRelocation } = await import('./storage-relocation.ts');
+const { writeDataDirPointer } = await import('./data-dir.ts');
 const { enqueueUploadMutation, uploadDir } = await import('./media-dir.ts');
 const { dynamicToolResult } = await import('./codex/turn-manager.ts');
 const codexResult = dynamicToolResult({
@@ -30,6 +32,44 @@ const save = async (bins: SharedBins) => (await sharedBinsRequest({ action: 'sav
 try {
   const bins = await read();
   assert.deepEqual(bins, emptyBins());
+  // This material has a project-only license. It never had a shared catalog entry.
+  const home = join(root, 'test-home');
+  const old = join(root, 'old-uploads');
+  const intermediate = join(root, 'first-move');
+  const local = 'project only.mp4';
+  const localSrc = '/media/uploads/project%20only.mp4?revision=1';
+  await mkdir(old);
+  await writeDataDirPointer(root, home);
+  await writeFile(join(old, local), 'original');
+  const prior = await stat(join(old, local), { bigint: true });
+  const originalStamp = [prior.dev, prior.ino, prior.size, prior.mtimeNs].join('-');
+  const changed = 'changed-before-move.mp4';
+  const changedSrc = '/media/uploads/' + changed;
+  await writeFile(join(old, changed), 'original');
+  const oldInfo = await stat(join(old, changed), { bigint: true });
+  const replacedStamp = [oldInfo.dev, oldInfo.ino, oldInfo.size, oldInfo.mtimeNs].join('-');
+  await rename(join(old, changed), join(root, 'unmodified.mp4'));
+  await writeFile(join(old, changed), 'replaced');
+  const changedInfo = await stat(join(old, changed), { bigint: true });
+  const newStamp = [changedInfo.dev, changedInfo.ino, changedInfo.size, changedInfo.mtimeNs].join('-');
+  closeSqliteProjectStore();
+  for (const [from, to] of [[old, intermediate], [intermediate, dir]] as const) {
+    await queueStorageRelocation({ version: 1, id: crypto.randomUUID(), source: root, destination: root,
+      sourceMedia: from, destinationMedia: to, dataDir: root, previousDataDir: root, state: 'queued' }, home);
+    await runPendingStorageRelocation(join(root, 'migration.env'), home);
+  }
+  const inspectLocal = async () => {
+    const result = await sharedBinsRequest({ action: 'inspect', srcs: [localSrc] }) as Record<string, { stamp: string }>;
+    return result[localSrc]!.stamp;
+  };
+  assert.equal(await inspectLocal(), originalStamp, 'two media-only moves preserve the project license');
+  const identified = await sharedBinsRequest({ action: 'identify', src: localSrc }) as { stamp: string };
+  assert.equal(identified.stamp, originalStamp, 'export and inspection use the same source');
+  const replacement = await sharedBinsRequest({ action: 'identify', src: changedSrc }) as { stamp: string };
+  assert.equal(replacement.stamp, newStamp, 'migration retains the replacement identity');
+  assert.notEqual(replacement.stamp, replacedStamp, 'same-name, same-size replacements cannot inherit a license');
+  await writeFile(join(dir, local), 'new local version');
+  assert.notEqual(await inspectLocal(), originalStamp, 'replacing the migrated file invalidates its license');
   addSource(bins, asset, 30, undefined, { inSec: 1, outSec: 4 });
   addSource(bins, asset, 30, undefined, { inSec: 6, outSec: 9 });
   assert.equal(bins.sources.length, 1);
@@ -55,10 +95,17 @@ try {
   }
   await assert.rejects(save(bins), /刷新/);
   next.selects.forEach((s) => (s.archived = true));
-  const archived = await save(next);
+  await save(next);
   await assert.rejects(assertNotShared(name), /仍在使用/);
+  const sharedProxy = await read();
+  const derivative = { ...asset, id: 'derived', src: '/media/uploads/shared-camera.alpha.webm' };
+  await writeFile(join(dir, 'shared-camera.alpha.webm'), 'derivative');
+  addSource(sharedProxy, derivative, 30);
+  const withProxy = await save(sharedProxy);
+  await assert.rejects(assertNotShared('shared-camera.mov'), /仍在使用/);
+  await assertNotShared('shared-camera.png');
   closeSqliteProjectStore();
-  assert.deepEqual(await read(), JSON.parse(JSON.stringify(archived)));
+  assert.deepEqual(await read(), JSON.parse(JSON.stringify(withProxy)));
   const stale = await read();
   stale.sources[0]!.asset.src = '/media/uploads/changed.mp4';
   await assert.rejects(save(stale), /版本不可覆盖/);
@@ -74,7 +121,7 @@ try {
   addSource(duplicate, { ...asset, id: 'b', src: '/media/uploads/' + file }, 30);
   const concurrent = await Promise.allSettled([save(duplicate), save(structuredClone(duplicate))]);
   assert.equal(concurrent.filter((x) => x.status === 'fulfilled').length, 1);
-  assert.equal((await read()).sources.length, 2);
+  assert.equal((await read()).sources.length, 3);
   const current = await read();
   current.selects[0]!.archived = false;
   assert.equal((await save(current)).selects[0]!.archived, false);

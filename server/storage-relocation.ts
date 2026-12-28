@@ -9,6 +9,7 @@ import { backup, DatabaseSync } from 'node:sqlite';
 import { readDataDirPointerRecord, writeDataDirPointer, StorageError, storageErrorCode } from './data-dir.ts';
 import { mergeEnvText } from './env-text.ts';
 import { MEDIA_REFERENCE_DIRECTORY, mediaReferenceManifestPath } from './media-references.ts';
+import { mediaFileStamp, recordMediaCopies, type VerifiedMediaCopy } from './storage/relocated-media.ts';
 
 const DATABASE = 'project-store-v1.sqlite3';
 const ENTRIES = [DATABASE, `${DATABASE}.receipt.json`, 'project-store-v1', 'project-store-v1.json',
@@ -38,7 +39,7 @@ export interface RelocationPreview {
   source: string; destination: string; sourceMedia: string; destinationMedia: string;
   bytes: number; files: number; availableBytes: number; requiredBytes: number;
 }
-type CopyEntry = { source: string; destination: string; bytes: number; database: boolean };
+type CopyEntry = { source: string; destination: string; bytes: number; database: boolean; upload?: string };
 const pendingPath = (home: string) => join(home, '.agentediting', 'pending-relocation.json');
 const pathKey = (path: string) => process.platform === 'win32' ? resolve(path).toLowerCase() : resolve(path);
 const same = (a: string, b: string) => pathKey(a) === pathKey(b);
@@ -50,6 +51,12 @@ const contains = (parent: string, child: string) => {
   const rel = relative(key(parent), key(child));
   return rel === '' || (!rel.startsWith(`..${sep}`) && rel !== '..' && !isAbsolute(rel));
 };
+
+async function physicalStamp(path: string): Promise<string> {
+  const file = await lstat(path, { bigint: true });
+  if (!file.isFile()) throw new StorageError('STORAGE_RELOCATION_CONFLICT', '迁移中的素材已变化，请重新核对。');
+  return mediaFileStamp(file);
+}
 async function entryStat(path: string) {
   try { return await lstat(path); } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
@@ -151,6 +158,7 @@ async function copyEntries(plan: StorageRelocation): Promise<CopyEntry[]> {
         throw new StorageError('STORAGE_RELOCATION_CONFLICT', `媒体实体与引用名称冲突，请先整理：${name}`);
       }
       mediaNames.set(logicalName, { root, reference });
+      if (!name.startsWith('.') && !name.includes('/')) entry.upload = name;
       entries.push(entry);
     }
   }
@@ -304,12 +312,22 @@ export async function runPendingStorageRelocation(configPath: string, home = hom
       databaseLocks.push(lock);
       fingerprints.set(entry.source, await databaseFingerprint(entry.source));
     }
-    const staged: Array<{ temporary: string; entry: CopyEntry }> = [];
+    const copies: VerifiedMediaCopy[] = [];
+    const staged: Array<{ temporary: string; entry: CopyEntry; verified?: VerifiedMediaCopy }> = [];
     // Restart recovery: only reuse files whose content matches the source. Never overwrite a conflict.
     for (const entry of entries) {
+      const before = entry.upload && await physicalStamp(entry.source);
       const occupied = await entryStat(entry.destination);
       if (occupied) {
-        if (!occupied.isFile() || occupied.isSymbolicLink() || entry.database || await digest(entry.source) !== await digest(entry.destination)) throw new StorageError('STORAGE_RELOCATION_CONFLICT', `目标已有不同文件：${entry.destination}`);
+        if (!occupied.isFile() || occupied.isSymbolicLink() || entry.database)
+          throw new StorageError('STORAGE_RELOCATION_CONFLICT', `目标已有不同文件：${entry.destination}`);
+        const after = entry.upload && await physicalStamp(entry.destination);
+        if (await digest(entry.source) !== await digest(entry.destination)) throw new StorageError('STORAGE_RELOCATION_CONFLICT', `目标已有不同文件：${entry.destination}`);
+        if (entry.upload && before && after) {
+          if (await physicalStamp(entry.source) !== before || await physicalStamp(entry.destination) !== after)
+            throw new StorageError('STORAGE_RELOCATION_CONFLICT', '恢复迁移时素材发生变化，请重新核对。');
+          copies.push({ name: entry.upload, before, after });
+        }
         continue;
       }
       const temporary = `${entry.destination}.${plan.id}.incoming`;
@@ -317,18 +335,25 @@ export async function runPendingStorageRelocation(configPath: string, home = hom
       if (previous && (!previous.isFile() || previous.isSymbolicLink())) throw new StorageError('STORAGE_RELOCATION_CONFLICT', `迁移暂存位置被占用：${temporary}`);
       if (previous) await unlink(temporary);
       await mkdir(dirname(temporary), { recursive: true });
+      let verified: VerifiedMediaCopy | undefined;
       if (entry.database) await databaseCopy(entry.source, temporary);
       else {
         await copyFile(entry.source, temporary, constants.COPYFILE_EXCL);
+        const after = entry.upload && await physicalStamp(temporary);
         if (await digest(entry.source) !== await digest(temporary)) throw new Error(`文件校验失败：${entry.source}`);
+        if (entry.upload && before && after) {
+          if (await physicalStamp(entry.source) !== before || await physicalStamp(temporary) !== after)
+            throw new StorageError('STORAGE_RELOCATION_CONFLICT', '复制时素材发生变化，请重新核对。');
+          verified = { name: entry.upload, before, after };
+        }
       }
-      staged.push({ temporary, entry });
+      staged.push({ temporary, entry, verified });
     }
     for (const [source, fingerprint] of fingerprints) {
       if (await databaseFingerprint(source) !== fingerprint) throw new Error('工程库在迁移期间发生变化，请关闭其他使用工程库的程序后重试。');
     }
     // The original tree is retained. Individual files are atomically installed; the pointer is last.
-    for (const { temporary, entry } of staged) {
+    for (const { temporary, entry, verified } of staged) {
       if (await entryStat(entry.destination)) throw new StorageError('STORAGE_RELOCATION_CONFLICT', `目标在迁移期间被占用：${entry.destination}`);
       // Both publication methods refuse an existing name atomically. Filesystems
       // without hard links need room for one additional copy during publication.
@@ -339,8 +364,30 @@ export async function runPendingStorageRelocation(configPath: string, home = hom
           throw new StorageError('STORAGE_RELOCATION_LOW_SPACE', '目标文件系统需要额外复制空间，已停止迁移并保留原工程。');
         }
         await copyFile(temporary, entry.destination, constants.COPYFILE_EXCL);
+        if (verified) {
+          const after = await physicalStamp(entry.destination);
+          if (await digest(entry.destination) !== await digest(temporary) || await physicalStamp(temporary) !== verified.after)
+            throw new StorageError('STORAGE_RELOCATION_CONFLICT', '发布复制的素材与校验结果不一致。');
+          verified.after = after;
+        }
+      }
+      if (verified) {
+        if (await physicalStamp(entry.destination) !== verified.after || await physicalStamp(entry.source) !== verified.before)
+          throw new StorageError('STORAGE_RELOCATION_CONFLICT', '发布时素材发生变化，请重新核对。');
+        copies.push(verified);
       }
       await unlink(temporary);
+    }
+    // Empty and legacy libraries need no new database. Only use the verified
+    // copy or the existing library during a media-only move.
+    if (copies.length) {
+      const database = entries.find(entry => entry.database)?.destination
+        ?? (same(plan.source, plan.destination) ? join(plan.source, DATABASE) : undefined);
+      if (database && (await entryStat(database))?.isFile()) {
+        const db = new DatabaseSync(database);
+        try { recordMediaCopies(db, copies); }
+        finally { db.close(); }
+      }
     }
     const original = await configText(configPath);
     plan = { ...plan, state: 'committing', ...(plan.mediaSetting !== undefined
