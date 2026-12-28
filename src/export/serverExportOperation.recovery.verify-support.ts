@@ -26,12 +26,13 @@ async function verifyRefreshReattachesAcceptedServerExport(): Promise<void> {
       name: 'Exports',
       queryPermission: async () => 'granted',
       requestPermission: async () => 'granted',
-      getFileHandle: async () => ({
-        createWritable: async () => ({
+      getFileHandle: async (_name, { create }) => {
+        if (!create) throw new DOMException('missing file', 'NotFoundError');
+        return { getFile: async () => ({ size: 0, lastModified: 0 }), createWritable: async () => ({
           write: async () => { targetWrites += 1; },
           close: async () => undefined,
-        }),
-      }),
+        }) };
+      },
     },
   };
   await persistServerExportJob({
@@ -144,12 +145,13 @@ async function verifyRecoveredWriteFailureRetainsCompletedRender(): Promise<void
         name: 'Exports',
         queryPermission: async () => 'granted',
         requestPermission: async () => 'granted',
-        getFileHandle: async () => ({
-          createWritable: async () => ({
+        getFileHandle: async (_name, { create }) => {
+          if (!create) throw new DOMException('missing file', 'NotFoundError');
+          return { getFile: async () => ({ size: 0, lastModified: 0 }), createWritable: async () => ({
             write: async () => { throw new Error('disk full'); },
             close: async () => undefined,
-          }),
-        }),
+          }) };
+        },
       },
     },
     autoQaEnabled: false,

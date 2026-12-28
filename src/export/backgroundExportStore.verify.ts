@@ -195,6 +195,7 @@ function startArtifactExport(
 function directoryDestination(
   queryPermission: () => Promise<'granted'>,
   onWrite: (value: Blob | BufferSource | string) => Promise<void>,
+  filenames?: string[],
 ): ExportDestination {
   return {
     type: 'browser-directory',
@@ -204,12 +205,16 @@ function directoryDestination(
       name: 'Exports',
       queryPermission,
       requestPermission: async () => 'granted',
-      getFileHandle: async () => ({
-        createWritable: async () => ({
-          write: onWrite,
-          close: async () => undefined,
-        }),
-      }),
+      getFileHandle: async (name, { create }) => {
+        if (!create) throw new DOMException('missing file', 'NotFoundError');
+        filenames?.push(name);
+        return {
+          getFile: async () => ({ size: 0, lastModified: 0 }), createWritable: async () => ({
+            write: onWrite,
+            close: async () => undefined,
+          }),
+        };
+      },
     },
   };
 }

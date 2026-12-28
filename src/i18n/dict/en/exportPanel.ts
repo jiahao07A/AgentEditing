@@ -96,6 +96,7 @@ export default {
   '导出目录授权无效': 'The export destination permission is invalid.',
   '当前浏览器不支持选择导出目录，请使用 Chrome、Edge 或桌面版': 'This browser does not support choosing an export folder. Use Chrome, Edge, or the desktop app.',
   '导出文件名无效': 'The export filename is invalid.',
+  '导出文件名已被占用，请更换文件名或导出目录': 'This export name is already taken. Choose a different name or folder.',
   '没有所选导出目录的写入权限，请重新选择目录': 'The selected export folder is no longer writable. Choose it again.',
   '所选导出目录不可用，请重新选择目录': 'The selected export folder is unavailable. Choose it again.',
   '导出文件过大，无法写入所选目录': 'The exported file is too large for the selected folder.',

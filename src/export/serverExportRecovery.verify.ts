@@ -266,7 +266,7 @@ async function main(): Promise<void> {
     queryPermission: async () => 'granted',
     requestPermission: async () => 'granted',
     getFileHandle: async () => ({
-      createWritable: async () => ({
+      getFile: async () => ({ size: 0, lastModified: 0 }), createWritable: async () => ({
         write: async () => undefined,
         close: async () => undefined,
       }),

@@ -3,6 +3,7 @@ import {
   chooseExportDestination,
   DEFAULT_EXPORT_DESTINATION,
   ExportDestinationError,
+  exportHistoryDestinationId,
   exportDestinationErrorMessage,
   ensureExportDestinationWritable,
   restoreExportDestination,
@@ -73,9 +74,10 @@ async function verifyBrowserDirectoryWrite(): Promise<void> {
     name: 'Exports',
     queryPermission: async () => permission,
     requestPermission: async () => { requested += 1; permission = 'granted'; return permission; },
-    getFileHandle: async (name) => {
+    getFileHandle: async (name, options) => {
       assert.equal(name, 'clip.mp4');
-      return { createWritable: async () => ({
+      if (!options.create && !closed) throw new DOMException('missing clip', 'NotFoundError');
+      return { getFile: async () => ({ size: 0, lastModified: 0 }), createWritable: async () => ({
         write: async (value) => { written = value instanceof Blob ? await value.text() : String(value); },
         close: async () => { closed = true; },
       }) };
@@ -87,6 +89,56 @@ async function verifyBrowserDirectoryWrite(): Promise<void> {
   assert.equal(requested, 1);
   assert.equal(written, 'video');
   assert.equal(closed, true);
+  await assert.rejects(
+    () => writeBlobToDestination(destination, 'clip.mp4', new Blob(['replacement'])),
+    (error) => error instanceof ExportFailureError && error.failure.code === 'export_target_exists',
+  );
+  assert.equal(written, 'video');
+  const oldFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = async () => new Response('new video');
+    await assert.rejects(
+      () => writeUrlToDestination(destination, 'clip.mp4', '/media/uploads/source.mp4'),
+      (error) => error instanceof ExportFailureError && error.failure.code === 'export_target_exists',
+    );
+    assert.equal(written, 'video');
+  } finally {
+    globalThis.fetch = oldFetch;
+  }
+}
+
+async function verifyNewFileRace(): Promise<void> {
+  for (const timing of ['creation', 'open', 'writing', 'busy'] as const) {
+    let committed = '';
+    let aborted = false;
+    let exclusive = false;
+    const handle: BrowserExportDirectoryHandle = {
+      kind: 'directory', name: 'Exports', queryPermission: async () => 'granted', requestPermission: async () => 'granted',
+      async getFileHandle(_name, { create }) {
+        if (!create) throw new DOMException('not yet present', 'NotFoundError');
+        if (timing === 'creation') committed = 'original';
+        return {
+          getFile: async () => ({ size: committed.length, lastModified: committed ? 20 : 10 }),
+          async createWritable(options?: { mode: string }) {
+            exclusive = options?.mode === 'exclusive';
+            if (timing === 'busy') throw new DOMException('locked', 'NoModificationAllowedError');
+            if (timing === 'open') committed = 'original';
+            return {
+              write: async () => { if (timing === 'writing') committed = 'original'; },
+              close: async () => { committed = 'overwritten'; },
+              abort: async () => { aborted = true; },
+            };
+          },
+        };
+      },
+    };
+    await assert.rejects(writeBlobToDestination({ type: 'browser-directory', label: 'Exports', handle },
+      'clip.mp4', new Blob(['new video'])),
+    (error) => error instanceof ExportFailureError && error.failure.code === 'export_target_exists', timing);
+    if (timing !== 'busy') assert.equal(committed, 'original', timing);
+    if (timing !== 'creation') assert.ok(exclusive, timing);
+    if (timing === 'open' || timing === 'writing') assert.ok(aborted, timing);
+  }
 }
 
 async function verifySingleFileUsesSavePicker(): Promise<void> {
@@ -150,7 +202,7 @@ async function verifyMultiFileUsesDirectoryPicker(): Promise<void> {
     queryPermission: async () => 'granted',
     requestPermission: async () => 'granted',
     getFileHandle: async () => ({
-      createWritable: async () => ({ write: async () => undefined, close: async () => undefined }),
+      getFile: async () => ({ size: 0, lastModified: 0 }), createWritable: async () => ({ write: async () => undefined, close: async () => undefined }),
     }),
   };
   installIndexedDb();
@@ -214,7 +266,7 @@ function verifyDestinationCompatibility(): void {
       name: 'Exports',
       queryPermission: async () => 'granted',
       requestPermission: async () => 'granted',
-      getFileHandle: async () => ({ createWritable: fileHandle.createWritable }),
+      getFileHandle: async () => ({ getFile: async () => ({ size: 0, lastModified: 0 }), createWritable: fileHandle.createWritable }),
     },
   };
   assert.equal(exportDestinationMatchesFilename(directory, undefined, undefined), true);
@@ -306,7 +358,9 @@ async function verifyEmptyOutputIsRejected(): Promise<void> {
 
 async function verifyDesktopRestoreAndStreaming(): Promise<void> {
   const grant = { grantId: 'a'.repeat(43), label: 'Exports' };
-  const fileGrant = { ...grant, label: 'chosen.fcpxml', filename: 'chosen.fcpxml' };
+  const fileGrant = {
+    grantId: 'b'.repeat(43), directoryId: grant.grantId, label: 'chosen.fcpxml', filename: 'chosen.fcpxml',
+  };
   let suggestedFilename = '';
   installWindow({
     location: { href: 'http://localhost:5199/' },
@@ -358,10 +412,11 @@ async function verifyDesktopRestoreAndStreaming(): Promise<void> {
   assert.equal(uploaded, '/media/uploads/source.mp4');
   requests.length = 0;
   const fileDestination: ExportDestination = { type: 'desktop-file', ...fileGrant };
+  assert.equal(exportHistoryDestinationId(fileDestination), grant.grantId);
   await writeBlobToDestination(fileDestination, 'project.fcpxml', new Blob(['xml']));
   assert.deepEqual(
     requests,
-    [`/api/export-destinations/${grant.grantId}/chosen.fcpxml`],
+    [`/api/export-destinations/${fileGrant.grantId}/chosen.fcpxml`],
     'desktop single-file saves must honor the native picker filename',
   );
   await assert.rejects(() => writeBlobToDestination(destination, '../clip.mp4', new Blob()), /导出文件名无效/);
@@ -389,6 +444,7 @@ try {
     'Reading failed (404)',
   );
   await verifyBrowserDirectoryWrite();
+  await verifyNewFileRace();
   await verifySingleFileUsesSavePicker();
   await verifyUnsupportedBrowserReportsPickerError();
   await verifyMultiFileUsesDirectoryPicker();

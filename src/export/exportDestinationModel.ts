@@ -1,3 +1,6 @@
+import { MAX_EXPORT_FILENAME_BYTES } from '../../shared/file-name';
+import { exportFailureFrom } from './exportFailure';
+
 type ExportPermissionState = 'granted' | 'denied' | 'prompt';
 type ExportPermissionDescriptor = { mode: 'readwrite' };
 export interface BrowserExportWritable {
@@ -6,12 +9,16 @@ export interface BrowserExportWritable {
   abort?(reason?: unknown): Promise<void>;
 }
 
+export interface BrowserDirectoryFile {
+  getFile(): Promise<Pick<File, 'size' | 'lastModified'>>;
+  isSameEntry?(other: BrowserDirectoryFile): Promise<boolean>;
+  createWritable(options: { mode: 'exclusive' }): Promise<BrowserExportWritable>;
+}
+
 export interface BrowserExportDirectoryHandle {
   readonly kind: 'directory';
   readonly name: string;
-  getFileHandle(name: string, options: { create: true }): Promise<{
-    createWritable(): Promise<BrowserExportWritable>;
-  }>;
+  getFileHandle(name: string, options: { create: boolean }): Promise<BrowserDirectoryFile>;
   queryPermission(descriptor: ExportPermissionDescriptor): Promise<ExportPermissionState>;
   requestPermission(descriptor: ExportPermissionDescriptor): Promise<ExportPermissionState>;
 }
@@ -29,7 +36,7 @@ export type ExportDestination =
   | { readonly type: 'browser-directory'; readonly label: string; readonly handle: BrowserExportDirectoryHandle }
   | { readonly type: 'browser-file'; readonly label: string; readonly handle: BrowserExportFileHandle }
   | { readonly type: 'desktop-directory'; readonly label: string; readonly grantId: string }
-  | { readonly type: 'desktop-file'; readonly label: string; readonly grantId: string; readonly filename: string };
+  | { readonly type: 'desktop-file'; readonly label: string; readonly grantId: string; readonly filename: string; readonly directoryId?: string };
 export class ExportDestinationError extends Error {
   readonly key: string;
   readonly params?: Record<string, string | number>;
@@ -43,9 +50,8 @@ export class ExportDestinationError extends Error {
 }
 
 export function exportHistoryDestinationId(destination: ExportDestination): string | undefined {
-  return destination.type === 'desktop-directory' || destination.type === 'desktop-file'
-    ? destination.grantId
-    : undefined;
+  if (destination.type === 'desktop-file') return destination.directoryId ?? destination.grantId;
+  return destination.type === 'desktop-directory' ? destination.grantId : undefined;
 }
 
 export function exportDestinationFilename(destination: ExportDestination, filename: string): string {
@@ -63,6 +69,9 @@ export function exportDestinationErrorMessage(
   t: (key: string, params?: Record<string, string | number>) => string,
 ): string {
   if (error instanceof ExportDestinationError) return t(error.key, error.params);
+  if (exportFailureFrom(error)?.code === 'export_target_exists') {
+    return t('导出文件名已被占用，请更换文件名或导出目录');
+  }
   return error instanceof Error ? error.message : t('导出失败');
 }
 
@@ -136,11 +145,14 @@ export function desktopDestination(value: unknown): ExportDestination | null {
   if ('filename' in value) {
     const filename = value.filename;
     if (typeof filename !== 'string' || !validFilename(filename) || label !== filename) return null;
+    const directoryId = 'directoryId' in value ? value.directoryId : undefined;
+    if (directoryId !== undefined && (typeof directoryId !== 'string' || !DESKTOP_GRANT_ID.test(directoryId))) return null;
     return Object.freeze({
       type: 'desktop-file',
       grantId,
       label,
       filename,
+      ...(directoryId ? { directoryId } : {}),
     });
   }
   return Object.freeze({ type: 'desktop-directory', grantId, label });
@@ -166,6 +178,8 @@ export function checkedDestination(value: unknown): ExportDestination {
   }
   if (destination.type === 'desktop-file' && validDestinationLabel(destination.label)
     && typeof destination.grantId === 'string' && DESKTOP_GRANT_ID.test(destination.grantId)
+    && (destination.directoryId === undefined
+      || (typeof destination.directoryId === 'string' && DESKTOP_GRANT_ID.test(destination.directoryId)))
     && typeof destination.filename === 'string' && validFilename(destination.filename)
     && destination.label === destination.filename) {
     return value as ExportDestination;
@@ -175,7 +189,7 @@ export function checkedDestination(value: unknown): ExportDestination {
 
 function validFilename(name: string): boolean {
   if (!name || name !== name.trim() || name === '.' || name === '..') return false;
-  if (new TextEncoder().encode(name).byteLength > 240 || INVALID_FILENAME.test(name)
+  if (new TextEncoder().encode(name).byteLength > MAX_EXPORT_FILENAME_BYTES || INVALID_FILENAME.test(name)
     || hasControlCharacters(name)) return false;
   if (/[. ]$/.test(name) || RESERVED_WINDOWS_NAME.test(name)) return false;
   return true;
