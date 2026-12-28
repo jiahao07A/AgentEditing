@@ -4,6 +4,7 @@ import { Easing, interpolate, interpolateColors, random, spring } from 'remotion
 import { HostReact as React } from '../../template-react';
 import { designFrame, type OGrafDesign } from '../../../shared/ograf';
 import type { MgComponent } from '../../template-host';
+import { graphicFontDependency, pushFamily, shorthandFamilies } from '../../fonts/graphicFonts';
 import { checkHostProps, checkHostTag, checkTemplateKey } from './template-policy';
 
 function seededRandom(seed: unknown) {
@@ -33,10 +34,27 @@ boundedArray.from = (value: ArrayLike<unknown>, map?: (value: unknown, index: nu
 boundedArray.of = (...values: unknown[]) => { checkArrayLength(values.length); return values; };
 boundedArray.isArray = Array.isArray;
 
+// The offline package has no app FontFaces. Check final, computed values too,
+// including helper functions and fonts that first appear on later frames.
+function checkRenderedFonts(props: Record<string, unknown> | null) {
+  if (!props) return;
+  const style = props.style as Record<string, unknown> | undefined;
+  if (!style?.fontFamily && !style?.font && !style?.['font-family'] && !props.fontFamily && !props['font-family']) return;
+  const families = new Set<string>();
+  for (const value of [props.fontFamily, props['font-family'], style?.fontFamily, style?.['font-family'], shorthandFamilies(style?.font)]) {
+    pushFamily(families, value);
+  }
+  for (const family of families) {
+    const dependency = graphicFontDependency(family);
+    if (dependency) throw new Error('OGraf 无法加载' + dependency + '，请使用应用渲染此动画。');
+  }
+}
+
 const createElement = ((type: unknown, props: unknown, ...children: unknown[]) => {
   if (typeof type === 'string') {
     checkHostTag(type);
     checkHostProps(props as Record<string, unknown> | null);
+    checkRenderedFonts(props as Record<string, unknown> | null);
   } else if (type !== React.Fragment && typeof type !== 'function') {
     throw new Error('不支持的 OGraf 组件类型');
   }

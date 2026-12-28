@@ -1,5 +1,6 @@
 import * as Babel from '@babel/standalone';
 import type { PluginObject, NodePath, types as t } from '@babel/core';
+import { graphicFontDependency, pushFamily, shorthandFamilies } from '../../src/fonts/graphicFonts.ts';
 import { templateName, validateTemplate } from '../../src/template-contract.ts';
 import { checkHostProp, checkHostProps, checkHostTag, checkTemplateKey, fallbackTags } from '../../src/export/ograf/template-policy.ts';
 
@@ -39,6 +40,108 @@ function staticKey(node: t.Node, computed: boolean): string | number | undefined
   }
 }
 
+const unresolved = Symbol('unresolved font reference');
+
+const literalFields = Symbol('literal object fields');
+
+function readField(value: unknown, key: string | number): unknown[] {
+  if (!value || typeof value !== 'object') return [unresolved];
+  if (literalFields in value) return (value as { [literalFields]: (key: string) => unknown[] })[literalFields](String(key));
+  return [Object.hasOwn(value, key) ? (value as Record<string | number, unknown>)[key] : undefined];
+}
+
+// Follow only the branch containing this exact binding, including renamed fields.
+function bindingValues(pattern: t.Node, target: t.Identifier, initial: () => unknown[],
+  resolve: (node: t.Node) => unknown[], remaining: number): unknown[] | undefined {
+  if (remaining <= 0) return;
+  if (pattern === target) return initial();
+  if (pattern.type === 'AssignmentPattern') {
+    const values = bindingValues(pattern.left, target, initial, resolve, remaining - 1);
+    if (!values?.some(value => value === undefined || value === unresolved)) return values;
+    return [...new Set([...values.filter(value => value !== undefined), ...resolve(pattern.right)])];
+  }
+  if (pattern.type !== 'ObjectPattern') return;
+  for (const field of pattern.properties) {
+    if (field.type !== 'ObjectProperty') continue;
+    const key = staticKey(field.key, field.computed);
+    const values = bindingValues(field.value, target, () => key === undefined
+      ? [unresolved] : initial().flatMap(value => readField(value, key)), resolve, remaining - 1);
+    if (values) return values;
+  }
+}
+
+// This intentionally supports only data reads and simple value selection.
+// Unknown conditions retain both possible branches. No template code is run.
+function fontValues(node: t.Node, scope: NodePath['scope'], itemParameter: t.Node | undefined,
+  props: object, depth = 0, budget = { remaining: 256 }): unknown[] {
+  if (depth >= 12 || budget.remaining-- <= 0) return [unresolved];
+  const resolve = (value: t.Node, context = scope) => fontValues(value, context, itemParameter, props, depth + 1, budget);
+  const literal = staticKey(node, true);
+  if (literal !== undefined) return [literal];
+  if (node.type === 'BooleanLiteral') return [node.value];
+  if (node.type === 'NullLiteral') return [null];
+  if (node.type === 'ObjectExpression') return [{
+    [literalFields](key: string) {
+      // Resolve only the requested property. An opaque key or spread may override
+      // earlier fields, so it does not establish that a field is missing.
+      for (let i = node.properties.length - 1; i >= 0; i--) {
+        const field = node.properties[i];
+        if (field.type !== 'ObjectProperty') return [unresolved];
+        const fieldKey = staticKey(field.key, field.computed);
+        if (fieldKey === undefined) return [unresolved];
+        if (String(fieldKey) === key) return resolve(field.value);
+      }
+      return [undefined];
+    },
+  }];
+  if (node.type === 'Identifier') {
+    const binding = scope.getBinding(node.name);
+    if (!binding && node.name === 'undefined') return [undefined];
+    if (binding?.constant) {
+      const declaration = binding.path.node;
+      const pattern = declaration.type === 'VariableDeclarator' ? declaration.id : itemParameter;
+      const initial = () => declaration.type === 'VariableDeclarator'
+        ? declaration.init ? resolve(declaration.init, binding.path.scope) : [unresolved]
+        : [{ item: { props } }];
+      if (pattern && (declaration.type === 'VariableDeclarator' || binding.kind === 'param')) {
+        return bindingValues(pattern, binding.identifier, initial, value => resolve(value, binding.path.scope), 12 - depth)
+          ?? [unresolved];
+      }
+    }
+  }
+  if (node.type === 'TemplateLiteral') {
+    if (node.expressions.length > 8) return [unresolved];
+    let result = node.quasis[0].value.cooked ?? '';
+    for (const [index, expression] of node.expressions.entries()) {
+      const values = resolve(expression);
+      if (values.length !== 1 || !['string', 'number'].includes(typeof values[0])) return [unresolved];
+      result += String(values[0]) + (node.quasis[index + 1].value.cooked ?? '');
+    }
+    return [result];
+  }
+  if (node.type === 'MemberExpression' || node.type === 'OptionalMemberExpression') {
+    const key = staticKey(node.property, node.computed);
+    if (key !== undefined) return resolve(node.object).flatMap(value => {
+      if (value === null || value === undefined) return [node.type === 'OptionalMemberExpression' && node.optional ? undefined : unresolved];
+      return readField(value, key);
+    });
+  }
+  if (node.type === 'LogicalExpression') {
+    const values = resolve(node.left);
+    const useRight = (value: unknown) => value !== unresolved
+      && (node.operator === '||' ? !value : node.operator === '&&' ? !!value : value == null);
+    const left = values.filter(value => !useRight(value));
+    return values.some(value => value === unresolved || useRight(value)) ? [...new Set([...left, ...resolve(node.right)])] : left;
+  }
+  if (node.type === 'ConditionalExpression') {
+    const tests = resolve(node.test);
+    const consequent = tests.some(Boolean) ? resolve(node.consequent) : [];
+    const alternate = tests.some(value => value === unresolved || !value) ? resolve(node.alternate) : [];
+    return [...new Set([...consequent, ...alternate])];
+  }
+  return [unresolved];
+}
+
 function isComponent(node: t.Node | null | undefined): boolean {
   return node?.type === 'FunctionExpression' || node?.type === 'ArrowFunctionExpression' || node?.type === 'FunctionDeclaration';
 }
@@ -51,6 +154,9 @@ function checkStaticHostProp(key: string, value: t.Node): boolean {
       const name = entry.type === 'ObjectProperty' ? staticKey(entry.key, entry.computed) : undefined;
       if (name !== undefined && entry.type === 'ObjectProperty' && entry.value.type === 'StringLiteral') {
         checkHostProps({ style: { [name]: entry.value.value } });
+      } else if (name === 'fontFamily' && entry.type === 'ObjectProperty' && entry.value.type === 'TemplateLiteral'
+        && entry.value.expressions.length === 0) {
+        checkHostProps({ style: { fontFamily: staticKey(entry.value, true) } });
       } else if (name === undefined || (entry.type === 'ObjectProperty' && entry.value.type !== 'NumericLiteral')) guarded = true;
     }
     return guarded;
@@ -98,6 +204,7 @@ export function transpileOGraf(code: string, props: object) {
   validateTemplate(code);
   const name = templateName(code);
   const reasons = new Set<string>();
+  const families = new Set<string>();
   let guardedAccess = false;
   const result = Babel.transform(code, {
     filename: 'graphic.jsx', sourceType: 'script', comments: false,
@@ -109,6 +216,8 @@ export function transpileOGraf(code: string, props: object) {
         if (!component?.constant || component.path.node.type !== 'VariableDeclarator' || !isComponent(component.path.node.init)) {
           throw new Error('模板入口必须是固定声明的组件函数');
         }
+        const entry = component.path.node.init;
+        const parameter = entry && ('params' in entry) ? entry.params[0] : undefined;
         for (const key of Object.keys(program.scope.globals)) {
           if (fallbackBindings.has(key)) reasons.add(key);
           else if (!allowed.has(key)) throw new Error('不允许访问全局对象 ' + key);
@@ -139,6 +248,16 @@ export function transpileOGraf(code: string, props: object) {
           },
           enter(path) {
             const { node, parent } = path;
+            // JSX has been lowered to React.createElement. Resolve font values
+            // at the use site so labels and unused constants do not count.
+            if (node.type === 'ObjectProperty') {
+              const key = staticKey(node.key, node.computed);
+              if (key === 'fontFamily' || key === 'font-family' || key === 'font') {
+                for (const value of fontValues(node.value, path.scope, parameter, props)) {
+                  pushFamily(families, key === 'font' ? shorthandFamilies(value) : value);
+                }
+              }
+            }
             if (node.type === 'CallExpression' && node.callee.type === 'Identifier' && node.callee.name === 'random'
               && !path.scope.getBinding('random')) {
               if (node.arguments.length !== 1) throw new Error('random 需要一个种子参数');
@@ -204,6 +323,13 @@ export function transpileOGraf(code: string, props: object) {
   });
   if (!result?.code) throw new Error('JSX 转译失败');
   if (/(?:https?:\/\/|file:|blob:|data:|\/media\/uploads\/|url\(\s*[^#])/i.test(result.code + JSON.stringify(props))) reasons.add('外部资源');
-  if (reasons.size && guardedAccess) throw new Error('动态属性需要原生渲染保护，无法安全转为视频');
+  // Neither the OGraf package nor the offline overlay registers the app's FontFaces.
+  for (const family of families) {
+    const dependency = graphicFontDependency(family);
+    if (dependency) reasons.add('需由应用加载' + dependency);
+  }
+  if (reasons.size && guardedAccess) {
+    throw new Error('动态属性需要原生渲染保护，无法安全转为视频（' + [...reasons].join('、') + '）');
+  }
   return { name, body: result.code, guardedAccess, reasons: [...reasons] };
 }
