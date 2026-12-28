@@ -178,6 +178,14 @@ export interface EditorCommands {
   applyState: (state: TimelineState) => void;
   /** atomically replace the whole project (project-level proposal apply → one undo step) */
   applyDoc: (doc: ProjectDoc) => void;
+  /** Real editor only. Wait for queued reducer updates before reading a commit baseline. */
+  waitForPendingEdits?: () => Promise<void> | undefined;
+  getCommittedDoc?: () => ProjectDoc;
+  /** Real editor only. Publish only from the committed baseline, with synchronous readback. */
+  publishDoc?: (before: ProjectDoc, after: ProjectDoc) => boolean;
+  /** Publish an undoable edit and return its rollback, guarded by the committed history. */
+  publishDocWithRollback?: (before: ProjectDoc, after: ProjectDoc) => (() => boolean) | null;
+  isMounted?: () => boolean;
   placeBroll: (plan: import('./sharedPlacement').Placement) => void;
   /** Execute multiple reducer operations as one undo/redo history entry. */
   batch: (actions: AtomicAction[], label?: string, requireAll?: boolean) => void;
