@@ -4,14 +4,22 @@ export interface ExportDirectoryHandle {
   }>;
 }
 
-export function downloadBlob(blob: Blob, filename: string): void {
+export function downloadBlob(blob: Blob, filename: string, signal?: AbortSignal): void {
+  signal?.throwIfAborted();
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement('a');
   anchor.href = url;
   anchor.download = filename;
-  document.body.appendChild(anchor);
-  anchor.click();
-  anchor.remove();
+  let clicked = false;
+  try {
+    document.body.appendChild(anchor);
+    signal?.throwIfAborted();
+    anchor.click();
+    clicked = true;
+  } finally {
+    anchor.remove();
+    if (!clicked) URL.revokeObjectURL(url);
+  }
   // Bare setTimeout, not window.setTimeout: this helper is reached from the
   // agent's export tools, which run wherever the tool runtime does. Reaching
   // through `window` threw "window is not defined" there and turned a

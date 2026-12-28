@@ -4,7 +4,7 @@
 // running skill-shipped scripts (ffmpeg / node / python) — the portable stand-in for the
 // native Agent Skills code-execution container, which our relay can't reach. The sandbox
 // cannot touch the editor; results come back and the agent applies them via local tools.
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, open, readFile, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Plugin } from 'vite';
@@ -13,6 +13,7 @@ import { Sandbox } from '@e2b/code-interpreter';
 import { isSafeUploadName, resolveUploadFile, uploadDir } from '../media-dir.ts';
 import { PRODUCT_ASSETS_DIR, resolveProductAsset } from '../product-assets.ts';
 import { safePublicFetch } from '../safe-public-fetch.ts';
+import { bindRequestAbort } from './export-http.ts';
 
 
 const MAX_FETCH = 200_000_000; // cap bytes pulled into the sandbox
@@ -21,7 +22,7 @@ let alphaSeq = 0; // filename disambiguator for transcoded outputs
 // Resolve a file's bytes to write into the sandbox: inline `content`, a local
 // product asset (`/fonts/...` under assets/), a user upload (`/media/uploads/...`),
 // or a public http(s) URL. Path-traversal guarded.
-export async function resolveE2bFileBytes(file: E2bFile): Promise<string | ArrayBuffer> {
+export async function resolveE2bFileBytes(file: E2bFile, signal?: AbortSignal): Promise<string | ArrayBuffer> {
   if (file.content !== undefined) return file.content;
   const url = file.url;
   if (!url) throw new Error(`file ${file.path} needs content or url`);
@@ -33,19 +34,20 @@ export async function resolveE2bFileBytes(file: E2bFile): Promise<string | Array
       if (!isSafeUploadName(name)) throw new Error(`illegal local path ${url}`);
       const hit = resolveUploadFile(name);
       if (!hit) throw new Error(`local media not found: ${name}`);
-      const data = await readFile(hit);
+      const data = await readFile(hit, { signal });
       return data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer;
     }
     // Product-bundled static files under assets/ (same URL as when they lived in public/)
     const product = resolveProductAsset('/' + clean);
     if (product) {
-      const data = await readFile(product);
+      const data = await readFile(product, { signal });
       return data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer;
     }
     throw new Error(`local path not found: ${url} (looked in uploads + ${PRODUCT_ASSETS_DIR})`);
   }
   if (!/^https?:\/\//.test(url)) throw new Error(`unsupported url ${url}`);
-  const response = await safePublicFetch(url, { signal: AbortSignal.timeout(30_000) });
+  const timeout = AbortSignal.timeout(30_000);
+  const response = await safePublicFetch(url, { signal: signal ? AbortSignal.any([timeout, signal]) : timeout });
   if (!response.ok) throw new Error(`fetch ${url} failed (${response.status})`);
   const buf = await response.arrayBuffer();
   if (buf.byteLength > MAX_FETCH) throw new Error(`fetched file too large (${buf.byteLength} bytes)`);
@@ -158,17 +160,33 @@ export function e2bPlugin(options: E2bOptions): Plugin {
       // path. This is the "bake to video = bake to an alpha webm" step that local ffmpeg can't do.
       server.middlewares.use('/e2b/transcode-alpha', async (req, res) => {
         if (req.method !== 'POST') { sendJson(res, 405, { error: 'method not allowed — use POST' }); return; }
+        const requestAbort = bindRequestAbort(req, res);
+        const { signal } = requestAbort.controller;
         let sandbox: Sandbox | undefined;
+        let cleanup: Promise<unknown> | undefined;
+        let incompleteOutput: string | undefined;
+        const closeSandbox = () => {
+          const owned = sandbox;
+          if (owned) cleanup ??= Promise.resolve().then(() => owned.kill()).catch(() => {});
+          return cleanup;
+        };
+        const abortSandbox = () => { void closeSandbox(); };
+        signal.addEventListener('abort', abortSandbox, { once: true });
         try {
+          signal.throwIfAborted();
           if (!options.apiKey) throw new Error('e2b sandbox is not configured. Set E2B_API_KEY in .env.local.');
           const input = (await readJson(req)) as unknown as TranscodeRequest;
+          signal.throwIfAborted();
           const source = String(input.source ?? '').trim();
           if (!source) throw new Error('source is required');
-          const bytes = await resolveE2bFileBytes({ path: 'in.media', url: source });
+          const bytes = await resolveE2bFileBytes({ path: 'in.media', url: source }, signal);
+          signal.throwIfAborted();
           if (typeof bytes === 'string') throw new Error('source must be a media file (path or url), not inline text');
 
           sandbox = await createSandbox(options, input.timeoutMs ?? 240_000);
+          signal.throwIfAborted();
           await sandbox.files.write('in.media', bytes);
+          signal.throwIfAborted();
           // -auto-alt-ref 0 is required for VP9 alpha (alt-ref frames drop the alpha plane);
           // -metadata alpha_mode=1 tags the WebM so players read the separate alpha stream
           // (VP9 alpha rides a side stream — the main pix_fmt stays yuv420p, which is normal).
@@ -179,20 +197,37 @@ export function e2bPlugin(options: E2bOptions): Plugin {
             const r = asCommandResult(error); // non-zero exit → surface ffmpeg's stderr
             throw new Error(`ffmpeg vp9-alpha failed (exit ${r.exitCode}): ${r.stderr.slice(-400)}`);
           }
+          signal.throwIfAborted();
           const webm = await sandbox.files.read('out.webm', { format: 'bytes' });
+          signal.throwIfAborted();
           if (!webm || webm.byteLength === 0) throw new Error('transcode produced an empty file');
 
           const fname = `mgalpha_${Date.now().toString(36)}_${alphaSeq++}.webm`;
           const dir = uploadDir();
           await mkdir(dir, { recursive: true });
-          await writeFile(join(dir, fname), Buffer.from(webm));
+          signal.throwIfAborted();
+          const outputPath = join(dir, fname);
+          const output = await open(outputPath, 'wx');
+          incompleteOutput = outputPath;
+          try {
+            signal.throwIfAborted();
+            await output.writeFile(Buffer.from(webm), { signal });
+          } finally {
+            await output.close();
+          }
+          signal.throwIfAborted();
           sendJson(res, 200, { ok: true, path: `/media/uploads/${fname}`, bytes: webm.byteLength, transparent: true });
+          incompleteOutput = undefined;
         } catch (error) {
+          if (signal.aborted) return;
           const message = error instanceof Error ? error.message : String(error);
           server.config.logger.error(`[e2b transcode-alpha] ${message}`);
           sendJson(res, 400, { error: message });
         } finally {
-          if (sandbox) { try { await sandbox.kill(); } catch { /* sandbox already gone */ } }
+          signal.removeEventListener('abort', abortSandbox);
+          requestAbort.dispose();
+          if (incompleteOutput) await unlink(incompleteOutput).catch(() => {});
+          await closeSandbox();
         }
       });
     },
