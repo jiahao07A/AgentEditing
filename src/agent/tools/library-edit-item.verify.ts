@@ -6,6 +6,8 @@ import type { ProjectDoc, Timeline, TimelineItem } from '../../editor/types';
 import type { AgentContext } from '../context';
 import { execLibraryTool } from './library-tools';
 import { execEditItemTool } from './edit-item-tools';
+import { commitPlan } from './edit-item-commit';
+import { validateAdd, validateUpdate } from './edit-item-validate';
 import { execEffectTool } from './effect-tools';
 import { FX_IDS, LUT_IDS } from '../../gl/fx/effects';
 import { TRANSITION_ORDER, ZOOM_SHAPE_ORDER } from '../../editor/types';
@@ -88,6 +90,314 @@ function ctxOf(draft: ReturnType<typeof makeDraft>): AgentContext {
   assert.deepStrictEqual(first, original.timelines[0].items[0]);
   assert.deepStrictEqual([last.id, last.sourceAssetId, last.startFrame, last.durationInFrames, last.srcInFrame, last.volume],
     ['last', 'new-broll', 270, 90, 18, 0]);
+}
+
+for (const kind of ['gif', 'image'] as const) {
+  const original = {
+    ...base,
+    assets: [{ id: 'new', name: 'new', kind, src: `/media/new.${kind}`, durationInFrames: 60 }],
+    timelines: [{ ...tl, items: [vid('clip', 0, 90)] }],
+  };
+  const update = { type: 'video', itemId: 'clip', assetId: 'new' };
+  for (const validateOnly of [true, false]) {
+    const ctx = ctxOf(makeDraft(original));
+    for (const window of [{ sourceStartFrame: 30, sourceDurationInFrames: 15 }, { srcInFrame: 0 }, { sourceStartFrame: 0 }]) {
+      const denied = await execEditItemTool('edit_item', {
+        validateOnly, adds: [{ type: 'text', text: '草稿' }], updates: [{ ...update, ...window }],
+      }, ctx) as { ok: boolean; aborted: boolean; error: string };
+      assert.equal(denied.ok, false, `${kind}: reject unsupported source window`);
+      assert.equal(denied.aborted, true);
+      assert.match(denied.error, /source windows/i);
+      assert.deepEqual(ctx.getDoc(), original);
+    }
+    const allowed = await execEditItemTool('edit_item', {
+      validateOnly, updates: [{ ...update, durationInFrames: 15 }],
+    }, ctx) as { ok: boolean };
+    assert.equal(allowed.ok, true);
+    if (validateOnly) assert.deepEqual(ctx.getDoc(), original);
+    else {
+      const clip = ctx.getState().items[0];
+      assert.deepEqual([clip.kind, clip.durationInFrames, clip.srcInFrame], [kind, 15, undefined]);
+    }
+  }
+}
+
+// Ordinary updates must honor the requested source window, including after a speed change.
+{
+  const original = {
+    ...base,
+    assets: [{ id: 'source', name: 'source', kind: 'video' as const, src: '/media/source.mp4', durationInFrames: 100 }],
+    timelines: [{ ...tl, items: [{ ...vid('clip', 0, 20), sourceAssetId: 'source', src: '/media/source.mp4', playbackRate: 2 }] }],
+  };
+  const update = { type: 'video', itemId: 'clip', sourceStartFrame: 10 };
+  // The requested rate determines representability. The old span must not
+  // ripple the neighbour while applying a shorter source window.
+  for (const validateOnly of [true, false]) {
+    for (const [from, to, sourceFrames, expected] of [
+      [2, 1, 4, true], [2, 1, 3, true], [1, 2, 5, false], [1, 2, 4, true],
+    ] as const) {
+      const target = { ...original.timelines[0].items[0], playbackRate: from };
+      const next = vid('next', 20, 30);
+      const project = { ...original, timelines: [{ ...tl, items: [target, next] }] };
+      const ctx = ctxOf(makeDraft(project));
+      const result = await execEditItemTool('edit_item', { validateOnly, updates: [{
+        ...update, sourceStartFrame: 90, sourceDurationInFrames: sourceFrames, playbackRate: to,
+      }] }, ctx) as { ok: boolean };
+      assert.equal(result.ok, expected, JSON.stringify({ from, to, sourceFrames, validateOnly }));
+      if (!expected || validateOnly) assert.deepEqual(ctx.getDoc(), project);
+      else {
+        const [clip, neighbour] = ctx.getState().items;
+        assert.deepEqual([clip.srcInFrame, clip.durationInFrames, clip.playbackRate], [90, sourceFrames / to, to]);
+        assert.deepEqual(neighbour, next);
+      }
+    }
+  }
+  for (const validateOnly of [true, false]) {
+    for (const [playbackRate, sourceStartFrame, sourceDurationInFrames, expected] of [
+      [2, 100, 2, false], [2, 99, 2, false], [2, 98, 2, true], [1.1, 45, 55, true],
+      [1.1, 44, 55, true], [1.1, 46, 55, false],
+    ] as const) {
+      const project = { ...original, timelines: [{ ...tl, items: [{ ...original.timelines[0].items[0], playbackRate }] }] };
+      const ctx = ctxOf(makeDraft(project));
+      const result = await execEditItemTool('edit_item', {
+        validateOnly,
+        updates: [{ ...update, sourceStartFrame, sourceDurationInFrames }],
+      }, ctx) as { ok: boolean; error?: string };
+      assert.equal(result.ok, expected, JSON.stringify({ playbackRate, sourceStartFrame, validateOnly, error: result.error }));
+      if (!expected || validateOnly) assert.deepEqual(ctx.getDoc(), project);
+      else {
+        const clip = ctx.getState().items[0];
+        assert.equal(clip.srcInFrame, sourceStartFrame);
+        assert.equal(clip.durationInFrames, playbackRate === 2 ? 1 : 50);
+      }
+    }
+  }
+  for (const validateOnly of [true, false]) {
+    const ctx = ctxOf(makeDraft(original));
+    for (const timing of [{ sourceDurationInFrames: 3 }, { sourceDurationInFrames: 3.5 },
+      { sourceDurationInFrames: 4, speed: 3 }, { sourceDurationInFrames: 4, durationInFrames: 2 }]) {
+      const denied = await execEditItemTool('edit_item', {
+        validateOnly, updates: [{ ...update, volume: 0.2 }, { ...update, ...timing }],
+      }, ctx) as { ok: boolean; aborted: boolean; error: string };
+      assert.equal(denied.ok, false, JSON.stringify(timing));
+      assert.equal(denied.aborted, true);
+      assert.match(denied.error, /sourceDurationInFrames/);
+      assert.deepEqual(ctx.getDoc(), original);
+    }
+    for (const timing of [{ sourceDurationInFrames: 4 }, { sourceDurationInFrames: 4, speed: 1 },
+      { durationInFrames: 2 }, {}]) {
+      const draft = ctxOf(makeDraft(original));
+      const result = await execEditItemTool('edit_item', { validateOnly, updates: [{ ...update, ...timing }] }, draft) as { ok: boolean };
+      assert.equal(result.ok, true);
+      if (validateOnly) assert.deepEqual(draft.getDoc(), original);
+      else {
+        const clip = draft.getState().items[0];
+        assert.equal(clip.srcInFrame, 10);
+        assert.equal(clip.durationInFrames * (clip.playbackRate ?? 1), Object.keys(timing).length ? 4 : 40);
+      }
+    }
+  }
+}
+
+// A source window must survive conversion to whole timeline frames at the clip's rate.
+{
+  const update = { type: 'video', itemId: 'clip', assetId: 'new', sourceStartFrame: 1 };
+  for (const validateOnly of [true, false]) {
+    for (const [playbackRate, sourceDurationInFrames, expected] of [
+      [2, 59, false], [2, 58, true], [2, 57.6, false], [1.5, 58, false], [1.5, 57, true], [0.7, 49, true],
+    ] as const) {
+      const original = {
+        ...base,
+        assets: [{ id: 'new', name: 'new.mp4', kind: 'video' as const, src: '/media/new.mp4', durationInFrames: 60 }],
+        timelines: [{ ...tl, items: [{ ...vid('clip', 0, 20), playbackRate }] }],
+      };
+      const ctx = ctxOf(makeDraft(original));
+      const result = await execEditItemTool('edit_item', {
+        validateOnly, updates: [{ ...update, sourceDurationInFrames }],
+      }, ctx) as { ok: boolean; error?: string; results: { sourceDurationInFrames: number }[] };
+      assert.equal(result.ok, expected, `${playbackRate}x, ${sourceDurationInFrames} frames, validateOnly=${validateOnly}`);
+      if (!expected) assert.match(result.error ?? '', /sourceDurationInFrames/);
+      if (validateOnly || !expected) assert.deepEqual(ctx.getDoc(), original);
+      else {
+        const clip = ctx.getState().items[0];
+        assert.equal(clip.srcInFrame, 1);
+        assert.equal(clip.durationInFrames * playbackRate, sourceDurationInFrames);
+        assert.equal(result.results[0].sourceDurationInFrames, sourceDurationInFrames);
+      }
+    }
+  }
+}
+
+// In-place replacement may extend into a gap, but never across the next cut.
+{
+  const project = {
+    ...base,
+    assets: [{ id: 'new', name: 'new.mp4', kind: 'video' as const, src: '/media/new.mp4', durationInFrames: 120 }],
+    timelines: [{ ...tl, items: [vid('clipA', 0, 30), vid('clipB', 30, 30)] }],
+  };
+  const replace = { type: 'video', itemId: 'clipA', assetId: 'new' };
+  const extend = { ...replace, sourceDurationInFrames: 60 };
+  for (const validateOnly of [true, false]) {
+    const ctx = ctxOf(makeDraft(project));
+    for (const updates of [[extend], [{ ...replace, itemId: 'clipB' }, extend],
+      [{ ...replace, durationInFrames: 31 }]]) {
+      const result = await execEditItemTool('edit_item', { validateOnly, updates }, ctx) as {
+        ok: boolean; aborted: boolean; error: string;
+      };
+      assert.equal(result.ok, false, 'a replacement must not overlap the next clip');
+      assert.equal(result.aborted, true);
+      assert.match(result.error, /overlap/i);
+      assert.deepEqual(ctx.getDoc(), project);
+    }
+    const locked = { ...project, timelines: [{
+      ...project.timelines[0], tracks: { ...tl.tracks, V1: { kind: 'video' as const, locked: true } },
+    }] };
+    const lockedCtx = ctxOf(makeDraft(locked));
+    const denied = await execEditItemTool('edit_item', { validateOnly, updates: [replace] }, lockedCtx) as {
+      ok: boolean; error: string;
+    };
+    assert.equal(denied.ok, false);
+    assert.match(denied.error, /locked/);
+    assert.deepEqual(lockedCtx.getDoc(), locked);
+    for (const [nextStart, update, duration] of [[30, replace, 30], [60, extend, 60], [90, extend, 60]] as const) {
+      const original = { ...project, timelines: [{ ...tl, items: [vid('clipA', 0, 30), vid('clipB', nextStart, 30)] }] };
+      const allowed = ctxOf(makeDraft(original));
+      const result = await execEditItemTool('edit_item', { validateOnly, updates: [update] }, allowed) as { ok: boolean };
+      assert.equal(result.ok, true);
+      if (validateOnly) assert.deepEqual(allowed.getDoc(), original);
+      else {
+        const [first, second] = allowed.getState().items;
+        assert.deepEqual([first.id, first.sourceAssetId, first.startFrame, first.durationInFrames], ['clipA', 'new', 0, duration]);
+        assert.deepEqual(second, original.timelines[0].items[1]);
+      }
+    }
+  }
+  const ctx = ctxOf(makeDraft(project));
+  const earlier = ctxOf(makeDraft({ ...project, timelines: [{ ...tl, items: [vid('clipA', 0, 30), vid('clipB', 60, 30)] }] }));
+  const plan = validateUpdate(earlier, extend);
+  assert.equal(plan.ok, true);
+  assert.match(String(commitPlan(ctx, plan).error), /overlap/i, 'recheck the current draft before publishing');
+  assert.deepEqual(ctx.getDoc(), project);
+}
+
+// Explicit placement shares the same success/failure path in preview and apply.
+{
+  const occupiedAudio = {
+    id: 'a_existing', track: 'A1', kind: 'audio', name: 'original', startFrame: 0,
+    durationInFrames: 180,
+  } satisfies TimelineItem;
+  const cases = [
+    { type: 'text', track: 'V1', text: '标题', startFrame: 15, durationInFrames: 20 },
+    { type: 'solid', track: 'V1', fromFrame: 15, durationInFrames: 20 },
+    { type: 'motion-graphic', track: 'V1', assetId: `library:motion-graphic:${TEMPLATES[0].id}`, startFrame: 15 },
+    { type: 'audio', track: 'A1', assetId: `library:sound:${SOUND_EFFECTS[0].id}`, fromFrame: 15 },
+  ];
+  const project = { ...base, timelines: [{ ...tl, items: [...tl.items, occupiedAudio] }] };
+  for (const entry of cases) {
+    const ctx = ctxOf(makeDraft(project));
+    const original = ctx.getDoc();
+    for (const validateOnly of [true, false]) {
+      const result = await execEditItemTool('edit_item', {
+        validateOnly,
+        adds: [{ type: 'text', track: 'V1', startFrame: 500, durationInFrames: 10 }, entry],
+      }, ctx) as { ok: boolean; aborted: boolean; error: string };
+      assert.equal(result.ok, false, `${entry.type} at an occupied frame must fail (validateOnly=${validateOnly})`);
+      assert.equal(result.aborted, true);
+      assert.match(result.error, /frame 15/);
+      assert.deepStrictEqual(ctx.getDoc(), original, 'failed additions must leave items and pool assets intact');
+    }
+    const directResult = commitPlan(ctx, validateAdd(ctx, entry));
+    assert.match(String(directResult.error), /frame 15/);
+    assert.deepStrictEqual(ctx.getDoc(), original, 'reject placement before changing the caller’s draft');
+
+    const { fromFrame: _fromFrame, startFrame: _startFrame, ...defaultEntry } = entry;
+    for (const invalid of [-1, 1.5, '15']) {
+      const result = await execEditItemTool('edit_item', {
+        adds: [{ ...defaultEntry, fromFrame: invalid }],
+      }, ctx) as { ok: boolean; error: string };
+      assert.equal(result.ok, false, `${entry.type}: ${invalid} is not a valid start frame`);
+      assert.match(result.error, /fromFrame/);
+      assert.deepStrictEqual(ctx.getDoc(), original);
+    }
+
+    const exactEntry = { ...defaultEntry, fromFrame: 180 };
+    const preview = await execEditItemTool('edit_item', {
+      validateOnly: true, adds: [exactEntry],
+    }, ctx) as { ok: boolean; results: { preview: { startFrame: number } }[] };
+    assert.equal(preview.ok, true);
+    assert.equal(preview.results[0].preview.startFrame, 180);
+    assert.deepStrictEqual(ctx.getDoc(), original);
+
+    const applied = await execEditItemTool('edit_item', { adds: [exactEntry] }, ctx) as {
+      ok: boolean;
+      results: { startFrame?: number; placed?: { startFrame: number } }[];
+    };
+    assert.equal(applied.ok, true);
+    assert.equal(applied.results[0].placed?.startFrame ?? applied.results[0].startFrame, 180);
+    assert.equal(ctx.getState().items.at(-1)?.startFrame, 180);
+
+    const append = ctxOf(makeDraft(project));
+    const appended = await execEditItemTool('edit_item', { adds: [defaultEntry] }, append) as { ok: boolean };
+    assert.equal(appended.ok, true);
+    assert.equal(append.getState().items.at(-1)?.startFrame, 180);
+  }
+  const ripple = ctxOf(makeDraft(project));
+  const blocked = await execEditItemTool('edit_item', {
+    ripple: true, adds: [{ type: 'text', track: 'V1', fromFrame: 15, durationInFrames: 20 }],
+  }, ripple) as { ok: boolean; error: string };
+  assert.equal(blocked.ok, false, 'ripple should reject a start inside an existing clip');
+  assert.match(blocked.error, /frame 15/);
+  assert.deepStrictEqual(ripple.getDoc(), project);
+  const inserted = await execEditItemTool('edit_item', {
+    ripple: true, adds: [{ type: 'text', track: 'V1', fromFrame: 90, durationInFrames: 20 }],
+  }, ripple) as { ok: boolean };
+  assert.equal(inserted.ok, true, 'explicit ripple placement remains valid at the cut');
+  assert.equal(ripple.getState().items.find(item => item.id === 'v_b')?.startFrame, 110);
+  assert.equal(ripple.getState().items.at(-1)?.startFrame, 90);
+  console.log('edit_item exact placements, atomic conflict, omitted start, and ripple: OK');
+}
+
+// A named track is an exact constraint even when no start frame is supplied.
+{
+  const project = {
+    ...base,
+    assets: [{ id: 'pool-video', kind: 'video' as const, name: 'b-roll', src: '/media/uploads/b-roll.mp4', durationInFrames: 30 }],
+  };
+  const entries = [
+    { type: 'text' },
+    { type: 'solid' },
+    { type: 'video', assetId: 'pool-video' },
+    { type: 'motion-graphic', assetId: `library:motion-graphic:${TEMPLATES[0].id}` },
+    { type: 'audio', assetId: `library:sound:${SOUND_EFFECTS[0].id}` },
+  ];
+  for (const entry of entries) {
+    const audio = entry.type === 'audio';
+    const track = audio ? 'A1' : 'V1';
+    const opposite = audio ? 'V1' : 'A1';
+    const missing = audio ? 'A999' : 'V999';
+    const ctx = ctxOf(makeDraft(project));
+    for (const validateOnly of [true, false]) {
+      for (const constraint of [
+        { track: missing }, { trackId: missing }, { track: opposite }, { track: '' },
+        { track: null, trackId: track }, { trackId: null }, { track: 1 },
+        { track, trackId: missing }, { track: ['V1'] },
+      ]) {
+        const result = await execEditItemTool('edit_item', {
+          validateOnly,
+          adds: [{ type: 'text' }, { ...entry, ...constraint }],
+        }, ctx) as { ok: boolean; aborted: boolean; error: string };
+        assert.equal(result.ok, false, `${entry.type} must reject ${JSON.stringify(constraint)}`);
+        assert.equal(result.aborted, true);
+        assert.match(result.error, /track/i);
+        assert.deepEqual(ctx.getDoc(), project);
+      }
+    }
+    const result = await execEditItemTool('edit_item', {
+      adds: [{ ...entry, trackId: track.toLowerCase() }],
+    }, ctx) as { ok: boolean };
+    assert.equal(result.ok, true);
+    assert.equal(ctx.getState().items.at(-1)?.track, track);
+  }
 }
 
 // ── 1. catalog sizes ───────────────────────────────────────────────────────

@@ -2,20 +2,22 @@
 // edit-item-tools.ts so unit checks avoid its GL .frag dependency.
 // Committers delegate to EditorCommands, preserving atomic-batch semantics.
 import type {
-  ItemKeyframes, Keyframe, KeyframeProp, MediaAsset, TimelineItem, TimelineState,
+  ItemKeyframes, Keyframe, KeyframeProp, MediaAsset, TimelineState,
 } from '../../editor/types';
-import { defaultTrackId, resolveTrackId, selectedIdsOf } from '../../editor/types';
+import { resolveTrackId, selectedIdsOf } from '../../editor/types';
 import { isValidEasing } from '../../editor/keyframes';
 import { validateBackgroundFillUpdate } from './edit-item-background-fill';
 import { getKeyframePropertyDefinition, KEYFRAME_PROPS, supportsKeyframeProperty } from '../../editor/keyframeRegistry';
 import { planSlip } from '../../editor/slip';
-import { rejectUnknownFields } from './edit-item-fields';
+import { rejectUnknownFields, validateAddStartFrame, validateAddTrack } from './edit-item-fields';
 import { flexCropMergePatch } from '../../editor/flexCrop';
 import { clampNum, parseFiltersArg, parseTransformArg } from './edit-item-visual';
 import { validateMediaSourceUpdate } from './edit-item-media-ops';
 import { validateSourceFrameUpdate, validateSourceWindow } from './edit-item-source-window';
 import { validatePoolAssetReplacement } from './edit-item-pool-replacement';
 import { slipFailureToOpResult, type OpResult } from './edit-item-generic-result';
+import { resolveById } from './timeline-target';
+import { hasOperationalTranscript } from '../../transcript/types';
 export { didYouMean, rejectUnknownFields } from './edit-item-fields';
 export { validateMediaSourceUpdate } from './edit-item-media-ops';
 export { applyGeneric, type GenericCommands } from './edit-item-generic-actions';
@@ -44,12 +46,6 @@ const CSS_EASING_ALIASES: Record<string, Keyframe['easing']> = {
 
 function normalizeEasing(easing: unknown): unknown {
   return typeof easing === 'string' ? CSS_EASING_ALIASES[easing] ?? easing : easing;
-}
-
-function findItem(items: TimelineItem[], id: unknown): TimelineItem | null {
-  const q = String(id ?? '');
-  if (!q) return null;
-  return items.find((it) => it.id === q || it.id.startsWith(q)) ?? null;
 }
 
 /** Reject unknown fields with actionable edit_item errors. */
@@ -180,7 +176,7 @@ export function validateGenericUpdate(
   if (unknown) return { error: unknown };
 
   const itemRef = resolveUpdateItemId(state, entry);
-  const it = findItem(state.items, itemRef);
+  const it = resolveById(state.items, itemRef, 'item');
   if (!it) {
     return {
       error: itemRef
@@ -200,9 +196,6 @@ export function validateGenericUpdate(
   // fromFrame is canonical; startFrame remains an alias for local and legacy tools.
   const start = finiteNum(entry.startFrame) ?? finiteNum(entry.fromFrame);
   if (start !== undefined) plan.startFrame = Math.max(0, Math.round(start));
-  const sourceTiming = validateSourceFrameUpdate(it, entry);
-  if (sourceTiming.error) return sourceTiming;
-  Object.assign(plan, sourceTiming);
   if (entry.props && typeof entry.props === 'object') plan.props = entry.props;
   if (finiteNum(entry.volume) !== undefined) plan.volume = Math.max(0, Math.min(2, finiteNum(entry.volume)!));
   const fps = state.fps || 30;
@@ -260,10 +253,18 @@ export function validateGenericUpdate(
     if (it.kind !== 'video' && it.kind !== 'audio' && it.kind !== 'gif') {
       return { error: `speed/playbackRate only applies to video/audio/gif (got ${it.kind})` };
     }
+    if (it.kind === 'audio' && hasOperationalTranscript(it)) {
+      return { error: 'speed/playbackRate is not supported on audio with an operational transcript' };
+    }
     const n = finiteNum(speedRaw);
     if (n === undefined) return { error: 'speed must be a finite number (0.1..8)' };
     plan.speed = clampNum(n, 0.1, 8);
   }
+  const sourceItem = entry.sourceDurationInFrames !== undefined && typeof plan.speed === 'number'
+    ? { ...it, playbackRate: plan.speed } : it;
+  const sourceTiming = validateSourceFrameUpdate(sourceItem, entry, assets);
+  if (sourceTiming.error) return sourceTiming;
+  Object.assign(plan, sourceTiming);
   if (entry.clearKeyframes !== undefined) {
     if (entry.clearKeyframes === true) {
       plan.clearKeyframes = true;
@@ -302,7 +303,7 @@ export function validateSlipUpdate(state: TimelineState, entry: Record<string, u
   const unknown = rejectUnknownFields(entry, SLIP_UPDATE_KEYS);
   if (unknown) return { error: unknown, code: 'unknown-field' };
   const itemRef = entry.itemId ?? entry.id;
-  const item = findItem(state.items, itemRef);
+  const item = resolveById(state.items, itemRef, 'item');
   if (!item) {
     return { ok: false, error: `item not found: ${String(itemRef ?? '')}`, code: 'unknown-item' };
   }
@@ -327,7 +328,7 @@ export function validateGenericDelete(state: TimelineState, entry: Record<string
   const unknown = rejectUnknownFields(entry, GENERIC_DELETE_KEYS);
   if (unknown) return { error: unknown };
   const itemRef = entry.itemId ?? entry.id;
-  const it = findItem(state.items, itemRef);
+  const it = resolveById(state.items, itemRef, 'item');
   if (!it) return { error: `item not found: ${String(itemRef ?? '')}` };
   return { ok: true, kind: it.kind, plan: 'genericDelete', itemId: it.id, ripple: entry.ripple === true };
 }
@@ -353,10 +354,11 @@ export function validateAuthoredAdd(
   if (entry.assetId !== undefined) {
     return { error: `${type} is authored — do not pass assetId; set text/color/name props directly` };
   }
-  const track = resolveTrackId(state, entry.track ?? entry.trackId ?? 'V1', 'video')
-    ?? defaultTrackId(state, 'video');
-  if (!track) return { error: 'no video track for placement — create one with edit_track first' };
-  const startFrame = finiteNum(entry.startFrame) ?? finiteNum(entry.fromFrame);
+  const lane = validateAddTrack(state, entry, 'video');
+  if ('error' in lane) return lane;
+  const { track } = lane;
+  const placement = validateAddStartFrame(entry);
+  if (placement.error) return placement;
   const durationInFrames = finiteNum(entry.durationInFrames);
   const name = typeof entry.name === 'string' && entry.name.trim() ? entry.name.trim() : undefined;
   if (type === 'solid') {
@@ -368,7 +370,7 @@ export function validateAuthoredAdd(
       track,
       color,
       ...(name ? { name } : {}),
-      ...(startFrame !== undefined ? { startFrame: Math.max(0, Math.round(startFrame)) } : {}),
+      ...placement,
       ...(durationInFrames !== undefined && durationInFrames > 0
         ? { durationInFrames: Math.round(durationInFrames) }
         : {}),
@@ -392,7 +394,7 @@ export function validateAuthoredAdd(
     ...(name ? { name } : {}),
     ...(fontSize !== undefined && fontSize > 0 ? { fontSize } : {}),
     ...(fontWeight !== undefined && fontWeight > 0 ? { fontWeight } : {}),
-    ...(startFrame !== undefined ? { startFrame: Math.max(0, Math.round(startFrame)) } : {}),
+    ...placement,
     ...(durationInFrames !== undefined && durationInFrames > 0
       ? { durationInFrames: Math.round(durationInFrames) }
       : {}),
@@ -432,10 +434,11 @@ export function validateGenericAdd(
     return { error: `asset ${asset.id} is kind=${asset.kind}, not ${type} — pass type:"${asset.kind}"` };
   }
   const family = type === 'audio' ? 'audio' : 'video';
-  const track = resolveTrackId(state, entry.track ?? entry.trackId ?? (family === 'audio' ? 'A1' : 'V1'), family)
-    ?? defaultTrackId(state, family);
-  if (!track) return { error: `no ${family} track for placement — create one with edit_track first` };
-  const startFrame = finiteNum(entry.startFrame) ?? finiteNum(entry.fromFrame);
+  const lane = validateAddTrack(state, entry, family);
+  if ('error' in lane) return lane;
+  const { track } = lane;
+  const placement = validateAddStartFrame(entry);
+  if (placement.error) return placement;
   const durationInFrames = finiteNum(entry.durationInFrames);
   const sourceWindow = validateSourceWindow(type, asset, state.fps || 30, entry, durationInFrames);
   if (sourceWindow?.error) return sourceWindow;
@@ -447,7 +450,7 @@ export function validateGenericAdd(
       assetId: asset.id,
       track,
       ...sourceWindow,
-      ...(startFrame !== undefined ? { startFrame: Math.max(0, Math.round(startFrame)) } : {}),
+      ...placement,
     };
   }
   return {
@@ -456,7 +459,7 @@ export function validateGenericAdd(
     plan: 'addMedia',
     assetId: asset.id,
     track,
-    ...(startFrame !== undefined ? { startFrame: Math.max(0, Math.round(startFrame)) } : {}),
+    ...placement,
     ...(durationInFrames !== undefined && durationInFrames > 0 ? { durationInFrames: Math.round(durationInFrames) } : {}),
   };
 }

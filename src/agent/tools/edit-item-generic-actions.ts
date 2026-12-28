@@ -6,14 +6,16 @@ import type {
   KeyframeProp,
   MediaAssetRelinkPatch,
   MediaRelinkResult,
+  TimelineItem,
 } from '../../editor/types';
 import type { SlipResult } from '../../editor/slip';
 import { slipFailureToOpResult, type OpResult } from './edit-item-generic-result';
+import { actualSourceSpan } from './edit-item-source-window';
 
 /** Editor command subset the generic committer needs (satisfied by EditorCommands). */
 export interface GenericCommands {
   moveItem: (id: string, to: { track?: string; startFrame?: number }) => void;
-  setItemTiming: (id: string, timing: { startFrame?: number; durationInFrames?: number; srcInFrame?: number }) => void;
+  setItemTiming: (id: string, timing: { startFrame?: number; durationInFrames?: number; srcInFrame?: number; playbackRate?: number }) => void;
   slipItem: (id: string, deltaInFrames: number) => SlipResult;
   updateItemProps: (id: string, patch: Record<string, unknown>) => void;
   setItemVolume: (id: string, volume: number) => void;
@@ -33,14 +35,28 @@ export interface GenericCommands {
 /** Commit a generic plan. Returns the op result; unknown plans return null so the caller
  *  can fall through to its own switch. move and trim are separate commands so startFrame
  *  isn't double-applied; each is a no-op when its fields are absent. */
-export function applyGeneric(plan: OpResult, commands: GenericCommands): OpResult | null {
+export function applyGeneric(plan: OpResult, commands: GenericCommands, readItem?: (id: string) => TimelineItem | undefined): OpResult | null {
   const id = String(plan.itemId);
   if (plan.plan === 'genericUpdate') {
     if (plan.track !== undefined || plan.startFrame !== undefined) {
       commands.moveItem(id, { track: plan.track as string | undefined, startFrame: plan.startFrame as number | undefined });
+      const item = readItem?.(id);
+      if (readItem && (!item || (plan.track !== undefined && item.track !== plan.track)
+          || (plan.startFrame !== undefined && item.startFrame !== plan.startFrame))) {
+        return { error: `The requested move for item ${id} could not be applied. Check track availability and linked clips.` };
+      }
     }
+    const windowRate = plan.sourceDurationInFrames !== undefined && typeof plan.speed === 'number' ? plan.speed : undefined;
     if (plan.durationInFrames !== undefined || plan.srcInFrame !== undefined) {
-      commands.setItemTiming(id, { durationInFrames: plan.durationInFrames as number | undefined, srcInFrame: plan.srcInFrame as number | undefined });
+      commands.setItemTiming(id, {
+        durationInFrames: plan.durationInFrames as number | undefined, srcInFrame: plan.srcInFrame as number | undefined,
+        ...(windowRate !== undefined ? { playbackRate: windowRate } : {}),
+      });
+      const item = readItem?.(id);
+      if (readItem && (!item || (plan.durationInFrames !== undefined && item.durationInFrames !== plan.durationInFrames)
+          || (plan.srcInFrame !== undefined && (item.srcInFrame ?? 0) !== plan.srcInFrame))) {
+        return { error: `The requested timing for item ${id} could not be applied. Check source duration, adjacent clips and linked clips.` };
+      }
     }
     if (plan.props !== undefined) commands.updateItemProps(id, plan.props as Record<string, unknown>);
     if (plan.volume !== undefined) commands.setItemVolume(id, plan.volume as number);
@@ -62,7 +78,19 @@ export function applyGeneric(plan: OpResult, commands: GenericCommands): OpResul
         plan.backgroundFillStrength as number | undefined,
       );
     }
-    if (plan.speed !== undefined) commands.setItemSpeed(id, plan.speed as number);
+    if (plan.speed !== undefined) {
+      if (windowRate === undefined) commands.setItemSpeed(id, plan.speed as number);
+      const item = readItem?.(id);
+      if (readItem && (!item || (item.playbackRate ?? 1) !== plan.speed)) {
+        return { error: `The requested playback rate for item ${id} could not be applied.` };
+      }
+    }
+    if (plan.sourceDurationInFrames !== undefined && readItem) {
+      const item = readItem(id);
+      if (!item || actualSourceSpan(item, item.durationInFrames) !== plan.sourceDurationInFrames) {
+        return { error: 'sourceDurationInFrames cannot be preserved at the resulting playback rate' };
+      }
+    }
     if (plan.clearKeyframes === true) commands.clearItemKeyframes(id);
     else if (typeof plan.clearKeyframes === 'string') {
       commands.clearItemKeyframes(id, plan.clearKeyframes as KeyframeProp);
@@ -80,7 +108,13 @@ export function applyGeneric(plan: OpResult, commands: GenericCommands): OpResul
     };
   }
   if (plan.plan === 'replaceMedia') {
+    const before = readItem?.(id);
     commands.replaceItemMedia(id, String(plan.src));
+    const after = readItem?.(id);
+    // A refused replacement preserves the item, even if the requested URL already matches.
+    if (readItem && (!after || after === before || after.src !== plan.src)) {
+      return { error: `The source replacement for item ${id} could not be applied.` };
+    }
     return { ok: true, kind: 'video', plan: 'replaceMedia', itemId: id, src: plan.src };
   }
   if (plan.plan === 'relinkMedia') {
@@ -113,6 +147,7 @@ export function applyGeneric(plan: OpResult, commands: GenericCommands): OpResul
   if (plan.plan === 'genericDelete') {
     if (plan.ripple === true) commands.rippleDeleteItem(id);
     else commands.removeItem(id);
+    if (readItem?.(id)) return { error: `The requested deletion of item ${id} could not be applied. Check linked clips and track locks.` };
     return { ok: true, kind: plan.kind, plan: 'genericDelete', itemId: id, ripple: plan.ripple === true };
   }
   return null;

@@ -6,14 +6,13 @@ import type {
 } from '../../editor/types';
 import { ALL_FX } from '../../gl/fx/effects';
 import { parseZoomLibraryId } from './library-catalog';
+import { resolveById } from './timeline-target';
 
 export type Args = Record<string, unknown>;
 export type OpResult = Record<string, unknown>;
 
 export function findItem(items: TimelineItem[], id: unknown): TimelineItem | null {
-  const query = String(id ?? '');
-  if (!query) return null;
-  return items.find((item) => item.id === query || item.id.startsWith(query)) ?? null;
+  return resolveById(items, id, 'item') ?? null;
 }
 
 export function cleanOverrides(raw: unknown): Record<string, ClipEffectValue> {

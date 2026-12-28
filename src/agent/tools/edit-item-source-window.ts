@@ -1,6 +1,7 @@
 import type { MediaAsset, TimelineItem } from '../../editor/types';
-import { sourceFramesToTimelineFrames } from '../../editor/sourceLimit';
+import { sourceFramesToTimelineFrames, timelineFramesToSourceFrames } from '../../editor/sourceLimit';
 import { hasOperationalTranscript } from '../../transcript/types';
+import { resolveTimelineItemAsset } from '../../editor/mediaAssetIdentity';
 
 type OpResult = Record<string, unknown>;
 type SourceBound = { value?: number; error?: string };
@@ -30,9 +31,25 @@ function sourceBound(
     : { error: `${secondsRaw !== undefined ? secondsKey : millisecondsKey} must be non-negative` };
 }
 
+export function actualSourceSpan(item: TimelineItem, frames: number) {
+  const measured = timelineFramesToSourceFrames(item, frames);
+  const nearest = Math.round(measured);
+  return Math.abs(measured - nearest) <= Number.EPSILON * nearest * 4 ? nearest : measured;
+}
+
+export function exactTimelineDuration(item: TimelineItem, sourceDuration: number) {
+  const frames = Math.round(sourceFramesToTimelineFrames(item, sourceDuration));
+  if (!Number.isSafeInteger(sourceDuration) || !Number.isSafeInteger(frames) || frames < 1 ||
+      actualSourceSpan(item, frames) !== sourceDuration) {
+    return { error: 'sourceDurationInFrames must map to a whole timeline frame at the current playback rate' };
+  }
+  return { durationInFrames: frames };
+}
+
 export function validateSourceFrameUpdate(
   item: TimelineItem,
   entry: Record<string, unknown>,
+  assets: readonly MediaAsset[] = [],
 ): OpResult {
   const sourceStart = finiteNum(entry.sourceStartFrame);
   const srcInFrame = finiteNum(entry.srcInFrame);
@@ -65,11 +82,23 @@ export function validateSourceFrameUpdate(
     && item.kind === 'audio' && hasOperationalTranscript(item)) {
     return { error: 'raw source-frame windows are unsupported for audio with an operational transcript' };
   }
-  const requestedStart = sourceStart ?? srcInFrame;
+  const start = sourceStart ?? srcInFrame;
+  const requestedStart = start === undefined ? undefined : Math.max(0, Math.round(start));
+  const validationStart = requestedStart ?? item.srcInFrame ?? 0;
+  const timing = sourceDuration === undefined ? undefined : exactTimelineDuration(item, sourceDuration);
+  if (timing?.error) return timing;
+  const sourceAsset = requestedStart !== undefined || sourceDuration !== undefined
+    ? resolveTimelineItemAsset(item, assets) : undefined;
+  if (sourceAsset && sourceAsset.durationInFrames > 0 && (item.kind === 'video' || item.kind === 'audio')) {
+    const span = sourceDuration ?? actualSourceSpan(item, duration === undefined ? item.durationInFrames : Math.max(1, Math.round(duration)));
+    if (validationStart + span > sourceAsset.durationInFrames) {
+      return { error: `source window exceeds asset ${sourceAsset.id} length ${sourceAsset.durationInFrames}` };
+    }
+  }
   return {
-    ...(requestedStart !== undefined ? { srcInFrame: Math.max(0, Math.round(requestedStart)) } : {}),
-    ...(sourceDuration !== undefined
-      ? { durationInFrames: Math.max(1, Math.round(sourceFramesToTimelineFrames(item, sourceDuration))) }
+    ...(requestedStart !== undefined ? { srcInFrame: requestedStart } : {}),
+    ...(timing !== undefined
+      ? { durationInFrames: timing.durationInFrames, sourceDurationInFrames: sourceDuration }
       : duration !== undefined ? { durationInFrames: Math.max(1, Math.round(duration)) } : {}),
   };
 }

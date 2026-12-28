@@ -3,6 +3,7 @@ import type { TimelineState, MediaAsset } from '../../editor/types';
 import { makeDraft } from '../../editor/store';
 import { docFromTimeline } from '../../persist/projectStore';
 import { validateGenericAdd } from './edit-item-generic';
+import { validateSourceFrameUpdate } from './edit-item-source-window';
 
 const state = {
   fps: 30,
@@ -64,6 +65,28 @@ async function main(): Promise<void> {
   assert.deepEqual(exactFrames.sourceRange, {
     startFrame: 123, durationInFrames: 77, endFrameExclusive: 200,
   });
+  const fast = { id: 'fast', name: 'Fast', kind: 'video', track: 'trk-v1', startFrame: 0, durationInFrames: 30, playbackRate: 2, src: '/media/uploads/v.mp4' } as const;
+  assert.match(String(validateSourceFrameUpdate(fast, {
+    sourceStartFrame: 10, sourceDurationInFrames: 3,
+  }).error), /whole timeline frame/);
+  const exactFast = validateSourceFrameUpdate(fast, {
+    sourceStartFrame: 10, sourceDurationInFrames: 4,
+  });
+  assert.equal(exactFast.durationInFrames, 2);
+  const bounded = {
+    id: 'bounded', name: 'Bounded', kind: 'video', track: 'trk-v1', startFrame: 0, durationInFrames: 20,
+    playbackRate: 1, src: '/media/uploads/v.mp4', sourceAssetId: 'asset-v',
+  } as const;
+  const boundedAsset = { ...assets[0]!, id: 'bounded', durationInFrames: 100 };
+  const boundedAssets = [...assets, boundedAsset];
+  const boundedItem = { ...bounded, sourceAssetId: 'bounded' };
+  for (const entry of [
+    { srcInFrame: 99, sourceDurationInFrames: 2 },
+    { sourceStartFrame: 99, sourceDurationInFrames: 2 },
+    { sourceDurationInFrames: 101 },
+  ]) {
+    assert.match(String(validateSourceFrameUpdate(boundedItem, entry, boundedAssets).error), /exceeds asset/);
+  }
 
   const openEnd = validateGenericAdd(state, assets, {
     type: 'video',

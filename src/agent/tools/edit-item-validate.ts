@@ -1,11 +1,11 @@
 import type { AgentContext } from '../context';
+import { validateAddStartFrame, validateAddTrack } from './edit-item-fields';
 import type {
   ClipEffect,
   ClipEffectValue,
   TimelineItem,
   TransitionType,
 } from '../../editor/types';
-import { defaultTrackId, resolveTrackId } from '../../editor/types';
 import { ALL_FX } from '../../gl/fx/effects';
 import { SOUND_EFFECTS, soundEffectSrc } from '../../audio/soundLibrary';
 import { getCustomTransition, customTransitionUniforms } from '../../gl/customTransitions';
@@ -21,6 +21,7 @@ import {
   validateSlipUpdate,
 } from './edit-item-generic';
 import { parseTransitionAssetId, parseZoomLibraryId } from './library-catalog';
+import { resolveById } from './timeline-target';
 import {
   rejectSpecializedUnknownFields,
   resolveUpdateType,
@@ -70,7 +71,8 @@ export function validateAdd(ctx: AgentContext, entry: Entry): OpResult {
 
 export function validateUpdate(ctx: AgentContext, entry: Entry): OpResult {
   if (entry.operation !== undefined) return validateSlipUpdate(ctx.getState(), entry);
-  const item = findItem(ctx.getState().items, entry.itemId ?? entry.id ?? entry.targetItemId);
+  const item = findItem(ctx.getState().items, entry.itemId ?? entry.targetItemId
+    ?? (entry.type === 'effect' || entry.type === 'transition' ? undefined : entry.id));
   const type = resolveUpdateType(entry, item?.kind, GENERIC_ITEM_KINDS);
   // Common LLM mistake: type:"effect" (or default effect) + volume/timing on a real clip.
   if (shouldCoerceEffectUpdateToClip(entry, type, item?.kind, GENERIC_ITEM_KINDS) && item) {
@@ -117,14 +119,19 @@ export function validateDelete(ctx: AgentContext, entry: Entry): OpResult {
     return { ok: true, kind: 'zoom', plan: 'clearZoom', targetItemId: item.id };
   }
   const effectId = String(entry.id ?? entry.effectId ?? '');
-  const item = findEffectOwner(ctx, entry.targetItemId, effectId);
+  const target = findItem(ctx.getState().items, entry.targetItemId);
+  if (entry.targetItemId !== undefined && !target) return { error: 'effect delete: target item not found' };
+  const { item, index } = findEffect(ctx, target, effectId);
   if (!item) return { error: 'effect delete needs targetItemId or effect id' };
-  const effects = filterDeletedEffects(item, effectId, assetId);
+  if (effectId && index < 0) return { error: 'effect delete: effect not found' };
+  const effects = effectId ? (item.effects ?? []).filter((_, i) => i !== index)
+    : assetId ? (item.effects ?? []).filter(effect => effect.assetId !== assetId) : [];
   return {
     ok: true,
     kind: 'effect',
     plan: 'setEffects',
     targetItemId: item.id,
+    ...(effectId && { effectId: item.effects![index]!.id }),
     effects,
     remaining: effects.length,
   };
@@ -268,22 +275,14 @@ function validateAudioAdd(ctx: AgentContext, entry: Entry): OpResult {
   const sound = SOUND_EFFECTS.find((entry) => entry.id === match[1]);
   if (!sound) return { error: `unknown sound ${match[1]}` };
   const state = ctx.getState();
-  const requestedTrack = entry.track ?? entry.trackId ?? 'A1';
-  const resolvedTrack = resolveTrackId(state, requestedTrack, 'audio');
-  if ((entry.track != null || entry.trackId != null) && !resolvedTrack) {
-    return {
-      error: `audio track "${String(requestedTrack)}" does not exist yet. Create it first with edit_track action=create json={"trackType":"audio","name":"${String(requestedTrack)}"} (or omit track to place on the default audio track).`,
-    };
-  }
-  const track = resolvedTrack ?? defaultTrackId(state, 'audio');
-  if (!track) return { error: 'no audio track exists; create one with edit_track action=create json={"trackType":"audio"}' };
-  const startFrame = typeof entry.fromFrame === 'number'
-    ? entry.fromFrame
-    : typeof entry.startFrame === 'number' ? entry.startFrame : undefined;
+  const lane = validateAddTrack(state, entry, 'audio');
+  if ('error' in lane) return lane;
+  const placement = validateAddStartFrame(entry);
+  if (placement.error) return placement;
   return {
     ok: true, kind: 'audio', plan: 'addAudio', sfxId: sound.id, name: sound.name,
     src: soundEffectSrc(sound.id), durationInFrames: Math.max(1, Math.round(sound.seconds * state.fps)),
-    startFrame, track,
+    ...placement, ...lane,
   };
 }
 
@@ -292,18 +291,16 @@ function validateMgAdd(ctx: AgentContext, entry: Entry): OpResult {
   const match = /^library:motion-graphic:(.+)$/.exec(assetId);
   if (!match) return { error: 'motion-graphic add expects library:motion-graphic:<id>', got: assetId };
   const id = match[1];
-  const template = ctx.templates.find((item) => item.id === id || item.id.startsWith(id) || item.name === id)
-    ?? ctx.templates.find((item) => item.name.toLowerCase() === id.toLowerCase());
+  const template = resolveById(ctx.templates, id, 'template', item => item.name.toLowerCase() === id.toLowerCase());
   if (!template) return { error: `unknown motion-graphic ${id}`, hint: 'browse_library category=motion-graphics' };
   const state = ctx.getState();
-  const track = resolveTrackId(state, entry.track ?? entry.trackId ?? 'V1', 'video') ?? defaultTrackId(state, 'video');
-  if (!track) return { error: 'no video track; create one with edit_track first' };
-  const startFrame = typeof entry.fromFrame === 'number'
-    ? entry.fromFrame
-    : typeof entry.startFrame === 'number' ? entry.startFrame : undefined;
+  const lane = validateAddTrack(state, entry, 'video');
+  if ('error' in lane) return lane;
+  const placement = validateAddStartFrame(entry);
+  if (placement.error) return placement;
   return {
     ok: true, kind: 'motion-graphic', plan: 'addMg', templateId: template.id,
-    name: template.name, track, startFrame,
+    name: template.name, ...lane, ...placement,
   };
 }
 
@@ -330,21 +327,23 @@ function planZoomUpdate(target: TimelineItem | null, entry: Entry): OpResult | n
 
 function findEffect(ctx: AgentContext, target: TimelineItem | null, effectId: string) {
   if (target) {
-    const index = (target.effects ?? []).findIndex((effect) =>
-      !effectId || effect.id === effectId || effect.id.startsWith(effectId));
+    const effects = target.effects ?? [];
+    const match = effectId ? resolveById(effects, effectId, 'effect') : effects[0];
+    const index = match ? effects.indexOf(match) : -1;
     return { item: target, index };
   }
   if (effectId) {
-    for (const item of ctx.getState().items) {
-      const index = (item.effects ?? []).findIndex((effect) => effect.id === effectId || effect.id.startsWith(effectId));
-      if (index >= 0) return { item, index };
-    }
+    const matches = ctx.getState().items.flatMap(item =>
+      (item.effects ?? []).map((effect, index) => ({ item, index, id: effect.id })));
+    const hit = resolveById(matches, effectId, 'effect');
+    if (hit) return hit;
   }
   return { item: target, index: -1 };
 }
 
 function validateEffectUpdate(ctx: AgentContext, entry: Entry): OpResult {
   const target = findItem(ctx.getState().items, entry.targetItemId);
+  if (entry.targetItemId !== undefined && !target) return effectNotFound(null);
   const zoomPlan = planZoomUpdate(target, entry);
   if (zoomPlan) return zoomPlan;
   const effectId = String(entry.id ?? entry.effectId ?? '');
@@ -371,7 +370,7 @@ function effectNotFound(item: TimelineItem | null): OpResult {
 
 function validateTransitionUpdate(ctx: AgentContext, entry: Entry): OpResult {
   const id = String(entry.id ?? '');
-  const transition = ctx.getState().transitions?.find((item) => item.id === id || item.id.startsWith(id));
+  const transition = resolveById(ctx.getState().transitions ?? [], id, 'transition');
   if (!transition) return { error: `transition not found: ${id}` };
   const patch: Record<string, unknown> = {};
   if (typeof entry.durationInFrames === 'number') patch.durationInFrames = entry.durationInFrames;
@@ -389,21 +388,7 @@ function validateTransitionUpdate(ctx: AgentContext, entry: Entry): OpResult {
 
 function validateTransitionDelete(ctx: AgentContext, entry: Entry): OpResult {
   const id = String(entry.id ?? '');
-  const transition = ctx.getState().transitions?.find((item) => item.id === id || item.id.startsWith(id));
+  const transition = resolveById(ctx.getState().transitions ?? [], id, 'transition');
   if (!transition) return { error: `transition not found: ${id}` };
   return { ok: true, kind: 'transition', plan: 'removeTransition', id: transition.id };
-}
-
-function findEffectOwner(ctx: AgentContext, targetId: unknown, effectId: string): TimelineItem | null {
-  const target = findItem(ctx.getState().items, targetId);
-  if (target || !effectId) return target;
-  return ctx.getState().items.find((item) =>
-    (item.effects ?? []).some((effect) => effect.id === effectId || effect.id.startsWith(effectId))) ?? null;
-}
-
-function filterDeletedEffects(item: TimelineItem, effectId: string, assetId: string): ClipEffect[] {
-  const effects = item.effects ?? [];
-  if (effectId) return effects.filter((effect) => effect.id !== effectId && !effect.id.startsWith(effectId));
-  if (assetId) return effects.filter((effect) => effect.assetId !== assetId);
-  return [];
 }

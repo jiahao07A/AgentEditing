@@ -1,11 +1,13 @@
 import type { MediaAsset, ProjectDoc, TimelineItem, TimelineState } from '../../editor/types';
 import { isFileMediaKind } from '../../editor/types';
 import { sourceRevisionOf } from '../../editor/mediaSourceRevision';
-import { sourceFramesToTimelineFrames, timelineFramesToSourceFrames } from '../../editor/sourceLimit';
+import { introducesTrackOverlap } from '../../editor/trackCollision';
+import { actualSourceSpan, exactTimelineDuration } from './edit-item-source-window';
 import { copyTranscriptIdentity } from '../../transcript/identity';
 import { hasOperationalTranscript } from '../../transcript/types';
 import { rejectUnknownFields } from './edit-item-fields';
 import type { OpResult } from './edit-item-generic-result';
+import { resolveById } from './timeline-target';
 
 const REPLACEMENT_KEYS: Readonly<Record<string, true>> = {
   type: true,
@@ -21,12 +23,6 @@ const REPLACEMENT_KEYS: Readonly<Record<string, true>> = {
 const finiteNumber = (value: unknown): number | undefined => (
   typeof value === 'number' && Number.isFinite(value) ? value : undefined
 );
-
-function findItem(items: readonly TimelineItem[], value: unknown): TimelineItem | null {
-  const query = String(value ?? '').trim();
-  if (!query) return null;
-  return items.find((item) => item.id === query || item.id.startsWith(query)) ?? null;
-}
 
 function findAsset(assets: readonly MediaAsset[], value: unknown): MediaAsset | OpResult {
   const query = String(value ?? '').trim();
@@ -60,7 +56,7 @@ export function validatePoolAssetReplacement(
 ): OpResult {
   const unknown = rejectUnknownFields(entry, REPLACEMENT_KEYS);
   if (unknown) return { error: unknown };
-  const item = findItem(state.items, entry.itemId ?? entry.id);
+  const item = resolveById(state.items, String(entry.itemId ?? entry.id ?? '').trim(), 'item');
   if (!item) return { error: `item not found: ${String(entry.itemId ?? entry.id ?? '')}` };
   if (!isFileMediaKind(item.kind)) return { error: `pool asset replacement requires a file-backed clip, got ${item.kind}` };
   const resolved = findAsset(assets, entry.assetId);
@@ -73,6 +69,10 @@ export function validatePoolAssetReplacement(
   if ((item.kind === 'audio') !== (asset.kind === 'audio')) {
     return { error: `asset ${asset.id} kind=${asset.kind} is incompatible with ${item.kind} clip ${item.id}` };
   }
+  if ((assetKind === 'image' || assetKind === 'gif') &&
+      (entry.sourceStartFrame !== undefined || entry.srcInFrame !== undefined || entry.sourceDurationInFrames !== undefined)) {
+    return { error: `Source windows are unsupported for ${assetKind} replacements. Use durationInFrames to set the timeline length.` };
+  }
   const startAlias = positiveFrame(entry.srcInFrame, 'srcInFrame', true);
   if (startAlias && typeof startAlias === 'object') return startAlias;
   const sourceStart = positiveFrame(entry.sourceStartFrame, 'sourceStartFrame', true);
@@ -82,6 +82,9 @@ export function validatePoolAssetReplacement(
   }
   const sourceDuration = positiveFrame(entry.sourceDurationInFrames, 'sourceDurationInFrames', false);
   if (sourceDuration && typeof sourceDuration === 'object') return sourceDuration;
+  if (sourceDuration !== undefined && sourceDuration !== entry.sourceDurationInFrames) {
+    return { error: 'sourceDurationInFrames must be a whole frame count' };
+  }
   const timelineDuration = positiveFrame(entry.durationInFrames, 'durationInFrames', false);
   if (timelineDuration && typeof timelineDuration === 'object') return timelineDuration;
   if (sourceDuration !== undefined && timelineDuration !== undefined) {
@@ -94,16 +97,24 @@ export function validatePoolAssetReplacement(
   const srcInFrame = asset.kind === 'video' || asset.kind === 'audio'
     ? sourceStart ?? startAlias ?? 0
     : undefined;
-  const durationInFrames = sourceDuration === undefined
-    ? timelineDuration ?? item.durationInFrames
-    : Math.max(1, Math.round(sourceFramesToTimelineFrames(item, sourceDuration)));
+  const timing = sourceDuration === undefined ? undefined : exactTimelineDuration(item, sourceDuration);
+  if (timing?.error) return timing;
+  const durationInFrames = timing?.durationInFrames ?? timelineDuration ?? item.durationInFrames;
+  const sourceSpan = asset.kind === 'video' || asset.kind === 'audio'
+    ? actualSourceSpan(item, durationInFrames)
+    : null;
   const assetDuration = finiteNumber(asset.durationInFrames) ?? 0;
-  if ((asset.kind === 'video' || asset.kind === 'audio') && assetDuration > 0) {
-    const sourceSpan = sourceDuration ?? timelineFramesToSourceFrames(item, durationInFrames);
+  if (sourceSpan !== null && assetDuration > 0) {
     if ((srcInFrame ?? 0) + sourceSpan > assetDuration) {
       return {
         error: `source window [${srcInFrame ?? 0}, ${(srcInFrame ?? 0) + sourceSpan}) exceeds asset ${asset.id} length ${assetDuration}`,
       };
+    }
+  }
+  if (durationInFrames > item.durationInFrames) {
+    const items = state.items.map(clip => clip === item ? { ...clip, durationInFrames } : clip);
+    if (introducesTrackOverlap(state, { ...state, items })) {
+      return { error: `Replacement of ${item.id} would overlap another clip on track ${item.track}.` };
     }
   }
   return {
@@ -115,10 +126,7 @@ export function validatePoolAssetReplacement(
     durationInFrames,
     srcInFrame,
     sourceStartFrame: srcInFrame ?? null,
-    sourceDurationInFrames: sourceDuration
-      ?? ((asset.kind === 'video' || asset.kind === 'audio')
-        ? Math.round(timelineFramesToSourceFrames(item, durationInFrames))
-        : null),
+    sourceDurationInFrames: sourceDuration ?? sourceSpan,
   };
 }
 
@@ -145,11 +153,15 @@ export function replaceTimelineItemAsset(
           cutPadFrames: _cutPadFrames,
           gapCapsMs: _gapCapsMs,
           transcriptPlayOrder: _transcriptPlayOrder,
+          agentVoiceBounds: _agentVoiceBounds,
+          speedSpan: _speedSpan,
           denoisedSrc: _denoisedSrc,
           denoiseStrength: _denoiseStrength,
           templateId: _templateId,
           code: _code,
           props: _props,
+          sourceAssetDetached: _sourceAssetDetached,
+          sharedSelect: _sharedSelect,
           ...preserved
         } = item;
         return {
@@ -158,8 +170,13 @@ export function replaceTimelineItemAsset(
           name: asset.name,
           src: asset.src,
           sourceAssetId: asset.id,
+          ...(asset.sharedSource ? { sharedSelect: asset.sharedSource.selection } : {}),
           sourceRevision: sourceRevisionOf(asset),
           sourceContentHash: asset.sourceContentHash,
+          sourceSize: asset.sourceSize,
+          sourceModifiedAt: asset.sourceModifiedAt,
+          sourceTimecode: asset.sourceTimecode,
+          captureClock: asset.captureClock,
           sourceFilename: asset.sourceFilename,
           originalFilePath: asset.originalFilePath,
           width: asset.width,
