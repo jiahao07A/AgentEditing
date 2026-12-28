@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -182,15 +182,23 @@ export async function buildFrame(file: string, time: number, out: string, signal
   // Keep the seek offset integral so the source time base represents it exactly.
   const seek = Math.floor(time);
   const target = time - seek + 1e-10;
-  // Collapse frames through the requested PTS onto tick zero. At EOF some
-  // decoders report zero duration, so the first clone can also land on zero.
-  // The next clone gives fps a later timestamp to flush the last real picture.
-  const sample = `setpts='gt(T,${target})/TB',tpad=stop_mode=clone:stop=2,fps=1:start_time=0:round=up:eof_action=pass`;
-  await run(ffmpegBin(), [
+  const input = [
     '-nostdin', '-hide_banner', '-loglevel', 'error', '-y',
     ...(await resolveHwDecodeArgs(ffmpegBin(), undefined)),
-    '-ss', String(seek), '-noaccurate_seek', '-i', file, '-frames:v', '1', '-an',
-    '-vf', `${sample},scale=960:540:force_original_aspect_ratio=decrease`,
+    '-ss', String(seek), '-noaccurate_seek', '-i', file, '-an',
+  ];
+  const ticks = `setpts='gt(T,${target})/TB'`;
+  const scale = 'scale=960:540:force_original_aspect_ratio=decrease';
+  // fps normally emits the last picture on tick zero when tick one arrives.
+  await run(ffmpegBin(), [
+    ...input, '-frames:v', '1', '-vf', `${ticks},fps=1:start_time=0:round=up:eof_action=pass,${scale}`,
     '-q:v', '3', out,
+  ], signal, 30_000);
+  if (statSync(out, { throwIfNoEntry: false })?.size) return;
+  // At EOF fps can finish without emitting a frame. Stop at the first later
+  // picture and overwrite the temporary JPEG with each eligible one in order.
+  await run(ffmpegBin(), [
+    ...input, '-vf', `${ticks},trim=end=0.5,setpts=N/TB,${scale}`,
+    '-fps_mode', 'passthrough', '-update', '1', '-q:v', '3', out,
   ], signal, 30_000);
 }
