@@ -103,9 +103,9 @@ function columns(frame, x0, x1) {
  */
 const playerSourceFrame = (position) => Math.floor((position * 1000 + 30) / 1001);
 
-async function audioRms(path) {
+async function audioRms(path, range = []) {
   const { stdout } = await run(ffmpegPath, [
-    '-v', 'error', '-i', path, '-vn', '-ac', '1', '-ar', '16000', '-f', 's16le', 'pipe:1',
+    '-v', 'error', '-i', path, ...range, '-vn', '-ac', '1', '-ar', '16000', '-f', 's16le', 'pipe:1',
   ], { encoding: 'buffer', maxBuffer: 16 * 1024 * 1024 });
   const samples = new Int16Array(stdout.buffer, stdout.byteOffset, Math.floor(stdout.length / 2));
   let sum = 0;
@@ -165,6 +165,28 @@ try {
     await renderTimeline({ state: fractional, outputLocation, h264Profile: SOFTWARE_H264, ...input });
     assert.equal((await rgbFrames(outputLocation)).length, 30, `short fractional-rate ${label} render`);
   }
+
+  // One code template on two tracks: only the first second should contain audio.
+  await ffmpeg(['-f', 'lavfi', '-i', 'sine=frequency=440:duration=1', media('graphic.wav')]);
+  const graphic = {
+    kind: 'motion-graphic', name: 'graphic', width: WIDTH, height: HEIGHT, durationInFrames: FPS,
+    code: `const Graphic = ({item}) => <AbsoluteFill style={{backgroundColor: '#00ff00'}}>
+      <Audio src="/media/uploads/graphic.wav" muted={false} />
+    </AbsoluteFill>`,
+  };
+  const graphics = timelineState('graphic-mute', [
+    { ...graphic, id: 'audible', track: 'V1', startFrame: 0 },
+    { ...graphic, id: 'muted', track: 'V2', startFrame: FPS },
+  ], ['V1', 'V2']);
+  graphics.tracks.V2.muted = true;
+  const graphicOutput = media('graphic-mute.mp4');
+  await renderTimeline({ state: graphics, outputLocation: graphicOutput, h264Profile: SOFTWARE_H264 });
+  const audibleRms = await audioRms(graphicOutput, ['-ss', '0.2', '-t', '0.6']);
+  const silentRms = await audioRms(graphicOutput, ['-ss', '1.2', '-t', '0.6']);
+  assert.ok(audibleRms > 0.05 && silentRms < 0.001, `unexpected graphic levels ${audibleRms}, ${silentRms}`);
+  const graphicFrames = await rgbFrames(graphicOutput);
+  assert.ok(graphicFrames[15][1] > 200 && graphicFrames[45][1] > 200, 'track mute must preserve graphic picture');
+  console.log('video-decoder-render.verify: graphic audio RMS on audible and muted tracks', audibleRms, silentRms);
 
   // 29.97 fps footage with audio in a 30 fps timeline: the fractional-rate case
   // where a decoder that selects frames differently is off by one source frame.

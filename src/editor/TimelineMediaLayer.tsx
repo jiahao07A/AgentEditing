@@ -15,8 +15,7 @@ import { hasOperationalTranscript } from '../transcript/types';
 import { voiceIsolationMix } from '../audio/voiceMix';
 import { audibleTranscriptSegments } from './audioTranscriptGuard';
 import { backgroundFillAppearanceFor, backgroundFillFilter } from './backgroundFill';
-import { appearanceAt } from './clipFade';
-import { zoomAt } from './zoom';
+import { ClipWrapper } from './TimelineClipWrapper';
 import { clipFadeFactor, clipOpacityAt } from './clipFade';
 import { volumeAtFrame } from './keyframes';
 import { sourceFrameAt } from './sourceLimit';
@@ -224,66 +223,30 @@ export function SharedVideoVisualGroup({ group, fit, muted, canvasW, canvasH, pr
   premountFor: number;
   browserRenderer: boolean;
 }) {
-  const frame = useCurrentFrame();
+  // This hook runs above the group's Sequence, already in timeline time.
+  const timelineFrame = useCurrentFrame();
   const first = group[0];
   const last = group.at(-1);
   if (!first || !last || !first.src) return null;
   const duration = last.startFrame + last.durationInFrames - first.startFrame;
-  const timelineFrame = first.startFrame + frame;
   const item = group.find((candidate) => timelineFrame >= candidate.startFrame
     && timelineFrame < candidate.startFrame + candidate.durationInFrames) ?? first;
-  const localFrame = timelineFrame - item.startFrame;
-  const appearance = appearanceAt(item, localFrame, false, { width: canvasW, height: canvasH });
-  const sourceWidth = item.width ?? canvasW;
-  const sourceHeight = item.height ?? canvasH;
-  const rect = visibleVisualFrameRect(
-    { width: canvasW, height: canvasH },
-    { width: sourceWidth, height: sourceHeight },
-    fit,
-  );
-  const resolvedRadius = clampVisualBorderRadius(appearance.borderRadius, rect);
   const style: CSSProperties = {
     width: '100%',
     height: '100%',
     objectFit: objectFitInsideVisualFrame(fit),
   };
-  let visual = (
-    <RuntimeVideo browserRenderer={browserRenderer} src={first.src} trimBefore={first.srcInFrame ?? 0}
-      sourceRevision={first.sourceRevision ?? first.sourceContentHash}
-      playbackRate={first.playbackRate ?? 1} volume={0} muted={muted} style={style} />
-  );
-  if (item.zoom) {
-    const zoom = zoomAt(item.zoom, localFrame, item.durationInFrames);
-    visual = (
-      <AbsoluteFill style={{ transform: `scale(${zoom.magnification})`, transformOrigin: `${zoom.focalX * 100}% ${zoom.focalY * 100}%` }}>
-        {visual}
-      </AbsoluteFill>
-    );
-  }
   return (
     <Sequence from={first.startFrame} durationInFrames={duration} premountFor={premountFor} name={`${first.name}:visual`}>
-      <AbsoluteFill style={{
-        opacity: appearance.opacity,
-        transform: appearance.foregroundStyle.transform,
-        transformOrigin: appearance.foregroundStyle.transformOrigin,
-        transformBox: appearance.foregroundStyle.transformBox,
-        filter: appearance.foregroundStyle.filter,
-        clipPath: appearance.foregroundStyle.clipPath,
-      }}>
-        <AbsoluteFill>
-          <div style={{
-            position: 'absolute',
-            left: rect.x,
-            top: rect.y,
-            width: rect.width,
-            height: rect.height,
-            overflow: resolvedRadius ? 'hidden' : undefined,
-            borderRadius: resolvedRadius,
-          }}>
-            {visual}
-          </div>
-        </AbsoluteFill>
-      </AbsoluteFill>
+      <ClipWrapper item={item} frameOffset={first.startFrame - item.startFrame} keepZoomLayer>
+        {(borderRadius) => (
+          <VisualClipSurface item={item} fit={fit} canvasW={canvasW} canvasH={canvasH} borderRadius={borderRadius}>
+            <RuntimeVideo browserRenderer={browserRenderer} src={first.src!} trimBefore={first.srcInFrame ?? 0}
+              sourceRevision={first.sourceRevision ?? first.sourceContentHash}
+              playbackRate={first.playbackRate ?? 1} volume={0} muted={muted} style={style} />
+          </VisualClipSurface>
+        )}
+      </ClipWrapper>
     </Sequence>
   );
 }

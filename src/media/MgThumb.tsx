@@ -5,6 +5,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Player, type PlayerRef } from '@remotion/player';
 import { prepareTemplate, type MgComponent } from '../template-host';
+import { TemplateTrackMuted } from '../template-react';
 import type { MediaAsset } from '../editor/types';
 import { Icon } from '../components/icons';
 import { motionGraphicPreviewFrame } from './mgPreview';
@@ -48,23 +49,25 @@ export function MgThumb({ asset, fps, active, posterSrc }: MgThumbProps) {
   const duration = Math.max(1, asset.durationInFrames || 60);
   const Template = compiled;
   return (
-    <Player
-      ref={playerRef}
-      component={Template}
-      inputProps={{ item: { props: asset.props ?? {}, width, height } }}
-      durationInFrames={duration}
-      compositionWidth={width}
-      compositionHeight={height}
-      fps={fps}
-      initialFrame={motionGraphicPreviewFrame(duration)}
-      loop
-      autoPlay
-      initiallyMuted
-      numberOfSharedAudioTags={0}
-      controls={false}
-      clickToPlay={false}
-      style={{ width: '100%', height: '100%', pointerEvents: 'none' }}
-      acknowledgeRemotionLicense
-    />
+    <TemplateTrackMuted.Provider value>
+      <Player
+        ref={playerRef}
+        component={Template}
+        inputProps={{ item: { props: asset.props ?? {}, width, height } }}
+        durationInFrames={duration}
+        compositionWidth={width}
+        compositionHeight={height}
+        fps={fps}
+        initialFrame={motionGraphicPreviewFrame(duration)}
+        loop
+        autoPlay
+        initiallyMuted
+        numberOfSharedAudioTags={0}
+        controls={false}
+        clickToPlay={false}
+        style={{ width: '100%', height: '100%', pointerEvents: 'none' }}
+        acknowledgeRemotionLicense
+      />
+    </TemplateTrackMuted.Provider>
   );
 }

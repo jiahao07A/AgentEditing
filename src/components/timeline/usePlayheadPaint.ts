@@ -5,16 +5,38 @@ import { useEffect, useRef, useState, type RefObject } from 'react';
 import type { CallbackListener, PlayerRef } from '@remotion/player';
 import { loadTimelineView, saveTimelineView } from '../../persist/sessionPrefs';
 import { HEADER_W, fmt, fmtClock } from './timelineUtil';
+import type { TimelineState } from '../../editor/types';
+import { volumeAtFrame } from '../../editor/keyframes';
+import { clipFadeFactor } from '../../editor/clipFade';
+import { hasVoiceEdits } from '../../transcript/voiceTiming';
 
 export interface AudibleAudioItem {
   /** Timeline start frame of the audio item. */
   startFrame: number;
-  /** Item playback rate (timeline frames per source frame). */
+  /** Item playback rate (source frames per timeline frame). */
   playbackRate: number;
   /** Source in-point in source-media frames (srcInFrame ?? 0). */
   srcInFrame: number;
   /** Media URL of the item, used to pick the matching media element. */
   src: string;
+}
+
+/** Only a single, uninterrupted source has an unambiguous linear clock. */
+export function audibleAudioItemAt(state: TimelineState, frame: number): AudibleAudioItem | null {
+  const audible = state.items.filter((it) => {
+    if (it.kind !== 'audio' || !it.src || state.tracks?.[it.track]?.muted || state.tracks?.[it.track]?.hidden) return false;
+    const local = frame - it.startFrame;
+    return local >= 0 && local < it.durationInFrames && volumeAtFrame(it, local) > 0
+      && clipFadeFactor(local, it.durationInFrames, it.fadeInFrames, it.fadeOutFrames) > 0;
+  });
+  const item = audible[0];
+  if (!item || item.denoisedSrc || hasVoiceEdits(item) || audible.some(other => other !== item && other.src === item.src)) return null;
+  return {
+    startFrame: item.startFrame,
+    playbackRate: item.playbackRate ?? 1,
+    srcInFrame: item.srcInFrame ?? 0,
+    src: item.src!,
+  };
 }
 
 interface PlayheadDeps {
@@ -225,22 +247,23 @@ export function usePlayheadPaint({ playerRef, projectId, timelineId, fps, total,
         onFrame,
       );
       const onPlay = () => setPlaying(true);
-      const onPause = () => {
-        setPlaying(false);
+      const syncPlayerFrame = (frame: number) => {
         // A queued paint or a stale audio sample must not win over a pause/seek.
         pendingFrameRef.current = null;
         lastAudioFrameRef.current = null;
-        const f = player.getCurrentFrame();
-        paintPlayheadRef.current(f, true);
-        persistHead(f);
+        paintPlayheadRef.current(frame, true);
       };
-      const onEnded = () => {
+      const onSeek: CallbackListener<'seeked'> = ({ detail }) => syncPlayerFrame(detail.frame);
+      const onPause = () => {
         setPlaying(false);
-        persistHead(player.getCurrentFrame());
+        const frame = player.getCurrentFrame();
+        syncPlayerFrame(frame);
+        persistHead(frame);
       };
       player.addEventListener('play', onPlay);
       player.addEventListener('pause', onPause);
-      player.addEventListener('ended', onEnded);
+      player.addEventListener('ended', onPause);
+      player.addEventListener('seeked', onSeek);
       try { setPlaying(!!player.isPlaying?.()); } catch { /* ignore */ }
       if (!restorePlayerRef.current(player)) {
         paintPlayheadRef.current(player.getCurrentFrame(), true);
@@ -253,7 +276,8 @@ export function usePlayheadPaint({ playerRef, projectId, timelineId, fps, total,
         try { persistHead(player.getCurrentFrame()); } catch { /* ignore */ }
         player.removeEventListener('play', onPlay);
         player.removeEventListener('pause', onPause);
-        player.removeEventListener('ended', onEnded);
+        player.removeEventListener('ended', onPause);
+        player.removeEventListener('seeked', onSeek);
         // Must be cleared: If there is paint rAF in transit when the instance is switched, only cancel will not clear it.
         // onFrame always thinks "already scheduled" and no longer schedules → New instance movement/timecode is permanently frozen
         // (Pause's force direct drawing is not affected, so the symptoms = playback freeze and pause can be synchronized once).
@@ -297,10 +321,16 @@ export function usePlayheadPaint({ playerRef, projectId, timelineId, fps, total,
       // HTML audio tag at all. Neither makes a muted video's local clock valid.
       const source = URL.parse(item.src, document.baseURI)?.href.split('#')[0];
       if (!source) return null;
-      return Array.from(container.querySelectorAll('audio')).find((el) =>
-        !el.paused && !el.muted && !el.seeking && el.readyState >= 2 &&
+      // Remotion's shared tags are siblings of the Player container. Only
+      // inspect direct children of this Player's own marked preview wrapper.
+      const wrapper = container.parentElement;
+      const shared = wrapper?.hasAttribute('data-preview-player')
+        ? wrapper.querySelectorAll<HTMLAudioElement>(':scope > audio') : [];
+      const matches = [...shared, ...container.querySelectorAll('audio')].filter((el) =>
+        !el.paused && !el.muted && el.volume > 0 && !el.seeking && el.readyState >= 2 &&
         (el.currentSrc || el.src).split('#')[0] === source,
-      ) ?? null;
+      );
+      return matches.length === 1 ? matches[0]! : null;
     };
     const loop = () => {
       const frame = playerRef.current?.getCurrentFrame() ?? playheadRef.current;
@@ -311,11 +341,13 @@ export function usePlayheadPaint({ playerRef, projectId, timelineId, fps, total,
         const raw = audioMediaTimeToTimelineFrame(mediaSec, item, fpsRef.current);
         // Reused media tags can still report their old position after a seek.
         if (!Number.isFinite(raw) || Math.abs(raw - frame) > fpsRef.current * 0.5) {
+          if (lastAudioFrameRef.current !== null) paintPlayheadRef.current(frame);
           lastAudioFrameRef.current = null;
           raf = requestAnimationFrame(loop);
           return;
         }
         const clamped = Math.max(0, Math.min(Math.max(0, totalRef.current - 1), Math.round(raw)));
+        pendingFrameRef.current = null;
         lastAudioFrameRef.current = clamped;
         paintPlayheadRef.current(clamped);
         const now = performance.now();
@@ -330,6 +362,7 @@ export function usePlayheadPaint({ playerRef, projectId, timelineId, fps, total,
       } else {
         // Audio clock not available (gap, ended, buffering): hand the playhead
         // back to the wall-clock frameupdate path.
+        if (lastAudioFrameRef.current !== null) paintPlayheadRef.current(frame);
         lastAudioFrameRef.current = null;
       }
       raf = requestAnimationFrame(loop);

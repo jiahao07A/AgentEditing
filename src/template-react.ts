@@ -1,5 +1,19 @@
 import * as React from 'react';
 
+// One compiled template may be mounted on several tracks. Read the mute flag
+// at the media element, without changing the cached template or its props.
+export const TemplateTrackMuted = React.createContext(false);
+
+export function withTemplateMute<T extends React.ElementType>(Media: T) {
+  return function TemplateMedia(props: React.ComponentProps<T>) {
+    const muted = React.useContext(TemplateTrackMuted);
+    return React.createElement(Media, muted ? { ...props, muted: true } : props);
+  };
+}
+
+const NativeAudio = withTemplateMute('audio');
+const NativeVideo = withTemplateMute('video');
+
 // MG codegen (including imported MG) sometimes treats pure CSS camel case properties as JSX properties and writes them directly in
 // On a host/SVG element, for example `<rect mixBlendMode="overlay" />`. React 19 will report both warning and
 // Just discard it - blended mode silently fails. `mix-blend-mode` is CSS-only (never legal DOM/SVG
@@ -22,10 +36,12 @@ const createElementSafe = ((type: unknown, props: unknown, ...children: unknown[
       props = { ...rest, style: { ...moved, ...(style as object | undefined) } };
     }
   }
+  if (type === 'audio') type = NativeAudio;
+  if (type === 'video') type = NativeVideo;
   return React.createElement(type as never, props as never, ...(children as React.ReactNode[]));
 }) as typeof React.createElement;
 
-// Exactly the same as real React, only createElement plus the above host-property→style return.
+// Handle native template media and CSS-only props at the classic JSX boundary.
 // Use Proxy to forward all other members (Fragment/hooks/…), not affected by enumerability.
 export const HostReact = new Proxy(React, {
   get: (target, prop, recv) => (prop === 'createElement' ? createElementSafe : Reflect.get(target, prop, recv)),

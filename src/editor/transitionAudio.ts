@@ -16,7 +16,9 @@ function canShareAudio(
     && (previous.src !== next.src
       || (previous.denoiseStrength ?? 100) !== (next.denoiseStrength ?? 100))) return false;
   if (previous.startFrame + previous.durationInFrames !== next.startFrame) return false;
-  if (Math.abs((previous.playbackRate ?? 1) - (next.playbackRate ?? 1)) > FRAME_EPSILON) return false;
+  // One shared decoder plays the entire run at the first clip's rate. Even a
+  // small rate difference accumulates, unlike a one-off source-frame offset.
+  if ((previous.playbackRate ?? 1) !== (next.playbackRate ?? 1)) return false;
   if (audioTransitionPairs.has(`${previous.id}:${next.id}`)) return false;
   return Math.abs(sourceFrameAt(previous, previous.durationInFrames) - sourceFrameAt(next, 0)) <= FRAME_EPSILON;
 }
@@ -58,7 +60,7 @@ export function continuousAudioPlayerRuns(group: TimelineItem[]): TimelineItem[]
 /** Whether a clip can join a shared-visual group: one decoder element plays
  *  the consecutive same-source run. Any per-clip rendering concern (GL effect,
  *  background fill, transition extension/entrance, denoise, animated
- *  transform/keyframes/zoom, filters) keeps the clip on its own element. */
+ *  transform/keyframes, filters) keeps the clip on its own element. */
 export function shareableVisualItem(input: {
   item: TimelineItem;
   hasBackgroundFill: boolean;

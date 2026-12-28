@@ -347,7 +347,7 @@ export const PreviewPanel = memo(function PreviewPanel({
         ) : (
           // Wrapper carries the sizing so the safe-zone overlay lines up exactly
           // on the video rect (Player fills the wrapper).
-          <div ref={videoBoxRef} className="cc-preview-canvas" style={{
+          <div ref={videoBoxRef} data-preview-player className="cc-preview-canvas" style={{
             position: 'relative',
             width: previewCanvasSize.width || (state.width >= state.height ? '100%' : 'auto'),
             height: previewCanvasSize.height || (state.width >= state.height ? 'auto' : '100%'),

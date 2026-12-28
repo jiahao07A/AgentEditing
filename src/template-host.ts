@@ -16,7 +16,7 @@
 // traversal that slips past the static check. PRODUCTION must additionally run
 // templates in a sandboxed <iframe sandbox="allow-scripts"> (opaque origin) or a
 // QuickJS WASM realm.
-import { HostReact } from './template-react';
+import { HostReact, withTemplateMute } from './template-react';
 import { SHADOW, templateName, validateTemplate } from './template-contract';
 export { validateTemplate } from './template-contract';
 import * as React from 'react';
@@ -48,7 +48,8 @@ const Img: React.FC<Record<string, unknown>> = (props) =>
 // The only globals a template legitimately needs (verified across all 211).
 const WHITELIST: Record<string, unknown> = {
   React: HostReact, useCurrentFrame, useVideoConfig, interpolate, interpolateColors,
-  spring, Easing, random, Img, Video, Audio, Sequence, AbsoluteFill, staticFile,
+  spring, Easing, random, Img, Video: withTemplateMute(Video), Audio: withTemplateMute(Audio),
+  Sequence, AbsoluteFill, staticFile,
 };
 
 const cache = new Map<string, MgComponent>();
